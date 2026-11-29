@@ -308,13 +308,20 @@ async function handleApi(req, res, requestUrl) {
     const body = await readJson(req);
     const entries = parseBatchEntries(body.text, mailRequestConfig);
     const proxyUrl = normalizeProxyUrl(body.proxyUrl);
+    if (body.skipPool !== undefined && typeof body.skipPool !== "boolean") throw httpError(400, "不导入到号池选项必须为布尔值");
+    const skipPool = body.skipPool === true;
+    const checkMode = (existing) => {
+      if (existing && Boolean(existing.skipPool) !== skipPool) throw httpError(409, `${existing.email} 已有任务的号池设置不同，请从本批移除此邮箱，或使用与原任务相同的选项`);
+    };
+    entries.forEach((entry) => checkMode(findJobByEmail(entry.email)));
     const results = await Promise.all(entries.map((entry) => withEmailJobLock(entry.email, async () => {
       const existing = findJobByEmail(entry.email);
+      checkMode(existing);
       if (existing) {
         await updateJobCredentials(existing, entry, { proxyUrl, hasProxyUpdate: true });
         return { job: existing, updated: true };
       }
-      return { job: await startJob(entry.email, entry, proxyUrl), updated: false };
+      return { job: await startJob(entry.email, entry, proxyUrl, { skipPool }), updated: false };
     })));
     sendJson(res, 201, {
       jobs: results.map((item) => publicJob(item.job)),
@@ -332,7 +339,7 @@ async function handleApi(req, res, requestUrl) {
 
   if (req.method === "POST" && requestUrl.pathname === "/api/jobs/export-source") {
     const body = await readJson(req);
-    await exportSourceAccounts(res, body.ids);
+    await exportSourceAccounts(res, body.ids, body.format);
     return;
   }
 
@@ -679,7 +686,7 @@ function normalizeEmailFilter(value) {
   return [...unique];
 }
 
-async function startJob(email, credentials = {}, proxyUrl = null) {
+async function startJob(email, credentials = {}, proxyUrl = null, options = {}) {
   const { loginMode, mailApiUrl, mailRequestBody, password, totpSecret } = normalizeLoginCredentials(credentials);
   await saveStoredLoginCredentials(email, { password, totpSecret, proxyUrl });
   const id = crypto.randomUUID();
@@ -701,6 +708,7 @@ async function startJob(email, credentials = {}, proxyUrl = null) {
     updatedAt: createdAt,
     lastOperationAt: createdAt,
     lastOperationType: "initial_authorization",
+    skipPool: options.skipPool === true,
     completedAt: null,
     outputPath,
     checkpointPath,
@@ -2792,6 +2800,7 @@ async function buildSub2ApiUploadPayload(downloadable) {
   const accounts = [];
   const proxies = [];
   for (const job of downloadable) {
+    if (job.skipPool) throw httpError(409, `${job.email} 已选择不导入到号池，仅保留授权和导出`);
     if (!(await fileExists(job.outputPath))) throw httpError(409, `${job.email} 的导入文件不存在`);
     const data = JSON.parse(await fs.readFile(job.outputPath, "utf8"));
     if (data.type !== "sub2api-data" || !Array.isArray(data.accounts)) {
@@ -3252,6 +3261,7 @@ function isAutoRepairCoolingDown(job) {
 }
 
 function getAutoRepairEligibility(job) {
+  if (job.skipPool) return { eligible: false, reason: "该账号仅授权，不同步到号池或参与号池自动修复" };
   if (job.autoRetryPaused) return { eligible: false, reason: "该账号已转人工处理，后续不再自动重试，请手动输入邮箱验证码或重新授权" };
   if (job.autoRepairBlocked) return { eligible: false, reason: "账号已确认封禁、删除或永久停用" };
   if (!job.lastAuthAutomated) return { eligible: false, reason: job.lastAuthAutomationReason || "上次授权不是全自动完成" };
@@ -3351,7 +3361,8 @@ async function finishSub2ApiAutoRepairFailure(job) {
   await saveJobMetadata(job);
 }
 
-async function exportSourceAccounts(res, ids) {
+async function exportSourceAccounts(res, ids, format) {
+  if (format !== undefined && format !== "credentials") throw httpError(400, "不支持的导出格式");
   const selected = resolveSelectedJobs(ids);
   const lines = [];
   for (const job of selected) {
@@ -3367,6 +3378,13 @@ async function exportSourceAccounts(res, ids) {
     }
     if (job.hasTotpCredential && !totpSecret) {
       throw httpError(409, `${job.email} 的 2FA 密钥未能从系统安全凭据存储读取，请重新导入该账号资料`);
+    }
+    if (format === "credentials") {
+      const mailbox = otpMailboxForJob(job);
+      const fields = [`登录账号：${job.email}`, `密码：${password}`, `2FA密钥：${totpSecret}`, `查询邮件：${mailbox.url || ""}`];
+      if (job.mailRequestBody) fields.push(`取码请求体：${job.mailRequestBody}`);
+      lines.push(fields.join("；"));
+      continue;
     }
     if (password) {
       const parts = [job.email, password];
@@ -3409,6 +3427,7 @@ function publicJob(job) {
   return {
     id: job.id,
     email: job.email,
+    skipPool: Boolean(job.skipPool),
     status: job.status,
     prompt: job.status === "queued"
       ? `排队中，前方还有 ${Math.max(0, getQueuePosition(job) - 1)} 条任务`
@@ -3804,6 +3823,7 @@ async function syncCompletedOutputs(force = false) {
           password: storedCredentials.password,
           totpSecret: storedCredentials.totpSecret,
           ...restoredCredentialFlags(metadata, storedCredentials),
+          skipPool: metadata.skip_pool === true,
           mailApiUrl,
           mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
           proxyUrl: storedCredentials.proxyUrl,
@@ -3903,6 +3923,7 @@ async function syncCompletedOutputs(force = false) {
           password: storedCredentials.password,
           totpSecret: storedCredentials.totpSecret,
           ...restoredCredentialFlags(metadata, storedCredentials),
+          skipPool: metadata.skip_pool === true,
           mailApiUrl,
           mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
           proxyUrl: storedCredentials.proxyUrl,
@@ -3995,6 +4016,7 @@ async function syncCompletedOutputs(force = false) {
           password: storedCredentials.password,
           totpSecret: storedCredentials.totpSecret,
           ...restoredCredentialFlags(metadata, storedCredentials),
+          skipPool: metadata.skip_pool === true,
           mailApiUrl,
           mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
           proxyUrl: storedCredentials.proxyUrl,
@@ -4826,6 +4848,7 @@ async function saveJobMetadata(job) {
         prompt: job.prompt || null,
         last_error: job.lastError || null,
         result_saved: Boolean(job.resultSaved),
+        skip_pool: Boolean(job.skipPool),
         completed_at: job.completedAt || null,
         attempt: Number(job.attempt || 1),
         security_check_required: Boolean(job.securityCheckRequired),

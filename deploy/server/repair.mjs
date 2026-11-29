@@ -45,7 +45,7 @@ export async function createRepair({ jobs, sync, request, renew, enabled = proce
         const job = jobs.get(item.id);
         const previous = state[item.id];
         const accountID = item.accountID || previous?.accountID;
-        if (!job || job.deleted || !Number.isSafeInteger(accountID) || accountID <= 0) continue;
+        if (!job || job.deleted || job.skipPool || !Number.isSafeInteger(accountID) || accountID <= 0) continue;
         const account = errors.get(accountID);
         if (!account && !previous) continue;
         const record = state[item.id] = { ...previous, accountID, email: job.email, attempts: (previous?.attempts || []).filter(at => at > now() - day) };
