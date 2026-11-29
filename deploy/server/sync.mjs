@@ -50,6 +50,7 @@ export async function createSync({ jobs, request, stateFile = "/data/sync-state.
   }
 
   async function push(job, force) {
+    if (job.skipPool) return;
     if (job.deleted || state[job.id]?.deleting || job.status !== "completed" || !job.resultSaved) return;
     const previous = state[job.id];
     if (!force && previous?.status === "failed" && now() < previous.retryAt) return;
@@ -171,6 +172,7 @@ export async function createSync({ jobs, request, stateFile = "/data/sync-state.
     },
     async renameEmail(job, oldEmail) {
       return run(async () => {
+        if (job.skipPool) return { updated: false, unbound: true };
         const previous = state[job.id];
         const accountID = previous?.accountID;
         const newEmail = String(job.email || "").trim();

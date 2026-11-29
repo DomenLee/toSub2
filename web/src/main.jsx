@@ -69,6 +69,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchText, setBatchText] = useState("");
+  const [batchSkipPool, setBatchSkipPool] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchError, setBatchError] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);
@@ -565,11 +566,12 @@ function App() {
     try {
       const data = await apiFetch(token, "/api/jobs/batch", {
         method: "POST",
-        body: JSON.stringify({ text: batchText, proxyUrl: accountProxyUrl.trim() }),
+        body: JSON.stringify({ text: batchText, proxyUrl: accountProxyUrl.trim(), skipPool: batchSkipPool }),
       });
       setPage(1);
       if (page === 1) setJobs((current) => mergeJobs(data.jobs, current).slice(0, 20));
       setBatchText("");
+      setBatchSkipPool(false);
       setBatchError("");
       setBatchOpen(false);
       setError("");
@@ -723,14 +725,14 @@ function App() {
     }
   }
 
-  async function exportSelectedSource() {
+  async function exportSelectedSource(format) {
     if (!selectedJobIds.size || batchAction) return;
     setBatchAction("source");
     try {
       const response = await fetch("/api/jobs/export-source", {
         method: "POST",
         headers: { "content-type": "application/json", "x-console-token": token },
-        body: JSON.stringify({ ids: [...selectedJobIds] }),
+        body: JSON.stringify({ ids: [...selectedJobIds], ...(format === "credentials" ? { format } : {}) }),
       });
       if (!response.ok) throw new Error((await response.json()).error || "原始信息导出失败");
       await saveDownloadResponse(response, `chatgpt-account-source-${selectedJobIds.size}-accounts-${localTimestamp()}.txt`);
@@ -955,9 +957,14 @@ function App() {
                   </button>
                 )}
                 {features.sourceExport && (
-                  <button type="button" className="secondary-button bulk-button" onClick={exportSelectedSource} disabled={!selectedJobIds.size || Boolean(batchAction)}>
+                  <button type="button" className="secondary-button bulk-button" onClick={() => exportSelectedSource()} disabled={!selectedJobIds.size || Boolean(batchAction)}>
                     {batchAction === "source" ? <LoaderCircle className="spin" size={16} /> : <FileText size={16} />}
                     导出原始信息
+                  </button>
+                )}
+                {features.sourceExport && (
+                  <button type="button" className="secondary-button bulk-button" onClick={() => exportSelectedSource("credentials")} disabled={!selectedJobIds.size || Boolean(batchAction)}>
+                    <FileText size={16} />导出账密 / 2FA / 接码
                   </button>
                 )}
                 <button type="button" className="regenerate-button bulk-button" onClick={reauthorizeSelected} disabled={!canReauthorizeSelected || Boolean(batchAction)}>
@@ -1561,6 +1568,10 @@ function App() {
                 : "name@icloud.com----https://mail.example/messages/name\nhttps://mail.example/messages/name2|账号密码|name2@example.co.uk|BASE32二步验证密钥\nBASE32二步验证密钥::name3@example.dev::账号密码"}
               spellCheck="false"
             />
+            <label className="batch-pool-option">
+              <input type="checkbox" checked={batchSkipPool} disabled={batchBusy} onChange={(event) => setBatchSkipPool(event.target.checked)} />
+              <span><strong>不导入到号池</strong><small>只完成授权，不自动同步；可批量导出账密、2FA 和邮件接码资料。已有任务保持原设置。</small></span>
+            </label>
             {batchError && <div className="dialog-error" role="alert"><CircleAlert size={15} />{batchError}</div>}
             <div className="dialog-footer">
               <button type="button" className="cancel-button" onClick={() => setBatchOpen(false)} disabled={batchBusy}>取消</button>
@@ -1911,7 +1922,7 @@ function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggl
   const inputConfig = getInputConfig(job.status, job.currentPhone);
 
   return (
-    <tr className={`job-row status-${job.status}${mobileCollapsed ? " mobile-collapsed" : ""}`}>
+    <tr className={`job-row status-${job.status}${job.skipPool || (linkedAccountEnabled && linkedAccount && !linkedAccount.accountID) ? " pool-unlinked" : ""}${mobileCollapsed ? " mobile-collapsed" : ""}`}>
       <td className="select-cell" data-label="选择">
         <input
           type="checkbox"
@@ -1929,6 +1940,7 @@ function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggl
             <div className="account-meta">
               <span>{shortId(job.id)}</span>
               <LoginMethodBadge job={job} />
+              {job.skipPool && <span className="local-account-tag">仅授权 · 不入池</span>}
             </div>
             {linkedAccountEnabled && <AccountHealth job={job} item={linkedAccount} loading={linkedAccountLoading} />}
             {copyNotice && <p className="account-copy-notice" role="status">{copyNotice}</p>}

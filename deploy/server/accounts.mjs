@@ -45,6 +45,7 @@ export function createAccounts({ jobs, sync, request, lock, removeLocal, now = (
 
   async function inspect(job) {
     if (jobs.get(job.id) !== job || job.deleted) throw new Error("任务已变化，请刷新列表后重试");
+    if (job.skipPool) return { id: job.id, email: job.email, accountID: null, status: "local", message: "仅授权，未导入到号池；可勾选账号批量导出账密、2FA 和邮件接码资料。" };
     const accountID = binding(job);
     const entry = sync.status().find(item => item.id === job.id);
     const base = { id: job.id, email: job.email, accountID, syncStatus: entry?.status };

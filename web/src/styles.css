@@ -336,6 +336,13 @@ td { min-height: 74px; padding: 13px 16px; border-bottom: 1px solid #e8ecea; ver
 tbody tr:last-child td { border-bottom: 0; }
 .job-row:hover { background: #fcfdfc; }
 .job-row:hover td { border-bottom-color: #dce9e3; }
+.table-frame .job-row.pool-unlinked,
+.table-frame .job-row.pool-unlinked:hover { background: #f1f3f5; }
+.pool-unlinked .account-avatar { background: #e2e5e9; color: #59636e; }
+.local-account-tag { color: #59636e; }
+.batch-pool-option { display: flex; align-items: flex-start; gap: 10px; margin-top: 14px; padding: 12px; background: #f1f3f5; border-radius: 8px; }
+.batch-pool-option input { margin-top: 3px; flex: 0 0 auto; }
+.batch-pool-option small { display: block; margin-top: 4px; color: #59636e; line-height: 1.5; }
 
 .account-cell { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
 .account-avatar {
