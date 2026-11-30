@@ -111,7 +111,7 @@ try {
     body: JSON.stringify({ newEmail: "fail@example.com", mailApiUrl: "https://mail.example/latest?token=mailbox-secret" }),
   });
   assert.equal(occupied.status, 200, await occupied.clone().text());
-  const occupiedJob = await waitForJob(headers, jobId, (job) => job.email === "old@example.com" && job.emailChangeError);
+  const occupiedJob = await waitForJob(headers, jobId, (job) => job.email === "old@example.com" && job.emailChangeError && job.pendingNewEmail === null);
   assert.match(occupiedJob.emailChangeError, /占用/);
   assert.equal(occupiedJob.canChangeEmail, true);
 
@@ -198,7 +198,7 @@ try {
     body: JSON.stringify({ usePool: true }),
   });
   assert.equal(blockedChange.status, 200, await blockedChange.clone().text());
-  await waitForJob(headers, blockedSourceId, (job) => job.email === "pool-fail-source@example.com" && /占用/.test(job.emailChangeError || ""));
+  await waitForJob(headers, blockedSourceId, (job) => job.email === "pool-fail-source@example.com" && /占用/.test(job.emailChangeError || "") && job.pendingNewEmail === null);
   const afterBlock = await fetch(`${baseUrl}/api/email-pool`, { headers });
   const afterBlockPayload = await afterBlock.json();
   assert.equal(afterBlockPayload.items.find((item) => item.email === "fail@example.com").status, "blocked");
