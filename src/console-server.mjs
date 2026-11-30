@@ -74,6 +74,7 @@ const credentialStore = createCredentialStore();
 const emailPool = createEmailPool({ filePath: path.join(OUTPUT_ROOT, "email-pool.json") });
 const consoleToken = crypto.randomBytes(24).toString("base64url");
 const jobs = new Map();
+const deletedJobIds = new Set();
 const customSmsPoolPositions = new Map();
 const emailJobLocks = new Map();
 let outputSyncPromise = null;
@@ -3768,6 +3769,7 @@ async function deleteJobsByEmail(email) {
   const directories = new Set();
   matching.forEach((job) => {
     job.deleted = true;
+    deletedJobIds.add(job.id);
     stopMailPolling(job);
     releaseSmsNumber(job, "idle");
     job.runId = crypto.randomUUID();
@@ -3806,7 +3808,7 @@ async function syncCompletedOutputs(force = false) {
       return;
     }
     await Promise.all(entries.filter((entry) => entry.isDirectory()).map(async (entry) => {
-      if (jobs.has(entry.name)) return;
+      if (jobs.has(entry.name) || deletedJobIds.has(entry.name)) return;
       const outputDir = path.join(OUTPUT_ROOT, entry.name);
       const outputPath = path.join(outputDir, "sub2api-import-oauth.json");
       const checkpointPath = path.join(outputDir, LOGIN_CHECKPOINT_FILENAME);
@@ -3841,6 +3843,7 @@ async function syncCompletedOutputs(force = false) {
         });
         storedCredentials = totpRecovery.credentials;
         const restoredOperation = restoredOutputOperationState(metadata, completedAt, totpRecovery, passwordRecovery);
+        if (jobs.has(entry.name) || deletedJobIds.has(entry.name)) return;
         jobs.set(entry.name, {
           id: entry.name,
           email,
@@ -3923,6 +3926,7 @@ async function syncCompletedOutputs(force = false) {
         const restoredStatus = passwordRecovery.recovered || totpRecovery.recovered
           ? "resume_available"
           : isTerminalStatus(savedStatus) ? savedStatus : "resume_available";
+        if (jobs.has(entry.name) || deletedJobIds.has(entry.name)) return;
         jobs.set(entry.name, {
           id: entry.name,
           email,
@@ -4028,6 +4032,7 @@ async function syncCompletedOutputs(force = false) {
           : interrupted || !savedStatus
             ? metadata.last_error || `上次 ${savedStatus || "未知"} 阶段未完成`
             : metadata.last_error || null;
+        if (jobs.has(entry.name) || deletedJobIds.has(entry.name)) return;
         jobs.set(entry.name, {
           id: entry.name,
           email: metadata.email,
