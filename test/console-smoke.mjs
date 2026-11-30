@@ -135,6 +135,7 @@ const child = spawn(process.execPath, [
   cwd: projectRoot,
   env: {
     ...process.env,
+    TOSUB2_SMS688_AUTO: "false",
     ONBOARDING_OUTPUT_ROOT: outputRoot,
     ONBOARDING_PROTOCOL_SCRIPT: path.join(projectRoot, "test", "mock-protocol-login.mjs"),
     TOSUB2_TLS_PROFILE: "chrome142",

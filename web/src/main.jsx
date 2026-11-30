@@ -1034,6 +1034,7 @@ function App() {
                     onToggleSelected={() => toggleJobSelection(job.id)}
                     selectionSupported={Boolean(features.bulkActions)}
                     smsProviderAvailable={smsProviderDefinitions.length > 0}
+                    sms688Automatic={Boolean(features.sms688Automatic)}
                     smsProvider={activeSmsProvider}
                     onUpload={() => uploadSelected([job.id])}
                     sub2apiUploadAvailable={Boolean(features.sub2apiUpload && sub2apiSettings.baseUrl && sub2apiSettings.adminApiKey)}
@@ -1692,7 +1693,7 @@ function AccountSummary({ jobs, details, loading, error, updatedAt, onRefresh })
   );
 }
 
-function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
+function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
   const terminal = ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
   const [value, setValue] = useState("");
   const [inputError, setInputError] = useState("");
@@ -1892,15 +1893,17 @@ function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggl
   }
 
   async function requestSmsNumber() {
-    if (!smsProvider.ready) return;
+    if (!sms688Automatic && !smsProvider.ready) return;
     setSubmitting(true);
     try {
       await apiFetch(token, `/api/jobs/${job.id}/sms-number`, {
         method: "POST",
-        body: JSON.stringify({ providerId: smsProvider.id, config: smsProvider.config }),
+        body: JSON.stringify(sms688Automatic ? {} : { providerId: smsProvider.id, config: smsProvider.config }),
       });
+      setInputError("");
       onError("");
     } catch (requestError) {
+      setInputError(`${job.email}：${requestError.message}，请核对 ${sms688Automatic ? "SMS688" : smsProvider.name} 配置后重试`);
       onError(requestError.message);
     } finally {
       setSubmitting(false);
@@ -1919,7 +1922,8 @@ function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggl
     }
   }
 
-  const inputConfig = getInputConfig(job.status, job.currentPhone);
+  const automaticPhone = sms688Automatic && ["phone", "phone_otp"].includes(job.status);
+  const inputConfig = automaticPhone ? null : getInputConfig(job.status, job.currentPhone);
 
   return (
     <tr className={`job-row status-${job.status}${job.skipPool || (linkedAccountEnabled && linkedAccount && !linkedAccount.accountID) ? " pool-unlinked" : ""}${mobileCollapsed ? " mobile-collapsed" : ""}`}>
@@ -1972,10 +1976,10 @@ function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggl
           <div className="phone-target"><Smartphone size={13} />当前手机号：<strong>{job.currentPhone}</strong></div>
         )}
         {job.phoneError && <div className="phone-error"><CircleAlert size={13} />{job.phoneError}</div>}
-        {job.smsStatus && !["idle", "unavailable"].includes(job.smsStatus) && (
-          <div className={`sms-status ${job.smsStatus === "error" ? "error" : ""}`}>
+        {(job.smsError || (job.smsStatus && !["idle", "unavailable"].includes(job.smsStatus))) && (
+          <div className={`sms-status ${job.smsError || job.smsStatus === "error" ? "error" : ""}`} role={job.smsError || job.smsStatus === "error" ? "alert" : "status"}>
             {job.smsStatus === "error" ? <CircleAlert size={13} /> : <PhoneIncoming size={13} />}
-            <span>{smsStatusText(job)}</span>
+            <span>{job.smsError || job.smsStatus === "error" ? `${job.email}：` : ""}{smsStatusText(job)}</span>
           </div>
         )}
         {job.status === "totp_setup_otp" && job.totpSetupSecret && (
@@ -1985,6 +1989,16 @@ function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggl
             <button type="button" className="icon-button" onClick={copyTotpSecret} title="复制 2FA 密钥">
               <Copy size={15} />
             </button>
+          </div>
+        )}
+        {automaticPhone && (
+          <div className="inline-entry" aria-label="SMS688 自动手机号验证">
+            <span>{job.smsStatus === "error" ? "自动验证已暂停，请按提示处理或取消任务。" : "SMS688 自动填入手机号、查收验证码并提交验证。"}</span>
+            {job.status === "phone" && job.smsStatus === "error" && (
+              <button type="button" className="platform-number-button" onClick={requestSmsNumber} disabled={submitting}>
+                {submitting ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}重试 SMS688 取号
+              </button>
+            )}
           </div>
         )}
         {inputConfig && (

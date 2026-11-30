@@ -1,6 +1,7 @@
 import { createLubanSmsClient } from "./luban-sms.mjs";
 import { createSmsBowerClient } from "./smsbower.mjs";
 import { createCustomSmsClient } from "./custom-sms.mjs";
+import { createSms688Client } from "./sms688.mjs";
 
 export const SMS_PROVIDER_DEFINITIONS = [
   {
@@ -50,6 +51,17 @@ export function publicSmsProviderDefinitions() {
 export function createSmsProvider(providerIdValue, configValue = {}, options = {}) {
   const providerId = String(providerIdValue || "").trim().toLowerCase();
   const config = configValue && typeof configValue === "object" ? configValue : {};
+
+  if (providerId === "sms688") {
+    const client = createSms688Client({
+      apiKey: config.apiKey, apiBase: options.sms688ApiBase, fetchImpl: options.fetchImpl,
+    });
+    return {
+      ...client, id: "sms688", name: "SMS688", apiKey: config.apiKey,
+      serviceLabel: "自动手机号验证", pollTimeoutMs: 120_000,
+      complete: (requestId) => client.release(requestId),
+    };
+  }
 
   if (providerId === "luban") {
     const apiKey = validateApiKey(config.apiKey, "LubanSMS");

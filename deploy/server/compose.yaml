@@ -13,6 +13,7 @@ services:
     mem_limit: 768m
     cpus: 1.0
     environment:
+      TOSUB2_SMS688_AUTO: "${TOSUB2_SMS688_AUTO:-true}"
       TOSUB2_AUTO_REAUTH: "${TOSUB2_AUTO_REAUTH:-false}"
     ports:
       - "127.0.0.1:4399:4399"
