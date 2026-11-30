@@ -9,6 +9,7 @@ import { testUI } from "./accounts.ui.test.mjs";
 import { testAuthUI } from "./auth.ui.test.mjs";
 import { testUsageUI } from "./usage.ui.test.mjs";
 import { testLocalOnlyUI } from "./local-only.ui.test.mjs";
+import { testSms688UI } from "./sms688.ui.test.mjs";
 import { testManualEmailUI } from "./manual-email.ui.test.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -28,6 +29,7 @@ try {
   await testAuthUI(temporary);
   await testUsageUI(temporary);
   await testManualEmailUI(temporary);
+  await testSms688UI(temporary);
   await testLocalOnlyUI(temporary);
   console.log("PASS: exact production patches, runtime syntax and frontend build");
 } finally {

@@ -53,6 +53,7 @@ const child = spawn(process.execPath, [path.join(projectRoot, "src", "console-se
   cwd: projectRoot,
   env: {
     ...process.env,
+    TOSUB2_SMS688_AUTO: "false",
     ONBOARDING_OUTPUT_ROOT: outputRoot,
     TOSUB2_MAC_CREDENTIAL_ROOT: path.join(outputRoot, "test-mac-credentials"),
     ONBOARDING_PROTOCOL_SCRIPT: path.join(projectRoot, "test", "mock-protocol-login.mjs"),
