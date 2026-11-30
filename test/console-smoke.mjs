@@ -1059,7 +1059,7 @@ try {
   assert.equal(deleted.deleted, 27);
 
   const finalPage = await (await fetch(`${baseUrl}/api/jobs`, { headers })).json();
-  assert.equal(finalPage.pagination.total, 0);
+  assert.equal(finalPage.pagination.total, 0, JSON.stringify(finalPage.jobs.map(({ id, email, status }) => ({ id, email, status }))));
   console.log("console smoke tests passed");
 } catch (error) {
   error.message = `${error.message}\nConsole output:\n${logs}`;
