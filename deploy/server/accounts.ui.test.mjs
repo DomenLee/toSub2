@@ -23,6 +23,7 @@ export async function testUI(directory) {
   let accountMode = "ready";
   let accountCode = "binding_mismatch";
   const linkedRequests = [];
+  let sessionRequests = 0;
   let clipboardText = "";
   let finishBatch;
   dom.window.navigator.clipboard = { writeText: async text => { clipboardText = text; } };
@@ -43,6 +44,10 @@ export async function testUI(directory) {
     else if (endpoint === "/api/linked-accounts") {
       linkedRequests.push({ body, signal: options.signal });
       result = { items: body.ids.map(id => ({ id, email: jobs.find(job => job.id === id)?.email, accountID: id.endsWith("1") ? 42 : 43, status: accountMode, code: accountMode === "error" ? accountCode : undefined, error: accountMode === "error" ? accountCode === "legacy_workspace" ? "旧版会话标识 authsess_，请在自动同步面板查看结果或立即重试。" : "工作区不一致，请核对绑定后刷新。" : "", accountStatus: "active", schedulable: true, reauthRequired: false, quota: { total: 100, used: 12.5 }, groups: [{ id: 7, name: "Test Pool" }], usage: { weeklyLimit: id.endsWith("1") }, userCost: statsFail ? null : 12.345678, statsError: statsFail ? "累计扣费读取失败，请点击刷新重试" : "" })) };
+    }
+    else if (endpoint === "/api/account-session") {
+      sessionRequests += 1;
+      result = { session: JSON.stringify({ user: { email: "alpha@example.invalid" }, accessToken: `SESSION_${sessionRequests}` }) };
     }
     else if (String(endpoint).endsWith("/change-email")) {
       emailChangeRequests.push(body);
@@ -175,6 +180,12 @@ export async function testUI(directory) {
     firstJobRow.querySelector(".copy-account").click();
     await until(() => clipboardText === "alpha@example.invalid");
     assert.equal(firstJobRow.querySelector(".account-identity strong").title, clipboardText);
+    button("复制 Session").click();
+    await until(() => clipboardText.includes('"accessToken":"SESSION_1"'));
+    assert.match(firstJobRow.textContent, /完整 Session JSON 已复制/);
+    button("复制 Session").click();
+    await until(() => clipboardText.includes('"accessToken":"SESSION_2"'));
+    assert.equal(sessionRequests, 2, "each click requests a fresh ChatGPT session");
     const beforeTransition = linkedRequests.length;
     accountMode = "error";
     jobs = jobs.map(job => ({ ...job, status: "reauth_required" }));

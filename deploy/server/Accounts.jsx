@@ -49,6 +49,8 @@ export function LinkedAccount({ token, job }) {
   const [item, setItem] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [sessionBusy, setSessionBusy] = useState(false);
+  const [sessionNotice, setSessionNotice] = useState("");
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
@@ -61,8 +63,25 @@ export function LinkedAccount({ token, job }) {
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [open, token, job.id, job.email, revision]);
+  async function copySession() {
+    if (sessionBusy) return;
+    setSessionBusy(true);
+    setSessionNotice("");
+    try {
+      const result = await request(token, "/api/account-session", { id: job.id });
+      if (typeof result.session !== "string" || !result.session) throw new Error("Session 响应为空，请稍后重试");
+      await navigator.clipboard.writeText(result.session);
+      setSessionNotice(`${job.email}：完整 Session JSON 已复制`);
+    } catch (failure) {
+      setSessionNotice(`${job.email}：${failure.message}；请按提示处理后重试。`);
+    } finally {
+      setSessionBusy(false);
+    }
+  }
   return <>
     <button type="button" className="selection-text-button account-detail-button" disabled={!token} onClick={() => setOpen(true)}>账号详情</button>
+    <button type="button" className="selection-text-button" disabled={!token || sessionBusy} onClick={copySession}>{sessionBusy ? "正在获取 Session…" : "复制 Session"}</button>
+    {sessionNotice && <span role={sessionNotice.includes("已复制") ? "status" : "alert"} className={sessionNotice.includes("已复制") ? "account-copy-notice" : "dialog-error"}>{sessionNotice}</span>}
     {open && <Modal title="关联账号详情" onClose={() => setOpen(false)}>
       {loading && <p role="status">正在读取 {job.email} 的关联账号…</p>}
       {error && <p className="dialog-error" role="alert">{error}</p>}
