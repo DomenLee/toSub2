@@ -70,6 +70,7 @@ function App() {
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchText, setBatchText] = useState("");
   const [batchSkipPool, setBatchSkipPool] = useState(false);
+  const [batchSessionOnly, setBatchSessionOnly] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchError, setBatchError] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);
@@ -566,12 +567,13 @@ function App() {
     try {
       const data = await apiFetch(token, "/api/jobs/batch", {
         method: "POST",
-        body: JSON.stringify({ text: batchText, proxyUrl: accountProxyUrl.trim(), skipPool: batchSkipPool }),
+        body: JSON.stringify({ text: batchText, proxyUrl: accountProxyUrl.trim(), skipPool: batchSkipPool, sessionOnly: batchSessionOnly }),
       });
       setPage(1);
       if (page === 1) setJobs((current) => mergeJobs(data.jobs, current).slice(0, 20));
       setBatchText("");
       setBatchSkipPool(false);
+      setBatchSessionOnly(false);
       setBatchError("");
       setBatchOpen(false);
       setError("");
@@ -1570,8 +1572,20 @@ function App() {
               spellCheck="false"
             />
             <label className="batch-pool-option">
-              <input type="checkbox" checked={batchSkipPool} disabled={batchBusy} onChange={(event) => setBatchSkipPool(event.target.checked)} />
+              <input type="checkbox" checked={batchSkipPool} disabled={batchBusy} onChange={(event) => {
+                const checked = event.target.checked;
+                setBatchSkipPool(checked);
+                if (checked) setBatchSessionOnly(false);
+              }} />
               <span><strong>不导入到号池</strong><small>只完成授权，不自动同步；可批量导出账密、2FA 和邮件接码资料。已有任务保持原设置。</small></span>
+            </label>
+            <label className="batch-pool-option session-only-option">
+              <input type="checkbox" checked={batchSessionOnly} disabled={batchBusy} onChange={(event) => {
+                const checked = event.target.checked;
+                setBatchSessionOnly(checked);
+                if (checked) setBatchSkipPool(false);
+              }} />
+              <span><strong>仅获取 Session</strong><small>仅通过网页授权获取最新 Session JSON，保存后可复制；不执行 Codex 授权，也不导入号池。</small></span>
             </label>
             {batchError && <div className="dialog-error" role="alert"><CircleAlert size={15} />{batchError}</div>}
             <div className="dialog-footer">
@@ -1944,7 +1958,9 @@ function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggl
             <div className="account-meta">
               <span>{shortId(job.id)}</span>
               <LoginMethodBadge job={job} />
-              {job.skipPool && <span className="local-account-tag">仅授权 · 不入池</span>}
+              {job.sessionOnly
+                ? <span className="local-account-tag">仅获取 Session</span>
+                : job.skipPool && <span className="local-account-tag">仅授权 · 不入池</span>}
             </div>
             {linkedAccountEnabled && <AccountHealth job={job} item={linkedAccount} loading={linkedAccountLoading} />}
             {copyNotice && <p className="account-copy-notice" role="status">{copyNotice}</p>}
@@ -2108,9 +2124,9 @@ function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggl
             </button>
           )}
           {forceReloginAvailable && job.canForceRelogin && (
-            <button type="button" className="relogin-button" onClick={forceRelogin} disabled={submitting} title="跳过刷新令牌和旧检查点，完整重新登录后自动授权">
+            <button type="button" className="relogin-button" onClick={forceRelogin} disabled={submitting} title={job.sessionOnly ? "重新执行网页登录并获取最新 Session" : "跳过刷新令牌和旧检查点，完整重新登录后自动授权"}>
               {submitting ? <LoaderCircle className="spin" size={16} /> : <LogIn size={16} />}
-              重新登录并授权
+              {job.sessionOnly ? "重新获取 Session" : "重新登录并授权"}
             </button>
           )}
           {totpSetupAvailable && job.canSetupTotp && (
@@ -2128,7 +2144,7 @@ function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggl
           {job.canRetry && (
             <button type="button" className="retry-button" onClick={retry} disabled={submitting}>
               {submitting ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
-              {job.securityCheckRequired ? "手动重试" : job.canResume ? "继续流程" : "重新授权"}
+              {job.sessionOnly ? "重新获取 Session" : job.securityCheckRequired ? "手动重试" : job.canResume ? "继续流程" : "重新授权"}
             </button>
           )}
           <button type="button" className="icon-button" onClick={onToggleLogs} title={expanded ? "收起日志" : "查看日志"} aria-label={expanded ? "收起日志" : "查看日志"}>

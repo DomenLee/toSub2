@@ -56,9 +56,25 @@ export async function testLocalOnlyUI(directory) {
     document.querySelector('form[role="dialog"] button[type="submit"]').click();
     await until(() => !document.querySelector("#batch-input"));
     document.querySelector(".batch-add-button").click();
-    await until(() => document.querySelector(".batch-pool-option input"));
-    assert.equal(document.querySelector(".batch-pool-option input").checked, false, "new batches default to sync");
-    document.querySelector('form[role="dialog"] .cancel-button').click();
+    await until(() => document.querySelectorAll(".batch-pool-option input").length === 2);
+    const [skipPool, sessionOnly] = document.querySelectorAll(".batch-pool-option input");
+    assert.equal(skipPool.checked, false, "new batches default to sync");
+    assert.equal(sessionOnly.checked, false, "new batches default to Codex authorization");
+    sessionOnly.click();
+    assert.equal(sessionOnly.checked, true);
+    assert.equal(skipPool.checked, false);
+    skipPool.click();
+    assert.equal(skipPool.checked, true);
+    assert.equal(sessionOnly.checked, false, "authorization modes must be mutually exclusive");
+    sessionOnly.click();
+    const sessionTextarea = document.querySelector("#batch-input");
+    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value").set.call(sessionTextarea, "session@example.invalid");
+    sessionTextarea.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await until(() => !document.querySelector('form[role="dialog"] button[type="submit"]').disabled);
+    document.querySelector('form[role="dialog"] button[type="submit"]').click();
+    await until(() => !document.querySelector("#batch-input"));
+    assert.equal(submissions[2].sessionOnly, true);
+    assert.equal(submissions[2].skipPool, false);
     document.querySelector('.select-cell input').click();
     await until(() => [...document.querySelectorAll("button")].some(button => button.textContent.includes("导出账密")));
     const button = text => [...document.querySelectorAll("button")].find(item => item.textContent.includes(text));
@@ -71,6 +87,6 @@ export async function testLocalOnlyUI(directory) {
     assert.equal(exports[1].format, undefined);
     const css = (await fs.readdir(assets)).find(name => name.endsWith(".css"));
     assert.match(await fs.readFile(path.join(assets, css), "utf8"), /\.pool-unlinked[^}]*background:#f1f3f5/);
-    console.log("PASS: compiled batch opt-out checkbox, default reset, visible mode conflict, gray account row and both bulk export actions");
+    console.log("PASS: compiled batch opt-out and session-only checkboxes, mutual exclusion, default reset, visible mode conflict, gray account row and both bulk export actions");
   } finally { dom.window.close(); }
 }
