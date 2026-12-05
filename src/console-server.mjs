@@ -315,9 +315,12 @@ async function handleApi(req, res, requestUrl) {
     const entries = parseBatchEntries(body.text, mailRequestConfig);
     const proxyUrl = normalizeProxyUrl(body.proxyUrl);
     if (body.skipPool !== undefined && typeof body.skipPool !== "boolean") throw httpError(400, "不导入到号池选项必须为布尔值");
+    if (body.sessionOnly !== undefined && typeof body.sessionOnly !== "boolean") throw httpError(400, "仅获取 Session 选项必须为布尔值");
     const skipPool = body.skipPool === true;
+    const sessionOnly = body.sessionOnly === true;
+    if (skipPool && sessionOnly) throw httpError(400, "仅获取 Session 与不导入到号池不能同时勾选");
     const checkMode = (existing) => {
-      if (existing && Boolean(existing.skipPool) !== skipPool) throw httpError(409, `${existing.email} 已有任务的号池设置不同，请从本批移除此邮箱，或使用与原任务相同的选项`);
+      if (existing && (Boolean(existing.skipPool) !== skipPool || Boolean(existing.sessionOnly) !== sessionOnly)) throw httpError(409, `${existing.email} 已有任务的授权模式不同，请从本批移除此邮箱，或使用与原任务相同的选项`);
     };
     entries.forEach((entry) => checkMode(findJobByEmail(entry.email)));
     const results = await Promise.all(entries.map((entry) => withEmailJobLock(entry.email, async () => {
@@ -327,7 +330,7 @@ async function handleApi(req, res, requestUrl) {
         await updateJobCredentials(existing, entry, { proxyUrl, hasProxyUpdate: true });
         return { job: existing, updated: true };
       }
-      return { job: await startJob(entry.email, entry, proxyUrl, { skipPool }), updated: false };
+      return { job: await startJob(entry.email, entry, proxyUrl, { skipPool, sessionOnly }), updated: false };
     })));
     sendJson(res, 201, {
       jobs: results.map((item) => publicJob(item.job)),
@@ -705,6 +708,7 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
   const id = crypto.randomUUID();
   const outputDir = path.join(OUTPUT_ROOT, id);
   const outputPath = path.join(outputDir, "sub2api-import-oauth.json");
+  const sessionPath = path.join(outputDir, "chatgpt-session.json");
   const checkpointPath = path.join(outputDir, LOGIN_CHECKPOINT_FILENAME);
   const totpResultPath = path.join(outputDir, TOTP_SETUP_RESULT_FILENAME);
   const passwordAddResultPath = path.join(outputDir, PASSWORD_ADD_RESULT_FILENAME);
@@ -720,10 +724,13 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     createdAt,
     updatedAt: createdAt,
     lastOperationAt: createdAt,
-    lastOperationType: "initial_authorization",
-    skipPool: options.skipPool === true,
+    lastOperationType: options.sessionOnly ? "session_only" : "initial_authorization",
+    skipPool: options.skipPool === true || options.sessionOnly === true,
+    sessionOnly: options.sessionOnly === true,
+    sessionReady: false,
     completedAt: null,
     outputPath,
+    sessionPath,
     checkpointPath,
     totpResultPath,
     passwordAddResultPath,
@@ -754,9 +761,9 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     attempt: 1,
     runId: null,
     runMode: null,
-    queuedMode: "full",
+    queuedMode: options.sessionOnly ? "session_only" : "full",
     queuedAt: new Date().toISOString(),
-    queuedStartPrompt: "正在建立登录会话",
+    queuedStartPrompt: options.sessionOnly ? "正在建立网页登录会话" : "正在建立登录会话",
     directTlsFallbackAttempted: false,
     fallbackInProgress: false,
     totpSetupSecret: null,
@@ -795,7 +802,7 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     autoRepairOperation: null,
     ...newSmsState(),
   };
-  beginAuthorizationAutomationAttempt(job, "initial");
+  if (!job.sessionOnly) beginAuthorizationAutomationAttempt(job, "initial");
   jobs.set(id, job);
   await saveJobMetadata(job);
   scheduleQueuedJobs();
@@ -842,7 +849,11 @@ function scheduleQueuedJobs() {
 
 async function prepareAndLaunchJob(job, mode, queueRunId) {
   try {
-    if (["full", "totp_setup", "password_add", "change_email"].includes(mode) && otpMailboxForJob(job).url) await loadMailboxBaseline(job);
+    if (mode === "session_only") {
+      job.sessionReady = false;
+      await removePrivateFile(job.sessionPath);
+    }
+    if (["full", "session_only", "totp_setup", "password_add", "change_email"].includes(mode) && otpMailboxForJob(job).url) await loadMailboxBaseline(job);
     if (!isActive(job.status) || job.status === "queued" || job.queueRunId !== queueRunId) return;
     launchJob(job, { mode });
   } catch (error) {
@@ -921,7 +932,21 @@ function launchJob(job, options = {}) {
           job.emailChangeResultPath,
           "--verbose",
         ]
-    : [
+    : mode === "session_only"
+      ? [
+        PROTOCOL_SCRIPT,
+        "--email",
+        job.email,
+        "--web-only",
+        "--output-mode",
+        "session",
+        "--out",
+        job.sessionPath,
+        "--checkpoint",
+        job.checkpointPath,
+        "--verbose",
+      ]
+      : [
         PROTOCOL_SCRIPT,
         "--email",
         job.email,
@@ -998,6 +1023,21 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
     scheduleQueuedJobs();
     return;
   }
+  if (mode === "session_only") {
+    if (code === 0 && job.sessionReady && (await fileExists(job.sessionPath))) {
+      job.loginCheckpointAvailable = false;
+      job.status = "completed";
+      job.prompt = "Session 获取完成，可以复制 Session JSON";
+      job.completedAt = new Date().toISOString();
+      touch(job);
+      await saveJobMetadata(job);
+      scheduleQueuedJobs();
+      return;
+    }
+    if (job.status !== "failed") failJob(job, signal ? `网页登录进程被 ${signal} 终止` : `网页登录进程退出，代码 ${code ?? "未知"}`);
+    scheduleQueuedJobs();
+    return;
+  }
   if (["canceled", "reauth_required"].includes(job.status)) {
     await finishSub2ApiAutoRepairFailure(job);
     scheduleQueuedJobs();
@@ -1056,8 +1096,8 @@ async function retryJob(job, options = {}) {
     job.proxyUrl = normalizeProxyUrl(options.proxyUrl);
     const persisted = await saveStoredLoginCredentials(job.email, job);
   }
-  const resumingCheckpoint = job.status === "resume_available"
-    || (retryingSecurityCheck && await fileExists(job.checkpointPath));
+  const resumingCheckpoint = !job.sessionOnly && (job.status === "resume_available"
+    || (retryingSecurityCheck && await fileExists(job.checkpointPath)));
   stopMailPolling(job);
   if (resumingCheckpoint) stopSmsPolling(job);
   else releaseSmsNumber(job, "idle");
@@ -1086,15 +1126,15 @@ async function retryJob(job, options = {}) {
   job.autoRepairOperation = null;
   job.autoRepairPendingAccountIds = [];
   job.autoRepairPendingBackend = null;
-  beginAuthorizationAutomationAttempt(job, "manual_retry");
-  recordJobOperation(job, resumingCheckpoint ? "resume" : "reauthorize");
+  if (!job.sessionOnly) beginAuthorizationAutomationAttempt(job, "manual_retry");
+  recordJobOperation(job, job.sessionOnly ? "session_only" : resumingCheckpoint ? "resume" : "reauthorize");
   appendJobLog(
     job,
     retryingSecurityCheck
       ? `\n[retry] 开始第 ${job.attempt} 次手动重试；优先复用已有登录检查点。\n`
       : `\n[retry] 开始第 ${job.attempt} 次授权登录。\n`,
   );
-  enqueueJob(job, "full", startPrompt);
+  enqueueJob(job, job.sessionOnly ? "session_only" : "full", job.sessionOnly ? "正在重新获取网页 Session" : startPrompt);
 }
 
 async function regenerateJob(job, options = {}) {
@@ -1177,13 +1217,13 @@ async function forceReloginJob(job, options = {}, context = {}) {
     job.autoRepairPendingAccountIds = [...new Set(context.autoRepair.accountIds || [])];
     job.autoRepairPendingBackend = context.autoRepair.backend || null;
   }
-  beginAuthorizationAutomationAttempt(job, context.autoRepair ? "sub2api_monitor" : "manual_relogin");
-  recordJobOperation(job, context.autoRepair ? "automatic_relogin" : "relogin");
-  appendJobLog(job, `\n[relogin] 第 ${job.attempt} 次授权：跳过刷新令牌并强制重新登录。\n`);
+  if (!job.sessionOnly) beginAuthorizationAutomationAttempt(job, context.autoRepair ? "sub2api_monitor" : "manual_relogin");
+  recordJobOperation(job, job.sessionOnly ? "session_only" : context.autoRepair ? "automatic_relogin" : "relogin");
+  appendJobLog(job, job.sessionOnly ? `\n[session] 第 ${job.attempt} 次网页登录：仅获取 Session，不执行 Codex OAuth。\n` : `\n[relogin] 第 ${job.attempt} 次授权：跳过刷新令牌并强制重新登录。\n`);
   if (job.hasTotpCredential && !job.totpSecret) {
     appendJobLog(job, "[mfa] 本地未能读取已记录的 2FA 密钥，遇到 2FA 时需要手动输入验证码。\n");
   }
-  enqueueJob(job, "full", "正在强制重新登录并完成授权");
+  enqueueJob(job, job.sessionOnly ? "session_only" : "full", job.sessionOnly ? "正在重新建立网页登录会话" : "正在强制重新登录并完成授权");
 }
 
 async function reloadMissingJobCredentials(job) {
@@ -2078,6 +2118,10 @@ function consumeOutput(job, rawText) {
   if (scan.includes("[ok] Saved sub2api import:")) {
     job.resultSaved = true;
     setStage(job, "finalizing", "导入文件已生成，正在收尾");
+  }
+  if (scan.includes("[ok] Saved web session:")) {
+    job.sessionReady = true;
+    setStage(job, "finalizing", "网页登录完成，正在保存 Session");
   }
   if (scan.includes("[ok] Account password added and saved securely")) {
     setStage(job, "finalizing", "密码已添加，正在安全保存新密码");
@@ -3482,6 +3526,8 @@ function publicJob(job) {
     completedAt: job.completedAt,
     lastError: job.lastError,
     canDownload: Boolean(job.resultSaved),
+    sessionOnly: Boolean(job.sessionOnly),
+    sessionReady: Boolean(job.sessionReady),
     loginMode: job.loginMode || (job.mailApiUrl ? "email_otp" : "manual"),
     hasTotpKey: Boolean(job.totpSecret || job.hasTotpCredential),
     autoEmailOtp: Boolean(job.mailApiUrl),
@@ -3558,6 +3604,7 @@ function canAddPassword(job) {
 }
 
 function canChangeEmail(job) {
+  if (job.sessionOnly) return false;
   return ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
 }
 
@@ -3811,6 +3858,7 @@ async function syncCompletedOutputs(force = false) {
       if (jobs.has(entry.name) || deletedJobIds.has(entry.name)) return;
       const outputDir = path.join(OUTPUT_ROOT, entry.name);
       const outputPath = path.join(outputDir, "sub2api-import-oauth.json");
+      const sessionPath = path.join(outputDir, "chatgpt-session.json");
       const checkpointPath = path.join(outputDir, LOGIN_CHECKPOINT_FILENAME);
       const totpResultPath = path.join(outputDir, TOTP_SETUP_RESULT_FILENAME);
       const passwordAddResultPath = path.join(outputDir, PASSWORD_ADD_RESULT_FILENAME);
@@ -3819,6 +3867,76 @@ async function syncCompletedOutputs(force = false) {
       try {
         metadata = JSON.parse(await fs.readFile(path.join(outputDir, JOB_META_FILENAME), "utf8"));
       } catch {}
+
+      if (metadata.session_only === true) {
+        try {
+          const [sessionRaw, stat] = await Promise.all([fs.readFile(sessionPath, "utf8"), fs.stat(sessionPath)]);
+          const email = String(metadata.email || "").trim().toLowerCase();
+          if (!isEmail(email)) return;
+          const savedSession = JSON.parse(sessionRaw);
+          if (savedSession.version !== 1 || savedSession.email?.toLowerCase() !== email || !Array.isArray(savedSession.cookies)) return;
+          const storedCredentials = await loadStoredLoginCredentials(email);
+          const restoredAt = stat.mtime.toISOString();
+          if (jobs.has(entry.name) || deletedJobIds.has(entry.name)) return;
+          jobs.set(entry.name, {
+            id: entry.name,
+            email,
+            status: "completed",
+            prompt: "Session 获取完成，可以复制 Session JSON",
+            createdAt: metadata.created_at || restoredAt,
+            updatedAt: metadata.updated_at || restoredAt,
+            lastOperationAt: metadata.last_operation_at || restoredAt,
+            lastOperationType: metadata.last_operation_type || "session_only",
+            completedAt: metadata.completed_at || restoredAt,
+            outputPath,
+            sessionPath,
+            checkpointPath,
+            totpResultPath,
+            passwordAddResultPath,
+            emailChangeResultPath,
+            logs: "[restore] 已恢复仅获取 Session 任务。\n",
+            lastError: metadata.last_error || null,
+            child: null,
+            parserTail: "",
+            resultSaved: false,
+            sessionOnly: true,
+            sessionReady: true,
+            skipPool: true,
+            loginMode: metadata.login_mode === "password" || storedCredentials.password ? "password" : (metadata.login_mode || "manual"),
+            password: storedCredentials.password,
+            totpSecret: storedCredentials.totpSecret,
+            ...restoredCredentialFlags(metadata, storedCredentials),
+            mailApiUrl: validateMailApiUrl(metadata.mail_api_url) ? metadata.mail_api_url : null,
+            mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
+            proxyUrl: storedCredentials.proxyUrl,
+            mailSeenCandidateKeys: new Set(),
+            mailCandidateCounts: new Map(),
+            mailStatus: "manual",
+            mailApiError: null,
+            mailPollRunning: false,
+            mailPollToken: null,
+            mailOtpRequestedAt: null,
+            currentPhone: null,
+            phoneError: null,
+            restartRequired: false,
+            attempt: Math.max(1, Number(metadata.attempt || 1)),
+            runId: null,
+            runMode: null,
+            queuedMode: "session_only",
+            queuedAt: null,
+            queuedStartPrompt: "正在建立网页登录会话",
+            fallbackInProgress: false,
+            ...restoredTotpSetupState(metadata, storedCredentials),
+            ...restoredProxyRiskState(metadata),
+            ...restoredAutoRepairState(metadata),
+            ...restoredEmailChangeState(metadata),
+            loginCheckpointAvailable: false,
+            securityCheckRequired: false,
+            ...newSmsState(),
+          });
+          return;
+        } catch {}
+      }
 
       try {
         const [raw, stat] = await Promise.all([fs.readFile(outputPath, "utf8"), fs.stat(outputPath)]);
@@ -3923,7 +4041,9 @@ async function syncCompletedOutputs(force = false) {
         storedCredentials = totpRecovery.credentials;
         const restoredAt = stat.mtime.toISOString();
         const savedStatus = String(metadata.status || "");
-        const restoredStatus = passwordRecovery.recovered || totpRecovery.recovered
+        const restoredStatus = metadata.session_only === true
+          ? "failed"
+          : passwordRecovery.recovered || totpRecovery.recovered
           ? "resume_available"
           : isTerminalStatus(savedStatus) ? savedStatus : "resume_available";
         if (jobs.has(entry.name) || deletedJobIds.has(entry.name)) return;
@@ -3939,7 +4059,9 @@ async function syncCompletedOutputs(force = false) {
               ? "原授权文件仍可下载，新密码需要重试恢复"
             : totpRecovery.error
               ? "原授权文件仍可下载，2FA 密钥需要重试恢复"
-            : metadata.prompt || (restoredStatus === "resume_available"
+            : metadata.session_only === true
+              ? "上次 Session-only 登录未完成，可重新获取 Session"
+              : metadata.prompt || (restoredStatus === "resume_available"
               ? "检测到邮箱登录检查点，可以继续手机号绑定"
               : "已恢复上次操作状态，登录检查点仍然保留"),
           createdAt: metadata.created_at || restoredAt,
@@ -3948,6 +4070,7 @@ async function syncCompletedOutputs(force = false) {
           lastOperationType: metadata.last_operation_type || "initial_authorization",
           completedAt: null,
           outputPath,
+          sessionPath,
           checkpointPath,
           totpResultPath,
           passwordAddResultPath,
@@ -3965,11 +4088,13 @@ async function syncCompletedOutputs(force = false) {
           child: null,
           parserTail: "",
           resultSaved: false,
+          sessionOnly: metadata.session_only === true,
+          sessionReady: false,
           loginMode: metadata.login_mode === "password" || storedCredentials.password ? "password" : (mailApiUrl ? "email_otp" : metadata.login_mode || "manual"),
           password: storedCredentials.password,
           totpSecret: storedCredentials.totpSecret,
           ...restoredCredentialFlags(metadata, storedCredentials),
-          skipPool: metadata.skip_pool === true,
+          skipPool: metadata.skip_pool === true || metadata.session_only === true,
           mailApiUrl,
           mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
           proxyUrl: storedCredentials.proxyUrl,
@@ -4013,14 +4138,18 @@ async function syncCompletedOutputs(force = false) {
         const savedStatus = String(metadata.status || "");
         const restartable = ["queued", "starting"].includes(savedStatus);
         const interrupted = Boolean(savedStatus) && !isTerminalStatus(savedStatus) && !restartable;
-        const restoredStatus = storedCredentialsMissing && restartable
+        const restoredStatus = metadata.session_only === true && savedStatus === "completed"
+          ? "failed"
+          : storedCredentialsMissing && restartable
           ? "reauth_required"
           : restartable
             ? "queued"
             : interrupted || !savedStatus
               ? "failed"
               : savedStatus;
-        const restoredPrompt = storedCredentialsMissing && restartable
+        const restoredPrompt = metadata.session_only === true
+          ? (restoredStatus === "queued" ? "服务重启后已恢复，等待重新获取 Session" : "上次 Session-only 登录未完成，可重新获取 Session")
+          : storedCredentialsMissing && restartable
           ? "登录资料需要重新确认"
           : restartable
             ? "服务重启后已恢复，等待任务槽位"
@@ -4044,6 +4173,7 @@ async function syncCompletedOutputs(force = false) {
           lastOperationType: metadata.last_operation_type || "initial_authorization",
           completedAt: metadata.completed_at || null,
           outputPath,
+          sessionPath,
           checkpointPath,
           totpResultPath,
           passwordAddResultPath,
@@ -4059,11 +4189,13 @@ async function syncCompletedOutputs(force = false) {
           child: null,
           parserTail: "",
           resultSaved: false,
+          sessionOnly: metadata.session_only === true,
+          sessionReady: false,
           loginMode: metadata.login_mode === "password" || storedCredentials.password ? "password" : (mailApiUrl ? "email_otp" : metadata.login_mode || "manual"),
           password: storedCredentials.password,
           totpSecret: storedCredentials.totpSecret,
           ...restoredCredentialFlags(metadata, storedCredentials),
-          skipPool: metadata.skip_pool === true,
+          skipPool: metadata.skip_pool === true || metadata.session_only === true,
           mailApiUrl,
           mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
           proxyUrl: storedCredentials.proxyUrl,
@@ -4079,9 +4211,13 @@ async function syncCompletedOutputs(force = false) {
           attempt: Math.max(1, Number(metadata.attempt || 1)),
           runId: null,
           runMode: null,
-          queuedMode: restoredStatus === "queued" && metadata.queued_mode === "refresh" ? "refresh" : "full",
+          queuedMode: restoredStatus === "queued" && metadata.session_only === true
+            ? "session_only"
+            : restoredStatus === "queued" && metadata.queued_mode === "refresh" ? "refresh" : "full",
           queuedAt: restoredStatus === "queued" ? metadata.queued_at || restoredAt : null,
-          queuedStartPrompt: metadata.queued_mode === "refresh"
+          queuedStartPrompt: metadata.session_only === true
+            ? "正在建立网页登录会话"
+            : metadata.queued_mode === "refresh"
             ? "正在使用已有刷新令牌直接生成新授权"
             : "正在建立登录会话",
           fallbackInProgress: false,
@@ -4876,9 +5012,9 @@ function restartJobAfterConfigurationUpdate(job) {
   job.securityCheckRequired = false;
   job.restartRequired = false;
   job.attempt += 1;
-  beginAuthorizationAutomationAttempt(job, "configuration_update");
+  if (!job.sessionOnly) beginAuthorizationAutomationAttempt(job, "configuration_update");
   appendJobLog(job, "[account] 已停止使用旧配置的登录进程，并使用新配置重新排队。\n");
-  enqueueJob(job, "full", "账号资料已更新，正在重新建立登录会话");
+  enqueueJob(job, job.sessionOnly ? "session_only" : "full", job.sessionOnly ? "账号资料已更新，正在重新获取网页 Session" : "账号资料已更新，正在重新建立登录会话");
 }
 
 async function saveJobMetadata(job) {
@@ -4896,6 +5032,8 @@ async function saveJobMetadata(job) {
         last_error: job.lastError || null,
         result_saved: Boolean(job.resultSaved),
         skip_pool: Boolean(job.skipPool),
+        session_only: Boolean(job.sessionOnly),
+        session_ready: Boolean(job.sessionReady),
         completed_at: job.completedAt || null,
         attempt: Number(job.attempt || 1),
         security_check_required: Boolean(job.securityCheckRequired),

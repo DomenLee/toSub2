@@ -7,6 +7,7 @@ export function accountNeedsReauth(job, item) {
 }
 
 export function accountState(job, item) {
+  if (job.sessionOnly) return { label: job.sessionReady ? "Session 已就绪" : "Session 待获取", kind: "pending", attention: false };
   if (job.skipPool || item?.status === "local") return { label: "未入池 · 仅授权", kind: "pending", attention: false };
   if (!item) return { label: "状态待读取", kind: "pending", attention: false };
   if (item.deleting) return { label: "删除待处理", kind: "offline", attention: true };

@@ -665,16 +665,29 @@ async function run() {
     }
 
     if (outputMode !== "sub2api") {
-      await writeJsonAtomic(outPath, {
-        generated_at: new Date().toISOString(),
-        chatgpt_base: chatgptBase,
-        auth_base: authBase,
-        warning: "This file contains login cookies and OAuth data. Do not share it.",
-        cookies: client.jar.toJSON(),
-        web,
-        codex,
-      });
-      console.log(`[ok] Saved session data: ${outPath}`);
+      const sessionOnly = args.webOnly && outputMode === "session";
+      const sessionData = sessionOnly
+        ? {
+          version: 1,
+          updated_at: new Date().toISOString(),
+          email,
+          chatgpt_base: chatgptBase,
+          proxy_url: typeof transport.configuredProxy === "string" ? transport.configuredProxy : null,
+          tls_profile: transport.identityProfile || transport.profile,
+          cookies: client.jar.toJSON(),
+        }
+        : {
+          generated_at: new Date().toISOString(),
+          chatgpt_base: chatgptBase,
+          auth_base: authBase,
+          warning: "This file contains login cookies and OAuth data. Do not share it.",
+          cookies: client.jar.toJSON(),
+          web,
+          codex,
+        };
+      if (sessionOnly) await writePrivateJson(outPath, sessionData);
+      else await writeJsonAtomic(outPath, sessionData);
+      console.log(`[ok] Saved ${sessionOnly ? "web session" : "session data"}: ${outPath}`);
     }
 
     if (codex?.callbackUrl) {
