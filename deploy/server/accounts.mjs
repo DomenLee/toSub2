@@ -1,8 +1,11 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { assertBinding, workspaceOf } from "./identity.mjs";
 import { createUsage, usageOf } from "./usage.mjs";
 
 const terminal = new Set(["completed", "failed", "canceled", "reauth_required", "resume_available"]);
+const sessionUrl = "https://chatgpt.com/api/auth/session";
+const sessionFile = "chatgpt-session.json";
 const emailOf = account => String(account?.credentials?.email || account?.extra?.email || account?.name || "").trim().toLowerCase();
 const numberOrNull = value => typeof value === "number" && Number.isFinite(value) ? value : null;
 const bindingCodes = new Set(["binding_mismatch", "legacy_workspace", "workspace_missing", "workspace_mismatch", "email_mismatch"]);
@@ -36,7 +39,52 @@ function groupsOf(account) {
   return [...names].filter(([id]) => Number.isSafeInteger(id) && id > 0).map(([id, name]) => ({ id, name }));
 }
 
-export function createAccounts({ jobs, sync, request, lock, removeLocal, now = () => new Date(), usageStateFile }) {
+function cookieHeader(cookies, url = sessionUrl, now = Date.now()) {
+  const target = new URL(url);
+  return (Array.isArray(cookies) ? cookies : []).filter(cookie => {
+    if (!cookie || typeof cookie.name !== "string" || typeof cookie.value !== "string" || typeof cookie.domain !== "string") return false;
+    const domain = cookie.domain.replace(/^\./, "").toLowerCase();
+    const pathName = typeof cookie.path === "string" && cookie.path ? cookie.path : "/";
+    const expires = Number(cookie.expires || 0);
+    return (target.hostname === domain || target.hostname.endsWith(`.${domain}`))
+      && target.pathname.startsWith(pathName)
+      && (!cookie.secure || target.protocol === "https:")
+      && (!expires || expires > now);
+  }).map(cookie => `${cookie.name}=${cookie.value}`).join("; ");
+}
+
+async function requestSession({ cookie, proxyUrl, profile: savedProfile }) {
+  let transportModule;
+  try { transportModule = await import("./tls-transport.mjs"); }
+  catch (error) {
+    if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+    transportModule = await import("../../src/tls-transport.mjs");
+  }
+  const { browserIdentityForTlsProfile, TlsFingerprintTransport } = transportModule;
+  const profile = String(savedProfile || process.env.TOSUB2_TLS_PROFILE || "chrome146").trim() || "chrome146";
+  const identity = browserIdentityForTlsProfile(profile);
+  const transport = new TlsFingerprintTransport({ enabled: true, profile, cloudflareSolver: false });
+  try {
+    await transport.configure(proxyUrl || null);
+    const response = await transport.request("GET", sessionUrl, {
+      headers: {
+        accept: "application/json",
+        "accept-language": identity.acceptLanguage,
+        "cache-control": "no-cache",
+        cookie,
+        pragma: "no-cache",
+        referer: "https://chatgpt.com/",
+        "user-agent": identity.userAgent,
+      },
+      timeoutMs: 30_000,
+    });
+    return { status: response.status, text: await response.text() };
+  } finally {
+    await transport.close();
+  }
+}
+
+export function createAccounts({ jobs, sync, request, lock, removeLocal, now = () => new Date(), usageStateFile, sessionRequest = requestSession }) {
   const usage = createUsage({ request, inspect, now: () => now().getTime(), stateFile: usageStateFile });
   function binding(job) {
     const item = sync.status().find(entry => entry.id === job.id);
@@ -105,6 +153,43 @@ export function createAccounts({ jobs, sync, request, lock, removeLocal, now = (
     return result;
   }
 
+  async function session(job) {
+    if (jobs.get(job.id) !== job || job.deleted) throw new Error(`${job.email}：任务已变化，请刷新列表后重试`);
+    let saved;
+    try {
+      saved = JSON.parse(await fs.readFile(path.join(path.dirname(job.outputPath), sessionFile), "utf8"));
+    } catch (error) {
+      if (error?.code === "ENOENT") throw new Error(`${job.email}：没有可用的网页登录会话，请先点击“重新登录并授权”完成一次完整登录`);
+      throw new Error(`${job.email}：网页登录会话文件不可读，请重新登录并授权后重试`);
+    }
+    if (saved?.version !== 1 || !Array.isArray(saved.cookies)) throw new Error(`${job.email}：网页登录会话格式异常，请重新登录并授权后重试`);
+    if (String(saved.email || "").trim().toLowerCase() !== job.email.toLowerCase()) throw new Error(`${job.email}：网页登录会话与当前账号不一致，请重新登录并授权后重试`);
+    const cookie = cookieHeader(saved.cookies);
+    if (!cookie) throw new Error(`${job.email}：网页登录会话已过期，请重新登录并授权后重试`);
+    let result;
+    try {
+      result = await sessionRequest({
+        url: sessionUrl,
+        cookie,
+        proxyUrl: typeof saved.proxy_url === "string" ? saved.proxy_url : job.proxyUrl || null,
+        profile: typeof saved.tls_profile === "string" ? saved.tls_profile : null,
+      });
+    } catch (error) {
+      throw new Error(`${job.email}：Session 请求失败（${error.message || "网络异常"}），请稍后重试或重新登录并授权`);
+    }
+    if (!result || result.status < 200 || result.status >= 300) throw new Error(`${job.email}：Session 请求返回 HTTP ${result?.status || "未知"}，请重新登录并授权后重试`);
+    let payload;
+    try { payload = JSON.parse(result.text); }
+    catch { throw new Error(`${job.email}：Session 接口没有返回有效 JSON，请稍后重试`); }
+    const accessToken = payload?.accessToken || payload?.access_token;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload) || typeof accessToken !== "string" || !accessToken) {
+      throw new Error(`${job.email}：Session 已失效或返回内容不完整，请重新登录并授权后重试`);
+    }
+    const responseEmail = String(payload?.user?.email || payload?.email || "").trim().toLowerCase();
+    if (responseEmail && responseEmail !== job.email.toLowerCase()) throw new Error(`${job.email}：Session 返回了其他账号（${responseEmail}），请重新登录并授权后重试`);
+    return result.text;
+  }
+
   async function remove(selected, deleteLinkedAccounts, links = []) {
     const expected = new Map(Array.isArray(links) ? links.map(item => [item?.id, item?.accountID]) : []);
     const results = [];
@@ -145,5 +230,5 @@ export function createAccounts({ jobs, sync, request, lock, removeLocal, now = (
     return { results, deleted: results.filter(item => item.deleted).length, failed: results.filter(item => !item.deleted).length };
   }
 
-  return { details, remove, refreshUsage: usage.refresh, trend: usage.trend };
+  return { details, session, remove, refreshUsage: usage.refresh, trend: usage.trend };
 }

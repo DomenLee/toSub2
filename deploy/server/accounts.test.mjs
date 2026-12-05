@@ -14,11 +14,12 @@ const raw = JSON.stringify({ type: "sub2api-data", accounts: [source] });
 const digest = crypto.createHash("sha256").update(raw).digest("hex");
 let counter = 0;
 
-async function fixture({ linked = true, remoteMissing = false, mismatch = false, legacy = false, failStats = false, failDelete = false, failLocal = false, busy = false } = {}) {
+async function fixture({ linked = true, remoteMissing = false, mismatch = false, legacy = false, failStats = false, failDelete = false, failLocal = false, busy = false, sessionResponse } = {}) {
   const directory = path.join(root, String(++counter));
   await fs.mkdir(directory);
-  const job = { id: "job-a", email, status: busy ? "working" : "completed", resultSaved: true, outputPath: path.join(directory, "oauth.json") };
+  const job = { id: "job-a", email, status: busy ? "working" : "completed", resultSaved: true, outputPath: path.join(directory, "oauth.json"), proxyUrl: "http://proxy.example.invalid:8080" };
   await fs.writeFile(job.outputPath, raw);
+  await fs.writeFile(path.join(directory, "chatgpt-session.json"), JSON.stringify({ version: 1, email, proxy_url: "http://session-proxy.example.invalid:8080", tls_profile: "chrome145", cookies: [{ name: "__Secure-next-auth.session-token", value: "FAKE_SESSION_COOKIE", domain: "chatgpt.com", path: "/", secure: true }] }));
   const stateFile = path.join(directory, "sync.json");
   if (linked) await fs.writeFile(stateFile, JSON.stringify({ [job.id]: { email, accountID: 42, workspaceID: "workspace-a", status: "synced", digest } }));
   const jobs = new Map([[job.id, job]]);
@@ -46,12 +47,16 @@ async function fixture({ linked = true, remoteMissing = false, mismatch = false,
   };
   const sync = await createSync({ jobs, request, stateFile });
   const local = [];
-  const accounts = createAccounts({ jobs, sync, request, lock: async (target, operation) => operation(), removeLocal: async target => {
+  const sessionCalls = [];
+  const accounts = createAccounts({ jobs, sync, request, sessionRequest: async options => {
+    sessionCalls.push(options);
+    return sessionResponse || { status: 200, text: JSON.stringify({ user: { email }, accessToken: `FAKE_SESSION_${sessionCalls.length}` }) };
+  }, lock: async (target, operation) => operation(), removeLocal: async target => {
     local.push(target);
     if (failLocal) throw new Error("本地目录不可写");
     jobs.delete(job.id);
   } });
-  return { accounts, sync, jobs, job, stateFile, request, local, calls };
+  return { accounts, sync, jobs, job, stateFile, request, local, calls, sessionCalls };
 }
 
 try {
@@ -73,6 +78,17 @@ try {
   assert.equal(details[0].schedulable, true);
   assert.deepEqual(details[0].groups, [{ id: 7, name: "Main" }, { id: 8, name: "Backup" }]);
   assert.equal(JSON.stringify(details).includes("FAKE_"), false);
+  assert.equal(JSON.parse(await valid.accounts.session(valid.job)).accessToken, "FAKE_SESSION_1");
+  assert.equal(JSON.parse(await valid.accounts.session(valid.job)).accessToken, "FAKE_SESSION_2", "each click must make a fresh upstream request");
+  assert.equal(valid.sessionCalls.length, 2);
+  assert.equal(valid.sessionCalls[0].url, "https://chatgpt.com/api/auth/session");
+  assert.equal(valid.sessionCalls[0].proxyUrl, "http://session-proxy.example.invalid:8080");
+  assert.equal(valid.sessionCalls[0].profile, "chrome145");
+  assert.match(valid.sessionCalls[0].cookie, /__Secure-next-auth\.session-token=FAKE_SESSION_COOKIE/);
+  const expired = await fixture({ sessionResponse: { status: 200, text: "{}" } });
+  await assert.rejects(expired.accounts.session(expired.job), /返回内容不完整/);
+  await fs.unlink(path.join(path.dirname(expired.job.outputPath), "chatgpt-session.json"));
+  await assert.rejects(expired.accounts.session(expired.job), /重新登录并授权/);
   assert.equal((await valid.accounts.remove([valid.job], true, details)).deleted, 1);
   assert.equal(valid.calls.filter(call => call.options.method === "DELETE").length, 1);
   assert.equal(valid.jobs.size, 0);

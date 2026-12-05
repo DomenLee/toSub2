@@ -71,6 +71,16 @@ await replace("src/tls-transport.mjs", "verifyTls: shouldVerifyTlsForProxy(proxy
 await replace("src/protocol-login.mjs", "options.mode ? { mode: options.mode } : undefined", "{ mode: options.mode || 0o600 }");
 await replace("src/protocol-login.mjs", '  const chatgptAccountId = claims.sid || "";', '  const chatgptAccountId = authClaims.chatgpt_account_id || decodeJwtPayload(tokenSet.access_token)["https://api.openai.com/auth"]?.chatgpt_account_id || "";\n  if (!chatgptAccountId || chatgptAccountId.startsWith("authsess_")) throw new Error("OAuth token has no valid ChatGPT workspace ID");');
 await replace("src/protocol-login.mjs", '      const accountId = claims.sid || credentials.chatgpt_account_id || "";', '      const accountId = authClaims.chatgpt_account_id || decodeJwtPayload(tokenSet.access_token)["https://api.openai.com/auth"]?.chatgpt_account_id || "";\n      if (!accountId || accountId.startsWith("authsess_")) throw new Error("OAuth token has no valid ChatGPT workspace ID");');
+await replace("src/protocol-login.mjs", "      await writeJsonAtomic(sub2apiOutPath, sub2apiExport.data);", `      await writeJsonAtomic(sub2apiOutPath, sub2apiExport.data);
+      await writePrivateJson(path.join(path.dirname(sub2apiOutPath), "chatgpt-session.json"), {
+        version: 1,
+        updated_at: new Date().toISOString(),
+        email: sub2apiExport.account.credentials.email,
+        chatgpt_base: chatgptBase,
+        proxy_url: typeof transport.configuredProxy === "string" ? transport.configuredProxy : null,
+        tls_profile: transport.identityProfile || transport.profile,
+        cookies: client.jar.toJSON(),
+      });`);
 const webFile = path.join(root, "web/src/main.jsx");
 let web = await fs.readFile(webFile, "utf8");
 const start = web.indexOf('        <div className="provider-toolbar sub2api-toolbar"');
@@ -134,6 +144,15 @@ await replace("src/console-server.mjs", '  if (req.method === "POST" && requestU
       ? await linkedAccounts.refreshUsage(selected[0])
       : await linkedAccounts.trend(selected[0], body.groupID);
     sendJson(res, 200, result);
+    return;
+  }
+  if (req.method === "POST" && requestUrl.pathname === "/api/linked-accounts") {`);
+await replace("src/console-server.mjs", '  if (req.method === "POST" && requestUrl.pathname === "/api/linked-accounts") {', `  if (req.method === "POST" && requestUrl.pathname === "/api/account-session") {
+    const body = await readJson(req);
+    const selected = resolveSelectedJobs([body.id]);
+    if (selected.length !== 1) throw httpError(400, "请选择一个有效账号后重试");
+    res.setHeader("cache-control", "no-store");
+    sendJson(res, 200, { session: await linkedAccounts.session(selected[0]) });
     return;
   }
   if (req.method === "POST" && requestUrl.pathname === "/api/linked-accounts") {`);
