@@ -78,6 +78,21 @@ const occupied = await runChangeEmail({
 assert.equal(occupied.status, "email_already_linked");
 assert.equal(occupied.ok, false);
 
+let beginRequests = 0;
+const forbidden = await runChangeEmail({
+  oldEmail: "old@example.com", newEmail: "new@example.com",
+  session: { accessToken: accountToken, accountId: "acct_workspace", deviceId: "device-1" },
+  request: async (method, path) => {
+    if (method === "GET") return { status: 200, payload: { eligible: true } };
+    assert.ok(path.endsWith("/begin"));
+    beginRequests += 1;
+    return { status: 403, payload: {} };
+  },
+});
+assert.equal(forbidden.status, "begin_forbidden");
+assert.match(emailChangeStatusText(forbidden.status), /HTTP 403/);
+assert.equal(beginRequests, 1);
+
 const same = await runChangeEmail({
   oldEmail: "same@example.com",
   newEmail: "Same@example.com",
