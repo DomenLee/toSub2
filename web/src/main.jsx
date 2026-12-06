@@ -1707,6 +1707,24 @@ function AccountSummary({ jobs, details, loading, error, updatedAt, onRefresh })
   );
 }
 
+function EmailChangeWait({ until }) {
+  const [now, setNow] = useState(Date.now);
+  const seconds = Math.max(0, Math.ceil((until - now) / 1000));
+  useEffect(() => {
+    if (until <= Date.now()) return;
+    const timer = window.setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= until) window.clearInterval(timer);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [until]);
+
+  if (!seconds) return <div role="status">已满 25 小时，请查看换绑状态。</div>;
+  const parts = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+  return <div role="timer">距换绑复查还有 {parts.map((part) => String(part).padStart(2, "0")).join(":")}</div>;
+}
+
 function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
   const terminal = ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
   const [value, setValue] = useState("");
@@ -1986,6 +2004,7 @@ function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggl
         {job.totpSetupError && <div className="row-error">2FA：{extractResponseMessage(job.totpSetupError)}</div>}
         {job.passwordAddError && <div className="row-error">添加密码：{extractResponseMessage(job.passwordAddError)}</div>}
         {job.emailChangeError && <div className="row-error">换绑邮箱：{extractResponseMessage(job.emailChangeError)}</div>}
+        {job.emailChangeReviewAt && <EmailChangeWait key={job.emailChangeReviewAt} until={job.emailChangeReviewAt} />}
         {job.pendingNewEmail && <div className="phone-target"><Mail size={13} />正在换绑到：<strong>{job.pendingNewEmail}</strong></div>}
         {job.mailApiError && job.status === "email_otp" && <div className="mail-error">{job.mailApiError}</div>}
         {job.currentPhone && ["working", "phone", "phone_otp"].includes(job.status) && (

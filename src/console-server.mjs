@@ -1425,6 +1425,7 @@ function blankEmailChangeState() {
     pendingNewMailApiUrl: null,
     pendingNewMailRequestBody: "",
     emailChangeError: null,
+    emailChangeReviewAt: null,
     emailChangeRemotePending: false,
     emailRenamedFrom: null,
     emailChangeResumesAuthorization: false,
@@ -1440,6 +1441,7 @@ function restoredEmailChangeState(metadata = {}) {
     pendingNewEmail: pendingEmail,
     pendingNewMailApiUrl: validateMailApiUrl(metadata.pending_new_mail_api_url) ? metadata.pending_new_mail_api_url : null,
     pendingNewMailRequestBody: typeof metadata.pending_new_mail_request_body === "string" ? metadata.pending_new_mail_request_body : "",
+    emailChangeReviewAt: Number.isSafeInteger(metadata.email_change_review_at) ? metadata.email_change_review_at : null,
     emailChangeError: metadata.email_change_error
       || (String(metadata.status || "").startsWith("change_email") || metadata.queued_mode === "change_email"
         ? "服务重启时换绑未完成，请重新发起"
@@ -1511,6 +1513,7 @@ async function startEmailChange(job, body = {}) {
   job.pendingNewMailApiUrl = mailApiUrl;
   job.pendingNewMailRequestBody = mailRequestBody;
   job.emailChangeError = null;
+  job.emailChangeReviewAt = null;
   job.emailChangeRemotePending = false;
   job.emailChangeFromPool = Boolean(claimed);
   const sourceMailbox = job.mailApiUrl ? null : await emailPool.mailboxFor(job.email);
@@ -2134,7 +2137,9 @@ function consumeOutput(job, rawText) {
   }
   const emailChangeFailures = [...scan.matchAll(/\[email-change-failed\] status=([a-z0-9_]+)/g)];
   if (job.runMode === "change_email" && emailChangeFailures.length) {
-    job.emailChangeError = emailChangeStatusText(emailChangeFailures.at(-1)[1]);
+    const status = emailChangeFailures.at(-1)[1];
+    if (status === "begin_forbidden") job.emailChangeReviewAt ??= Date.now() + 25 * 60 * 60 * 1000;
+    job.emailChangeError = emailChangeStatusText(status);
     setStage(job, "working", job.emailChangeError);
   }
   if (job.runMode === "change_email" && scan.includes("[email-change-changed]")) {
@@ -3542,6 +3547,7 @@ function publicJob(job) {
     passwordAddedAt: job.passwordAddedAt || null,
     canChangeEmail: canChangeEmail(job),
     emailChangeError: job.emailChangeError || null,
+    emailChangeReviewAt: job.emailChangeReviewAt || null,
     emailChangeRemotePending: Boolean(job.emailChangeRemotePending),
     pendingNewEmail: job.pendingNewEmail || null,
     smsProviderId: job.smsProviderId,
@@ -5055,6 +5061,7 @@ async function saveJobMetadata(job) {
         pending_new_mail_api_url: job.pendingNewMailApiUrl || null,
         pending_new_mail_request_body: job.pendingNewMailRequestBody || null,
         email_change_error: job.emailChangeError || null,
+        email_change_review_at: job.emailChangeReviewAt || null,
         email_change_remote_pending: Boolean(job.emailChangeRemotePending),
         email_change_from_pool: Boolean(job.emailChangeFromPool),
         email_change_source_mail_api_url: job.emailChangeSourceMailApiUrl || null,

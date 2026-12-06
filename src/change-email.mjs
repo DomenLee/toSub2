@@ -119,6 +119,7 @@ export function emailChangeStatusText(status) {
     eligibility_http_error: "换绑资格检查失败",
     mfa_http_error: "账号验证信息读取失败",
     email_already_linked: "新邮箱已被其他账号占用",
+    begin_forbidden: "发起换绑时收到 HTTP 403，已停止本次换绑请求",
     begin_http_error: "开始换绑失败",
     begin_rejected: "开始换绑被拒绝",
     otp_timeout: "新邮箱验证码等待超时，请确认取码地址后重试",
@@ -256,7 +257,7 @@ export async function runChangeEmail({
     const beginCode = classifyChangeEmailPayload(begun?.status, begun?.payload);
     if (beginCode === "reauth_required") return { ok: false, status: "reauth_required" };
     if (!(begun?.status >= 200 && begun?.status < 300)) {
-      return { ok: false, status: beginCode || "begin_http_error" };
+      return { ok: false, status: beginCode || (begun?.status === 403 ? "begin_forbidden" : "begin_http_error") };
     }
     if (begun?.payload?.success !== true) return { ok: false, status: beginCode || "begin_rejected" };
 
