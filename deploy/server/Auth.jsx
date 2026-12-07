@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from "react";
-import { ArrowRight, Eye, EyeOff, KeyRound, LoaderCircle, LogOut } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, LoaderCircle, LogOut } from "lucide-react";
 import { beginSession, endSession } from "./session.js";
 import "./Auth.css";
 
@@ -141,7 +141,7 @@ export default function Auth({ children }) {
 
   if (session) return <AuthContext.Provider value={{ logout, busy, error }}>{children}</AuthContext.Provider>;
   return <main className="console-login-page">
-    <header className="console-login-header"><span className="brand-mark"><KeyRound size={20} /></span><strong>toSub2</strong></header>
+    <header className="console-login-header"><img className="journal-mark" src="/favicon.svg?v=journal" width="24" height="28" alt="" /><strong>toSub2</strong></header>
     <section className="console-login-card" aria-label="管理员登录">
       <h1>登录控制台</h1>
       <p className="console-login-description">管理授权账号，查看同步与在线状态</p>

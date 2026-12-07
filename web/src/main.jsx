@@ -33,7 +33,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { pages, Profile, TaskTools, PoolList, useRowMenu, journalTime, journalRows } from "./Journal.jsx";
+import { pages, Profile, TaskBody, TaskTools, PoolList, useRowMenu, journalTime, journalRows } from "./Journal.jsx";
 import "./styles.css";
 import "./journal.css";
 
@@ -908,7 +908,7 @@ function App() {
   return (
     <main className="app-shell">
       <header className="topbar">
-        <div className="brand-block"><span className="journal-mark" aria-hidden="true"><i /><i /><i /></span><strong>toSub2</strong>
+        <div className="brand-block"><img className="journal-mark" src="/favicon.svg?v=journal" width="24" height="28" alt="" /><strong>toSub2</strong>
           {features.linkedAccounts && <button type="button" className="sync-entry" onClick={() => {
             setScreen("overview");
             requestAnimationFrame(() => syncSection.current?.focus());
@@ -1164,11 +1164,11 @@ function App() {
                 <th className="actions-heading">操作</th>
               </tr>
             </thead>
-            <tbody>
+            <TaskBody cards={view === "cards"}>
               {!hasJobSnapshot && <tr><td colSpan="8" role="status">{snapshotStatus}</td></tr>}
               {hasJobSnapshot && !jobs.length && <EmptyState filtered={Boolean(emailFilter.length || filters.query || filters.status || filters.range !== "all")} />}
               {jobs.map(renderJob)}
-            </tbody>
+            </TaskBody>
           </table>
         </div>
         {features.pagination && totalPages > 1 && (

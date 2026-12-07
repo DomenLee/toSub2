@@ -130,21 +130,35 @@ export function DeleteDialog({ token, jobs, onClose, onDeleted }) {
       if (!controller.current.signal.aborted) setError(`任务 ${remaining.map(job => job.email).join("、")}：${failure.message}；请求可能已执行，请先关闭弹窗并刷新列表核对，再重试。`);
     } finally { if (!controller.current.signal.aborted) setBusy(false); }
   }
-  return <Modal title="确认删除任务" busy={busy} onClose={onClose}>
-    <p>删除本地任务会同时清理其授权文件和保存的登录资料。</p>
-    <label style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: 12, background: "#fff1f0", borderRadius: 6 }}>
-      <input type="checkbox" checked={linked} disabled={busy} onChange={event => setLinked(event.target.checked)} />
-      <span><strong>同时删除 Sub2API 中的关联账号</strong><br /><small>默认不勾选。勾选后仅删除已核对的绑定账号；母账号对应的 Spark 影子账号也会连带删除。此操作不可通过回滚镜像撤销。</small></span>
-    </label>
-    {loading && <p role="status">正在核对关联账号…</p>}
-    {error && <p className="dialog-error" role="alert">{error}</p>}
-    {items.filter(item => !completed.has(item.id)).map(item => <Summary key={item.id} item={item} />)}
-    {results.map(item => <p key={item.id} role={item.deleted && !item.warning ? "status" : "alert"} style={{ color: item.deleted && !item.warning ? "#12715b" : "#a33c31", overflowWrap: "anywhere" }}>
-      <strong>{item.email}{item.accountID ? ` · 账号 #${item.accountID}` : ""}</strong>：{item.deleted ? `${item.remoteDeleted ? "关联账号和本地任务已删除" : "本地任务已删除"}${item.warning ? `；${item.warning}` : ""}` : item.error}
-    </p>)}
+  const finished = results.length > 0 && !remaining.length;
+  const title = finished ? "删除完成" : results.length ? "删除结果" : "确认删除任务";
+  const subtitle = results.length ? `已删除 ${completed.size} 条 · 待处理 ${remaining.length} 条` : `已选择 ${jobs.length} 条任务`;
+  return <Modal title={title} subtitle={subtitle} busy={busy} onClose={onClose}>
+    <div className="delete-content">
+      {error && <p className="dialog-error" role="alert">{error}</p>}
+      {!!results.length && <ul className="delete-results">{results.map(item => {
+        const notice = item.warning || !item.deleted;
+        return <li key={item.id} className={notice ? "needs-review" : ""}>
+          <div role={notice ? "alert" : "status"}>
+            <strong>{item.email}{item.accountID ? ` · 账号 #${item.accountID}` : ""}</strong>
+            <span>{item.deleted ? item.remoteDeleted ? "关联账号和本地任务已删除" : "本地任务已删除" : "删除失败"}</span>
+            {notice && <small>{item.warning || item.error}</small>}
+          </div>
+        </li>;
+      })}</ul>}
+      {!finished && <>
+        <p className="delete-scope">删除本地任务会同时清理其授权文件和保存的登录资料。</p>
+        <label className="delete-linked-choice">
+          <input type="checkbox" checked={linked} disabled={busy} onChange={event => setLinked(event.target.checked)} />
+          <span><strong>同时删除 Sub2API 中的关联账号</strong><small>默认仅删除本地任务。勾选后仅删除已核对的绑定账号，其 Spark 影子账号也会连带删除。此操作不可通过回滚镜像撤销。</small></span>
+        </label>
+        {loading && <p role="status">正在核对关联账号…</p>}
+        {items.filter(item => !completed.has(item.id)).map(item => <Summary key={item.id} item={item} />)}
+      </>}
+    </div>
     <div className="dialog-footer">
       {!results.length && <button type="button" className="secondary-button" disabled={loading || busy} onClick={() => setRevision(current => current + 1)}>刷新关联信息</button>}
-      <button type="button" className="cancel-button" disabled={busy} onClick={onClose}>{remaining.length ? "取消" : "完成"}</button>
+      <button type="button" className={finished ? "primary-button" : "cancel-button"} disabled={busy} onClick={onClose}>{remaining.length ? "取消" : "完成"}</button>
       {!!remaining.length && <button type="button" className="delete-button" disabled={busy || (linked && !ready)} onClick={remove}>{busy ? "正在删除…" : linked ? "删除任务及关联账号" : "仅删除本地任务"}</button>}
     </div>
   </Modal>;

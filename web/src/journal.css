@@ -1,5 +1,6 @@
-/* The journal surface starts at the signed-in console. Dialogs are portaled to body. */
+/* Use the same palette for both entry points and dialogs portaled to body. */
 .app-shell,
+.console-login-page,
 .modal-backdrop {
   --ink: #22252a;
   --muted: #656b74;
@@ -138,6 +139,19 @@
 .table-frame .account-collapse-toggle { color: #424852; border-color: var(--line); background: #fff; border-radius: 999px; }
 .modal-backdrop { background: rgba(24, 27, 33, .30); }
 .batch-dialog { border-color: var(--line); border-radius: 15px; }
+.delete-content { padding-block: 16px 0; color: var(--ink); font-size: 14px; line-height: 1.55; }
+.delete-scope { margin: 0 0 12px; color: var(--muted); }
+.delete-linked-choice { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+.delete-linked-choice:has(:checked) { border-color: #d49e9e; background: #fff8f8; }
+.delete-linked-choice input { flex: none; margin: 3px 0 0; width: 16px; height: 16px; accent-color: var(--danger); }
+.delete-linked-choice small, .delete-results small { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
+.delete-results { margin: 0; padding: 0; list-style: none; }
+.delete-results li { padding-block: 9px; overflow-wrap: anywhere; }
+.delete-results li + li { border-top: 1px solid var(--line); }
+.delete-results strong { display: block; font-size: 14px; font-weight: 600; }
+.delete-results span { color: var(--green-strong); font-size: 13px; }
+.delete-results .needs-review :is(span, small) { color: var(--amber); }
+.delete-results + .delete-scope { margin-top: 16px; }
 .batch-dialog .linked-account-summary { border-color: var(--line); }
 .batch-dialog .linked-account-detail-grid > div,
 .batch-dialog .usage-window { background: #f8f8fa; border-color: #e7e8ec; }
@@ -166,11 +180,7 @@
 .app-shell .topbar { min-height:80px; position:relative; padding:10px max(5vw, calc((100vw - 1280px) / 2)); }
 .topbar .brand-block { gap:10px; }
 .topbar .brand-block > strong { font-size:21px; letter-spacing:-1px; }
-.journal-mark { width:24px; height:28px; position:relative; }
-.journal-mark i { position:absolute; width:18px; height:11px; border-radius:4px; transform:skewY(18deg) rotate(-10deg); left:3px; }
-.journal-mark i:nth-child(1) { top:15px; background:#ffc061; }
-.journal-mark i:nth-child(2) { top:9px; background:#ff91a9; }
-.journal-mark i:nth-child(3) { top:3px; background:linear-gradient(115deg,#ffab63,#dc78be); }
+.journal-mark { display: block; flex: none; object-fit: contain; }
 .sync-entry { display:flex; align-items:center; gap:5px; padding:3px 0 3px 12px; border:0; border-left:1px solid #ddd; color:var(--muted); background:none; font-size:12px; cursor:pointer; }
 .sync-entry::before { content:""; width:6px; height:6px; border-radius:50%; background:#209265; }
 .journal-nav,.journal-switch { display:flex; align-items:center; padding:3px; border-radius:24px; background:#f4f4f6; }
@@ -266,7 +276,24 @@
 .journal-table .actions-toggle { width:32px; height:32px; padding:0; border:0; font-size:20px; background:none; }
 .journal-table .row-actions-extra.open { position:fixed; z-index:15; display:flex; flex-direction:column; justify-content:flex-start; align-items:stretch; flex-wrap:nowrap; width:168px; max-height:min(380px,65dvh); overflow-y:auto; padding:5px; margin:0; gap:1px; background:white; border:1px solid var(--line); border-radius:12px; box-shadow:0 5px 20px #24283824; }
 .journal-table .row-actions-extra button { display:flex; align-items:center; justify-content:flex-start; gap:6px; min-height:32px; padding:5px 9px; border:0; border-radius:7px; color:#424753; background:#fff; box-shadow:none; font-size:12px; font-weight:500; cursor:pointer; }
-.journal-table .row-actions-extra button:hover { background:#f3f5f9; }
+.journal-table .row-actions-extra button:is(:hover, :focus-visible):not(:disabled) {
+  color: var(--ink);
+  background: #f3f5f9;
+}
+.journal-table .row-actions-extra button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.journal-table .row-actions-extra button.danger { color: var(--danger); }
+.journal-table .row-actions-extra button.danger:is(:hover, :focus-visible):not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.journal-table .row-actions-extra button:disabled {
+  color: var(--muted);
+  background: transparent;
+  cursor: default;
+}
 .journal-table .operation-time-cell time { color: #505967; font-size: 12px; line-height: 1.5; white-space: nowrap; font-variant-numeric: tabular-nums; }
 @media (max-width: 1100px) { .view-list .time-year { display: none; } }
 .created-time { display:none; font-size:11px; color:var(--muted); }
@@ -277,6 +304,11 @@
 .view-cards table, .view-cards tbody { display: block; }
 .view-cards thead { display: none; }
 .view-cards tbody { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: start; }
+@media (min-width: 761px) {
+  .view-cards tbody[data-packed] { grid-auto-rows: 2px; row-gap: 0; }
+  .view-cards tbody[data-packed] > tr { grid-row-end: span var(--card-span, 1); }
+  .view-cards tbody[data-packed] > tr:not(.job-row) { grid-column: 1 / -1; }
+}
 .view-cards .job-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
