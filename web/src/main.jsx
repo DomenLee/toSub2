@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Dialog from "./Dialog.jsx";
 import { accountIsOnline, accountNeedsReauth, accountState, configuredQuota } from "./account-state.js";
 import { createRoot } from "react-dom/client";
@@ -1831,7 +1831,7 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
   useEffect(() => {
     if (!terminal) setMobileCollapsed(false);
   }, [terminal]);
-  useEffect(() => setActionsOpen(false), [job.status]);
+  useLayoutEffect(() => setActionsOpen(false), [job.status]);
 
   async function copyEmail() {
     try {
