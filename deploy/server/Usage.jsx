@@ -65,12 +65,10 @@ export function AccountUsage({ token, job, item, onChange }) {
   </section>;
 }
 
-export function UsageMetrics({ items }) {
+export function UsageMetrics({ items, secondary = false }) {
   const summary = usageSummary(items);
-  return <>
-    <div className="quota-metric"><span>额度可用账号</span><strong>{summary.known || summary.exhausted ? summary.available : "待采集"}</strong><small>已核实 {summary.known}/{summary.total} 个账号双窗口</small></div>
-    <div className="quota-metric"><span>额度不足 / 耗尽</span><strong>{summary.known || summary.exhausted ? `${summary.low} / ${summary.exhausted}` : "待采集"}</strong><small>不足指任一窗口剩余 ≤20%</small></div>
-  </>;
+  if (secondary) return <div className="quota-metric"><span>额度不足 / 耗尽</span><strong className={summary.known || summary.exhausted ? undefined : "metric-unknown"}>{summary.known || summary.exhausted ? `${summary.low} / ${summary.exhausted}` : "待采集"}</strong><small>不足指任一窗口剩余 ≤20%</small></div>;
+  return <div className="quota-metric"><span>额度可用账号</span><strong className={summary.known || summary.exhausted ? undefined : "metric-unknown"}>{summary.known || summary.exhausted ? summary.available : "待采集"}</strong><small>已核实 {summary.known}/{summary.total} 个账号双窗口</small></div>;
 }
 
 function Trend({ token, group }) {
@@ -81,7 +79,7 @@ function Trend({ token, group }) {
   const [metric, setMetric] = useState("requests");
   const [revision, setRevision] = useState(0);
   const anchor = group.items[0].id;
-  useEffect(() => { region.current?.focus({ preventScroll: true }); region.current?.scrollIntoView?.({ block: "nearest" }); }, []);
+  useEffect(() => { region.current?.scrollIntoView?.({ block: "nearest" }); }, []);
   useEffect(() => {
     const controller = new AbortController();
     setBusy(true);
@@ -117,7 +115,7 @@ function Trend({ token, group }) {
 }
 
 export function UsagePanel({ token, items }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const [selected, setSelected] = useState(null);
   const groups = usageGroups(items);
   const group = groups.find(value => value.id === selected);

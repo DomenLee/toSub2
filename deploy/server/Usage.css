@@ -26,7 +26,9 @@
 .account-usage { margin-top: 14px; }
 .usage-panel .secondary-button, .account-usage .secondary-button { width: auto; max-width: 100%; min-height: 44px; height: auto; padding: 8px 12px; font-size: 12px; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
 .usage-group-card .secondary-button[aria-pressed="true"] { color: white; background: var(--green); }
-.usage-trend { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
+.usage-trend { margin-top: 16px; padding: 16px; border-radius: 12px; background: #f7f7f9; }
+.usage-trend:focus:not(:focus-visible) { outline: none; }
+.usage-trend:focus-visible { outline: 2px solid #326bd4; }
 .usage-section-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .usage-section-header h4 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
 .usage-section-header button { flex-shrink: 0; }

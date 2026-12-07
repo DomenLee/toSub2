@@ -1,0 +1,158 @@
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Check, ChevronDown, LayoutGrid, List, Search } from "lucide-react";
+
+export const pages = { overview: "账号概览", tasks: "授权任务", usage: "分组额度", pool: "邮箱池" };
+
+const inactive = new Set(["queued", "completed", "failed", "reauth_required", "resume_available", "canceled"]);
+
+export function journalRows(rows, { query, range, status }) {
+  const search = query.trim().toLowerCase();
+  const day = 86_400_000;
+  const offset = 8 * 3_600_000;
+  const today = Math.floor((Date.now() + offset) / day) * day - offset;
+  const since = range === "today" ? today : range === "week" ? today - 6 * day : 0;
+  const time = job => Date.parse(job.lastOperationAt || job.createdAt) || 0;
+  return rows.filter(job => {
+    if (search && ![job.email, job.id].some(value => value.toLowerCase().includes(search))) return false;
+    if (status === "active" && (inactive.has(job.status) || job.manualEmailWaiting)) return false;
+    if (status && status !== "active" && job.status !== status) return false;
+    return time(job) >= since;
+  }).sort((a, b) => time(b) - time(a));
+}
+
+export function Profile({ children }) {
+  const [open, setOpen] = useState(false);
+  const container = useRef(null);
+  const trigger = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = event => {
+      if (!container.current?.contains(event.target)) setOpen(false);
+    };
+    const escape = event => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      trigger.current?.focus();
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  return <div ref={container} className="journal-profile">
+    <span>管理控制台</span>
+    {children && <button type="button" ref={trigger} className="profile-avatar" aria-label="管理员菜单"
+      aria-expanded={open} onClick={() => setOpen(value => !value)}>A</button>}
+    {open && <div className="profile-menu">{children}</div>}
+  </div>;
+}
+
+export function Filter({ label, value, options, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const ref = useRef(null);
+  const id = useId();
+  const index = Math.max(0, options.findIndex(([key]) => key === value));
+
+  useEffect(() => {
+    if (!open) return;
+    const outside = event => { if (!ref.current?.contains(event.target)) setOpen(false); };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+    };
+  }, [open]);
+  function toggle() { setActive(index); setOpen(!open); }
+  function select(i) { onChange(options[i][0]); setOpen(false); }
+  function keydown(event) {
+    if (["Escape", "Tab"].includes(event.key)) { setOpen(false); return; }
+    if (!["ArrowDown", "ArrowUp", "Home", "End", "Enter", " "].includes(event.key)) return;
+    event.preventDefault();
+    if (!open) return toggle();
+    if (event.key === "Enter" || event.key === " ") return select(active);
+    if (event.key === "Home") setActive(0);
+    else if (event.key === "End") setActive(options.length - 1);
+    else setActive(Math.max(0, Math.min(options.length - 1, active + (event.key === "ArrowDown" ? 1 : -1))));
+  }
+  return <div className="journal-filter" ref={ref}>
+    <button type="button" role="combobox" aria-label={label + "，" + options[index][1]} aria-expanded={open} aria-controls={id} aria-activedescendant={open ? id + active : undefined} onClick={toggle} onKeyDown={keydown}>{options[index][1]}<ChevronDown size={13} /></button>
+    {open && <div role="listbox" id={id} aria-label={label}>{options.map(([key, text], i) => <div id={id+i} key={key} role="option" aria-selected={value === key} className={active === i ? "highlight" : ""} onMouseDown={e => e.preventDefault()} onClick={() => select(i)}>{text}{value === key && <Check size={14} />}</div>)}</div>}
+  </div>;
+}
+
+const ranges = [["all", "全部时间"], ["week", "近 7 天"], ["today", "今天"]];
+const statuses = [["", "全部状态"], ["completed", "已完成"], ["failed", "失败"], ["queued", "排队中"], ["active", "进行中"], ["reauth_required", "待重新授权"], ["canceled", "已取消"]];
+export function TaskTools({ query, range, status, change, view, setView }) {
+  return <div className="journal-tools">
+    <label className="journal-search"><Search size={15} /><input type="search" aria-label="搜索邮箱或任务编号" placeholder="搜索邮箱或任务编号" value={query} onChange={e => change("query", e.target.value)} /></label>
+    <Filter label="操作时间" value={range} options={ranges} onChange={v => change("range", v)} />
+    <Filter label="任务状态" value={status} options={statuses} onChange={v => change("status", v)} />
+    <div className="journal-switch">{[["list", List, "列表视图"], ["cards", LayoutGrid, "卡片视图"]].map(([key, Icon, title]) => <button key={key} type="button" aria-label={title} title={title} aria-pressed={view === key} onClick={() => setView(key)}><Icon size={16} /></button>)}</div>
+  </div>;
+}
+
+export function useRowMenu(open, setOpen) {
+  const trigger = useRef(null), panel = useRef(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const el = panel.current, button = trigger.current;
+    const place = () => {
+      const box = button.getBoundingClientRect();
+      if (box.bottom < 0 || box.top > window.innerHeight) return setOpen(false);
+      const size = el.getBoundingClientRect();
+      const below = innerHeight - box.bottom;
+      const top = below < size.height + 8 && box.top > below ? box.top - size.height - 4 : box.bottom + 4;
+      el.style.top = Math.max(6, Math.min(top, innerHeight - size.height - 6)) + "px";
+      el.style.left = Math.max(6, Math.min(box.right - size.width, innerWidth - size.width - 6)) + "px";
+    };
+    const outside = e => { if (!el.contains(e.target) && !button.contains(e.target)) setOpen(false); };
+    const escape = e => { if (e.key === "Escape") { setOpen(false); button.focus(); } };
+    place();
+    el.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open, setOpen]);
+  return { trigger, panel };
+}
+
+const timeFormat = new Intl.DateTimeFormat("sv-SE", { timeZone:"Asia/Shanghai", year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit" });
+export function journalTime(value, fallback = "—") {
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? timeFormat.format(time) : fallback;
+}
+
+export function PoolList({ pool, selected, setSelected, busy, remove, error, notice, refresh }) {
+  const [query, setQuery] = useState("");
+  const filtered = (pool.items || []).filter(item => [item.email, item.reservedFor, item.usedFor].some(v => v?.toLowerCase().includes(query.toLowerCase().trim())));
+  const states = { available:"可用", reserved:"换绑中", used:"已使用", blocked:"已停用" };
+  return <section className="pool-page" aria-label="邮箱池列表">
+    <div className="journal-tools"><label className="journal-search"><Search size={15} /><input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索邮箱或换绑账号" aria-label="搜索邮箱或换绑账号" /></label>
+      <button className="secondary-button" type="button" onClick={refresh} disabled={busy}>刷新邮箱池</button>
+      {!!selected.size && <button className="delete-button" type="button" disabled={busy} onClick={remove}>删除所选（{selected.size}）</button>}</div>
+    {error && <p className="dialog-error" role="alert">{error}</p>}
+    {notice && <p role="status">{notice}</p>}
+    <table><thead><tr>{["选择","邮箱","状态","导入时间","使用时间","换绑账号"].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{filtered.map(item => <tr key={item.email}>
+      <td><label><input type="checkbox" aria-label={"选择邮箱 "+item.email} checked={selected.has(item.email)} disabled={busy || item.status==="reserved"} onChange={e=>{const next=new Set(selected); if(e.target.checked) next.add(item.email); else next.delete(item.email); setSelected(next);}} /></label></td>
+      <td><strong>{item.email}</strong><small>{item.provider==="assurivo" ? "assurivo" : "邮件 API"}{item.mailbox && " · "+item.mailbox}</small></td>
+      <td data-label="状态"><span className={"pool-status "+item.status}>{states[item.status] || item.status}</span></td>
+      <td data-label="导入时间">{journalTime(item.createdAt, "未记录")}</td><td data-label="使用时间">{journalTime(item.usedAt, item.status==="used"?"未记录":"—")}</td>
+      <td data-label="换绑账号">{item.usedFor || item.reservedFor || "—"}</td></tr>)}</tbody></table>
+    {!filtered.length && !error && <p className="journal-empty">{query ? "没有匹配的邮箱或换绑账号" : "暂无邮箱记录"}</p>}
+  </section>;
+}

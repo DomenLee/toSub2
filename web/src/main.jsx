@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Dialog from "./Dialog.jsx";
 import { accountIsOnline, accountNeedsReauth, accountState, configuredQuota } from "./account-state.js";
 import { createRoot } from "react-dom/client";
@@ -33,7 +33,9 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { pages, Profile, TaskTools, PoolList, useRowMenu, journalTime, journalRows } from "./Journal.jsx";
 import "./styles.css";
+import "./journal.css";
 
 const POLL_INTERVAL_MS = 900;
 const LUBAN_API_KEY_STORAGE_KEY = "chatgpt-onboarding.luban-api-key";
@@ -57,9 +59,27 @@ const REGION_NAMES = typeof Intl.DisplayNames === "function"
   : null;
 
 function App() {
+  const [screen, setScreen] = useState("tasks");
+  const [showAllIssues, setShowAllIssues] = useState(false);
+  const syncSection = useRef(null);
+  const [filters, setFilters] = useState({ query: "", range: "all", status: "" });
+  const [preferredView, setPreferredView] = useState(null);
+  const [compact, setCompact] = useState(() => window.matchMedia?.("(max-width:760px)").matches || false);
+  useEffect(() => {
+    const media = window.matchMedia?.("(max-width:760px)");
+    const update = () => setCompact(media.matches);
+    media?.addEventListener("change", update);
+    return () => media?.removeEventListener("change", update);
+  }, []);
+  const view = preferredView || (compact ? "cards" : "list");
+  function changeFilter(key, value) {
+    setFilters(current => ({ ...current, [key]: value }));
+    setSelectedJobIds(new Set());
+    setPage(1);
+  }
   const [token, setToken] = useState("");
   const [features, setFeatures] = useState({});
-  const [jobs, setJobs] = useState([]);
+  const [allRows, setJobs] = useState([]);
   const [linkedAccountDetails, setLinkedAccountDetails] = useState({});
   const [linkedAccountLoading, setLinkedAccountLoading] = useState(false);
   const [linkedAccountError, setLinkedAccountError] = useState("");
@@ -82,9 +102,17 @@ function App() {
   const [selectedJobIds, setSelectedJobIds] = useState(() => new Set());
   const [bulkActionsOpen, setBulkActionsOpen] = useState(false);
   const [jobSelectionIndex, setJobSelectionIndex] = useState([]);
+  const [hasJobSnapshot, setHasJobSnapshot] = useState(false);
+  const [jobReadError, setJobReadError] = useState("");
   const [batchAction, setBatchAction] = useState("");
   const [page, setPage] = useState(1);
-  const [pagination, setPagination] = useState({ page: 1, pageSize: 20, total: 0, totalPages: 1 });
+  const [pageSize, setPageSize] = useState(20);
+  const filteredRows = useMemo(() => journalRows(allRows, filters), [allRows, filters]);
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const jobs = useMemo(() => filteredRows.slice((currentPage - 1) * pageSize, currentPage * pageSize), [filteredRows, currentPage, pageSize]);
+  const visibleIds = useRef(new Set());
+  useEffect(() => { visibleIds.current = new Set(jobs.map(job => job.id)); }, [jobs]);
   const [stats, setStats] = useState({ active: 0, queued: 0, completed: 0 });
   const [smsSettings, setSmsSettings] = useState(readSmsProviderSettings);
   const [smsSettingsOpen, setSmsSettingsOpen] = useState(false);
@@ -117,11 +145,12 @@ function App() {
     intervalMinutes: 5,
   });
   const [uploadNotice, setUploadNotice] = useState("");
-  const [emailPool, setEmailPool] = useState({ available: 0, reserved: 0, used: 0, blocked: 0, items: [] });
+  const [emailPool, setEmailPool] = useState({ available: null, reserved: 0, used: 0, blocked: 0, items: [] });
   const [emailPoolOpen, setEmailPoolOpen] = useState(false);
   const [emailPoolText, setEmailPoolText] = useState("");
   const [emailPoolProvider, setEmailPoolProvider] = useState("url");
   const [emailPoolBusy, setEmailPoolBusy] = useState(false);
+  const poolRead = useRef(null);
   const [emailPoolError, setEmailPoolError] = useState("");
   const [emailPoolNotice, setEmailPoolNotice] = useState("");
   const [emailPoolSelected, setEmailPoolSelected] = useState(() => new Set());
@@ -148,22 +177,45 @@ function App() {
     };
   }, []);
 
-  async function refreshEmailPool() {
-    const data = await apiFetch(token, "/api/email-pool");
-    setEmailPool(data);
-    return data;
+  async function removePool() {
+    poolRead.current?.abort();
+    setEmailPoolBusy(true);
+    setEmailPoolError("");
+    try {
+      const data = await apiFetch(token, "/api/email-pool/delete", {
+        method: "POST",
+        body: JSON.stringify({ emails: [...emailPoolSelected] }),
+      });
+      setEmailPool(data);
+      setEmailPoolSelected(new Set());
+      setEmailPoolNotice(`已删除 ${data.deleted || 0} 个邮箱`);
+    } catch (requestError) {
+      setEmailPoolError(`删除所选邮箱（${[...emailPoolSelected].join("、")}）失败：${requestError.message}。请刷新邮箱池后重试。`);
+    } finally {
+      setEmailPoolBusy(false);
+    }
   }
 
+  const refreshEmailPool = useCallback(async () => {
+    poolRead.current?.abort();
+    const controller = new AbortController();
+    poolRead.current = controller;
+    try {
+      const data = await apiFetch(token, "/api/email-pool", { signal: controller.signal });
+      if (!controller.signal.aborted) {
+        setEmailPool(data);
+        setEmailPoolError("");
+      }
+    } catch (failure) {
+      if (!controller.signal.aborted) setEmailPoolError(`邮箱池读取失败：${failure.message}。请点击刷新邮箱池重试。`);
+    }
+  }, [token]);
+
   useEffect(() => {
-    if (!token || !features.emailChange) return undefined;
-    let stopped = false;
-    refreshEmailPool().catch((requestError) => {
-      if (!stopped) setEmailPoolError(requestError.message);
-    });
-    return () => {
-      stopped = true;
-    };
-  }, [token, features.emailChange]);
+    if (!token || !features.emailChange) return;
+    refreshEmailPool();
+    return () => poolRead.current?.abort();
+  }, [token, features.emailChange, refreshEmailPool]);
 
   useEffect(() => {
     if (!token) return;
@@ -177,24 +229,39 @@ function App() {
     if (!token) return undefined;
     let stopped = false;
     let timer;
+    const controller = new AbortController();
+    const cache = new Map();
+    const readPage = page => emailFilter.length
+      ? apiFetch(token, "/api/jobs/query", { method: "POST", body: JSON.stringify({ page, emails: emailFilter }), signal: controller.signal })
+      : apiFetch(token, `/api/jobs?page=${page}`, { signal: controller.signal });
     const poll = async () => {
       try {
-        const data = emailFilter.length
-          ? await apiFetch(token, "/api/jobs/query", {
-              method: "POST",
-              body: JSON.stringify({ page, emails: emailFilter }),
-            })
-          : await apiFetch(token, `/api/jobs?page=${page}`);
+        const data = await readPage(1);
+        const index = data.selection || data.jobs;
+        const size = data.pagination?.pageSize || 20;
+        const rows = [...data.jobs];
+        // The selection index has no timestamps. Reuse inactive pages while
+        // keeping visible rows and changed index entries on the normal poll.
+        for (let n = 2; n <= (data.pagination?.totalPages || 1); n++) {
+          const entries = index.slice((n - 1) * size, n * size);
+          const key = entries.map(job => job.id + ":" + job.status).join(",");
+          let entry = cache.get(n);
+          if (!entry || entry.key !== key || entries.some(job => visibleIds.current.has(job.id)) || Date.now() - entry.at > 30_000) {
+            entry = { key, rows: (await readPage(n)).jobs, at: Date.now() };
+            cache.set(n, entry);
+          }
+          rows.push(...entry.rows);
+        }
         if (!stopped) {
-          setJobs(data.jobs);
-          setJobSelectionIndex(data.selection || data.jobs);
-          setPagination(data.pagination || { page, pageSize: 20, total: data.jobs.length, totalPages: 1 });
+          setJobs([...new Map(rows.map(job => [job.id, job])).values()]);
+          setJobSelectionIndex(index);
+          setPageSize(size);
           setStats(data.stats || { active: 0, queued: 0, completed: 0 });
-          if (data.pagination?.page && data.pagination.page !== page) setPage(data.pagination.page);
-          setError("");
+          setHasJobSnapshot(true);
+          setJobReadError("");
         }
       } catch (requestError) {
-        if (!stopped) setError(requestError.message);
+        if (!stopped) setJobReadError(requestError.message);
       } finally {
         if (!stopped) timer = window.setTimeout(poll, POLL_INTERVAL_MS);
       }
@@ -202,9 +269,10 @@ function App() {
     poll();
     return () => {
       stopped = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [token, page, emailFilter]);
+  }, [token, emailFilter]);
 
   useEffect(() => {
     if (!token || !features.sub2apiMonitor) return undefined;
@@ -230,7 +298,11 @@ function App() {
   const linkedAccountIdKey = useMemo(() => jobSelectionIndex.map((job) => job.id).join(","), [jobSelectionIndex]);
   const linkedAccountStateKey = useMemo(() => jobSelectionIndex.map((job) => `${job.id}:${job.status}`).join(","), [jobSelectionIndex]);
   const refreshLinkedAccounts = useCallback(() => setLinkedAccountRevision((current) => current + 1), []);
-  const accountIssueCount = jobSelectionIndex.filter((job) => accountState(job, linkedAccountDetails[job.id]).attention).length;
+  const issueRows = useMemo(() => journalRows(
+    allRows.filter(job => accountState(job, linkedAccountDetails[job.id]).attention),
+    { query: "", range: "all", status: "" }
+  ), [allRows, linkedAccountDetails]);
+  const accountIssueCount = issueRows.length;
   const smsProviderDefinitions = Array.isArray(features.smsProviders) ? features.smsProviders : [];
   const activeSmsProvider = useMemo(
     () => resolveSmsProvider(smsProviderDefinitions, smsSettings),
@@ -550,7 +622,7 @@ function App() {
         body: JSON.stringify({ email: email.trim(), proxyUrl: accountProxyUrl.trim() }),
       });
       setPage(1);
-      if (page === 1) setJobs((current) => mergeJobs([data.job], current).slice(0, 20));
+      setJobs((current) => mergeJobs([data.job], current));
       setEmail("");
       setError("");
     } catch (requestError) {
@@ -570,7 +642,9 @@ function App() {
         body: JSON.stringify({ text: batchText, proxyUrl: accountProxyUrl.trim(), skipPool: batchSkipPool, sessionOnly: batchSessionOnly }),
       });
       setPage(1);
-      if (page === 1) setJobs((current) => mergeJobs(data.jobs, current).slice(0, 20));
+      setJobs((current) => mergeJobs(data.jobs, current));
+      setScreen("tasks");
+      setFilters({ query: "", range: "all", status: "" });
       setBatchText("");
       setBatchSkipPool(false);
       setBatchSessionOnly(false);
@@ -781,44 +855,128 @@ function App() {
     }
   }
 
+  function locateTask(id) {
+    setFilters({ query: id, range: "all", status: "" });
+    setSelectedJobIds(new Set());
+    setPage(1);
+    setScreen("tasks");
+  }
+
+  function renderJob(job) {
+    return (
+      <React.Fragment key={job.id}>
+        <JobRow
+          job={job}
+          onLocate={screen === "overview" ? () => locateTask(job.id) : undefined}
+          token={token}
+          expanded={expandedJobId === job.id}
+          onToggleLogs={() => setExpandedJobId((current) => current === job.id ? null : job.id)}
+          onError={setError}
+          selected={selectedJobIds.has(job.id)}
+          onToggleSelected={() => toggleJobSelection(job.id)}
+          selectionSupported={Boolean(features.bulkActions)}
+          smsProviderAvailable={smsProviderDefinitions.length > 0}
+          sms688Automatic={Boolean(features.sms688Automatic)}
+          smsProvider={activeSmsProvider}
+          onUpload={() => uploadSelected([job.id])}
+          sub2apiUploadAvailable={Boolean(features.sub2apiUpload && sub2apiSettings.baseUrl && sub2apiSettings.adminApiKey)}
+          totpSetupAvailable={Boolean(features.totpSetup)}
+          passwordAddAvailable={Boolean(features.passwordAdd)}
+          emailChangeAvailable={Boolean(features.emailChange)}
+          emailPoolAvailable={emailPool.available || 0}
+          onEmailPoolChanged={() => { refreshEmailPool(); }}
+          forceReloginAvailable={Boolean(features.forceRelogin)}
+          accountProxyUrl={accountProxyUrl}
+          linkedAccountEnabled={Boolean(features.linkedAccounts)}
+          linkedAccount={linkedAccountDetails[job.id]}
+          linkedAccountLoading={linkedAccountLoading}
+        />
+        {expandedJobId === job.id && (
+          <tr className="log-row">
+            <td colSpan="8"><JobLogs token={token} jobId={job.id} /></td>
+          </tr>
+        )}
+      </React.Fragment>
+    );
+  }
+
+  const snapshotStatus = jobReadError ? "任务列表暂时不可用" : "正在读取任务列表…";
+  const taskSummary = hasJobSnapshot
+    ? `共 ${jobSelectionIndex.length} 条任务　·　已完成 ${stats.completed || 0} 条　·　失败 ${jobSelectionIndex.filter(job => job.status === "failed").length} 条`
+    : snapshotStatus;
+
   return (
     <main className="app-shell">
       <header className="topbar">
-        <div className="brand-block">
-          <div className="brand-mark"><ShieldCheck size={21} strokeWidth={2.2} /></div>
-          <div>
-            <h1>ChatGPT 账号授权控制台</h1>
-            <p>本地多任务协议登录</p>
-          </div>
+        <div className="brand-block"><span className="journal-mark" aria-hidden="true"><i /><i /><i /></span><strong>toSub2</strong>
+          {features.linkedAccounts && <button type="button" className="sync-entry" onClick={() => {
+            setScreen("overview");
+            requestAnimationFrame(() => syncSection.current?.focus());
+          }} title={accountIssueCount ? `查看 ${accountIssueCount} 个待处理账号` : "查看同步状态"}>自动同步{accountIssueCount > 0 && <b>{accountIssueCount}</b>}</button>}
         </div>
-        <div className="summary" aria-label="任务统计">
-          <span><i className="status-dot active" />进行中 <strong>{stats.active}</strong></span>
-          <span><i className="status-dot queued" />排队中 <strong>{stats.queued || 0}</strong></span>
-          <span><i className="status-dot queued" />待人工 <strong>{stats.waiting || 0}</strong></span>
-          <span><i className="status-dot complete" />已完成 <strong>{stats.completed}</strong></span>
-        </div>
+        <nav className="journal-nav" aria-label="工作台">{Object.entries(pages).filter(([key]) => key === "tasks" || (key === "pool" ? features.emailChange : features.linkedAccounts)).map(([key,title]) =>
+          <button key={key} type="button" aria-current={screen === key ? "page" : undefined} onClick={() => {
+            setScreen(key);
+            if (key === "pool") refreshEmailPool();
+          }}>{title}</button>)}</nav>
+        <Profile />
       </header>
 
       <section className="workspace">
+        <div className="journal-crumb">工作台 <span>/</span> {pages[screen]}</div>
         <div className="section-heading">
-          <div>
-            <h2>授权任务</h2>
-            <p>{emailFilter.length
-              ? `匹配 ${pagination.total} 条，共 ${pagination.totalAll ?? pagination.total} 条任务`
-              : (pagination.total ? `共 ${pagination.total} 条任务` : "使用批量添加任务导入账号")}</p>
+          <div><h1>{pages[screen]}</h1><p>{screen === "tasks"
+            ? taskSummary
+            : screen === "overview" ? "账号调度状态与待处理事项" : screen === "usage" ? "当前托管账号的已有额度快照" : `可用邮箱 ${emailPool.available ?? "—"} 个`}</p></div>
+          {screen === "pool" ? <button className="primary-button" onClick={() => { setEmailPoolError(""); setEmailPoolNotice(""); setEmailPoolOpen(true); }}><Plus size={16} />导入邮箱</button>
+            : <button className="primary-button batch-add-button" onClick={() => { setBatchError(""); setBatchOpen(true); }} disabled={!token}><ListPlus size={16} />批量添加任务</button>}
+        </div>
+        {error && (
+          <div className="global-error" role="alert">
+            <CircleAlert size={17} />
+            <span>{error}</span>
+            <button type="button" onClick={() => setError("")} title="关闭"><X size={16} /></button>
           </div>
-          <div className="add-form batch-only-form">
-            {features.emailChange && (
-              <button className="secondary-button" type="button" onClick={() => { setEmailPoolError(""); setEmailPoolNotice(""); setEmailPoolOpen(true); }} disabled={!token}>
-                <MailCheck size={17} />
-                邮箱池{emailPool.available ? ` · ${emailPool.available} 可用` : ""}
-              </button>
-            )}
-            <button className="primary-button batch-add-button" type="button" onClick={() => { setBatchError(""); setBatchOpen(true); }} disabled={!token}>
-              <ListPlus size={17} />
-              批量添加任务
-            </button>
-          </div>
+        )}
+        {jobReadError && <div className="global-error" role="alert">
+          <CircleAlert size={17} />
+          <span>任务列表读取失败：{jobReadError}。{hasJobSnapshot && "当前显示上次读取结果。"}正在自动重试。</span>
+        </div>}
+        <section hidden={screen !== "overview"} className="journal-overview">
+        {features.linkedAccounts && (
+          <AccountSummary
+            jobs={jobSelectionIndex}
+            hasSnapshot={hasJobSnapshot}
+            details={linkedAccountDetails}
+            loading={linkedAccountLoading}
+            error={linkedAccountError}
+            updatedAt={linkedAccountUpdatedAt}
+            onRefresh={refreshLinkedAccounts}
+          />
+        )}
+          {screen === "overview" && <section className="overview-issues" aria-labelledby="overview-issues-title">
+            <header className="overview-section-header">
+              <h2 id="overview-issues-title">需要处理的账号 <small>{accountIssueCount || ""}</small></h2>
+              {accountIssueCount > 6 && <button className="overview-link" type="button" aria-expanded={showAllIssues}
+                aria-controls="overview-issue-list" onClick={() => setShowAllIssues(current => !current)}>
+                {showAllIssues ? "收起列表" : `查看全部 ${accountIssueCount} 个`}
+                {showAllIssues ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>}
+            </header>
+            {accountIssueCount > 0 ? <div id="overview-issue-list" className="table-frame journal-table view-cards">
+              <table aria-label="待处理账号卡片"><tbody>{(showAllIssues ? issueRows : issueRows.slice(0, 6)).map(renderJob)}</tbody></table>
+            </div> : <p className="overview-empty">{!hasJobSnapshot ? snapshotStatus : linkedAccountError ? "账号状态读取失败，请刷新账号状态。" :
+              linkedAccountLoading || jobSelectionIndex.some(job => !linkedAccountDetails[job.id]) ? "正在读取账号状态…" : "暂无需要处理的账号"}</p>}
+            {selectedJobIds.size > 0 && <button className="overview-link" type="button"
+              onClick={() => { setFilters({ query: "", range: "all", status: "" }); setPage(1); setScreen("tasks"); }}>
+              在授权任务中管理已选的 {selectedJobIds.size} 项 <ChevronRight size={14} />
+            </button>}
+          </section>}
+          <section className="overview-systems" ref={syncSection} tabIndex={-1} aria-label="任务与同步">
+            <h2>任务与同步</h2>
+        <div className="summary" aria-label="任务统计">
+          <span>进行中 <strong>{hasJobSnapshot ? (stats.active || 0) : "—"}</strong></span><span>排队中 <strong>{hasJobSnapshot ? (stats.queued || 0) : "—"}</strong></span>
+          <span>待人工 <strong>{hasJobSnapshot ? (stats.waiting || 0) : "—"}</strong></span><span>已完成 <strong>{hasJobSnapshot ? (stats.completed || 0) : "—"}</strong></span>
         </div>
 
         <div className="provider-toolbar sub2api-toolbar" aria-label="Sub2API 配置与号池监控">
@@ -887,24 +1045,10 @@ function App() {
           </a>
         </div>
 
-        {features.linkedAccounts && jobSelectionIndex.length > 0 && (
-          <AccountSummary
-            jobs={jobSelectionIndex}
-            details={linkedAccountDetails}
-            loading={linkedAccountLoading}
-            error={linkedAccountError}
-            updatedAt={linkedAccountUpdatedAt}
-            onRefresh={refreshLinkedAccounts}
-          />
-        )}
-
-        {error && (
-          <div className="global-error" role="alert">
-            <CircleAlert size={17} />
-            <span>{error}</span>
-            <button type="button" onClick={() => setError("")} title="关闭"><X size={16} /></button>
-          </div>
-        )}
+          </section>
+        </section>
+        {/* journal-usage-panel */}
+        {screen === "pool" && <PoolList pool={emailPool} selected={emailPoolSelected} setSelected={setEmailPoolSelected} busy={emailPoolBusy} notice={emailPoolNotice} error={emailPoolError} remove={removePool} refresh={() => refreshEmailPool()} />}
         {uploadNotice && (
           <div className="global-success" role="status">
             <Check size={17} />
@@ -913,6 +1057,8 @@ function App() {
           </div>
         )}
 
+        {screen === "tasks" && <>
+          <TaskTools {...filters} change={changeFilter} view={view} setView={setPreferredView} />
         {features.bulkActions && jobs.length > 0 && (
           <div className={`selection-toolbar${selectedJobIds.size ? "" : " no-selection"}`}>
             <div className="selection-summary">
@@ -969,12 +1115,12 @@ function App() {
                     <FileText size={16} />导出账密 / 2FA / 接码
                   </button>
                 )}
-                <button type="button" className="regenerate-button bulk-button" onClick={reauthorizeSelected} disabled={!canReauthorizeSelected || Boolean(batchAction)}>
+                <button type="button" className="secondary-button bulk-button" onClick={reauthorizeSelected} disabled={!canReauthorizeSelected || Boolean(batchAction)}>
                   {batchAction === "reauthorize" ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
                   批量重新授权
                 </button>
                 {features.forceRelogin && (
-                  <button type="button" className="relogin-button bulk-button" onClick={forceReloginSelected} disabled={!canForceReloginSelected || Boolean(batchAction)}>
+                  <button type="button" className="secondary-button bulk-button" onClick={forceReloginSelected} disabled={!canForceReloginSelected || Boolean(batchAction)}>
                     {batchAction === "relogin" ? <LoaderCircle className="spin" size={16} /> : <LogIn size={16} />}
                     批量重新登录并授权
                   </button>
@@ -1001,7 +1147,7 @@ function App() {
           </div>
         )}
 
-        <div className="table-frame">
+        <div className={`table-frame journal-table view-${view}`}>
           <table>
             <thead>
               <tr>
@@ -1014,64 +1160,30 @@ function App() {
                     aria-label="选择当前页全部任务"
                   />
                 </th>
-                <th>账号</th>
-                <th>状态</th>
-                <th>当前操作</th>
-                <th>开始时间</th>
-                <th>最近操作时间</th>
+                <th>账号</th><th>登录方式</th><th>任务状态</th><th>号池状态</th><th>最近操作</th><th>时间</th>
                 <th className="actions-heading">操作</th>
               </tr>
             </thead>
             <tbody>
-              {!jobs.length && <EmptyState filtered={emailFilter.length > 0} />}
-              {jobs.map((job) => (
-                <React.Fragment key={job.id}>
-                  <JobRow
-                    job={job}
-                    token={token}
-                    expanded={expandedJobId === job.id}
-                    onToggleLogs={() => setExpandedJobId((current) => current === job.id ? null : job.id)}
-                    onError={setError}
-                    selected={selectedJobIds.has(job.id)}
-                    onToggleSelected={() => toggleJobSelection(job.id)}
-                    selectionSupported={Boolean(features.bulkActions)}
-                    smsProviderAvailable={smsProviderDefinitions.length > 0}
-                    sms688Automatic={Boolean(features.sms688Automatic)}
-                    smsProvider={activeSmsProvider}
-                    onUpload={() => uploadSelected([job.id])}
-                    sub2apiUploadAvailable={Boolean(features.sub2apiUpload && sub2apiSettings.baseUrl && sub2apiSettings.adminApiKey)}
-                    totpSetupAvailable={Boolean(features.totpSetup)}
-                    passwordAddAvailable={Boolean(features.passwordAdd)}
-                    emailChangeAvailable={Boolean(features.emailChange)}
-                    emailPoolAvailable={emailPool.available || 0}
-                    onEmailPoolChanged={() => { refreshEmailPool().catch(() => {}); }}
-                    forceReloginAvailable={Boolean(features.forceRelogin)}
-                    accountProxyUrl={accountProxyUrl}
-                    linkedAccountEnabled={Boolean(features.linkedAccounts)}
-                    linkedAccount={linkedAccountDetails[job.id]}
-                    linkedAccountLoading={linkedAccountLoading}
-                  />
-                  {expandedJobId === job.id && (
-                    <tr className="log-row">
-                      <td colSpan="7"><JobLogs token={token} jobId={job.id} /></td>
-                    </tr>
-                  )}
-                </React.Fragment>
-              ))}
+              {!hasJobSnapshot && <tr><td colSpan="8" role="status">{snapshotStatus}</td></tr>}
+              {hasJobSnapshot && !jobs.length && <EmptyState filtered={Boolean(emailFilter.length || filters.query || filters.status || filters.range !== "all")} />}
+              {jobs.map(renderJob)}
             </tbody>
           </table>
         </div>
-        {features.pagination && pagination.totalPages > 1 && (
+        {features.pagination && totalPages > 1 && (
           <nav className="pagination" aria-label="任务分页">
-            <button type="button" className="icon-button" onClick={() => setPage((current) => Math.max(1, current - 1))} disabled={page <= 1} title="上一页">
+            <button type="button" className="icon-button" onClick={() => setPage(currentPage - 1)} disabled={currentPage <= 1} title="上一页">
               <ChevronLeft size={17} />
             </button>
-            <span>第 <strong>{pagination.page}</strong> / {pagination.totalPages} 页</span>
-            <button type="button" className="icon-button" onClick={() => setPage((current) => Math.min(pagination.totalPages, current + 1))} disabled={page >= pagination.totalPages} title="下一页">
+            <span>第 <strong>{currentPage}</strong> / {totalPages} 页</span>
+            <button type="button" className="icon-button" onClick={() => setPage((current) => Math.min(totalPages, current + 1))} disabled={currentPage >= totalPages} title="下一页">
               <ChevronRight size={17} />
             </button>
           </nav>
         )}
+        </>}
+        <footer className="journal-footer">toSub2　/　管理控制台</footer>
       </section>
       {smsSettingsOpen && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
@@ -1464,13 +1576,14 @@ function App() {
       )}
       {emailPoolOpen && (
         <Dialog
-          title="邮箱池"
+          title="导入邮箱"
           subtitle={`可用 ${emailPool.available || 0} · 换绑中 ${emailPool.reserved || 0} · 已使用 ${emailPool.used || 0}`}
           busy={emailPoolBusy}
           initialFocus="#email-pool-import"
           onClose={() => { if (!emailPoolBusy) setEmailPoolOpen(false); }}
           onSubmit={async (event) => {
             event.preventDefault();
+            poolRead.current?.abort();
             setEmailPoolBusy(true);
             setEmailPoolError("");
             setEmailPoolNotice("");
@@ -1480,10 +1593,17 @@ function App() {
                 body: JSON.stringify({ text: emailPoolText, provider: emailPoolProvider }),
               });
               setEmailPool(data);
-              setEmailPoolText("");
               setEmailPoolSelected(new Set());
-              const skipped = (data.skipped?.length || 0) + (data.errors?.length || 0);
-              setEmailPoolNotice(`已导入 ${data.imported || 0} 个，更新 ${data.updated || 0} 个${skipped ? `，跳过 ${skipped} 行` : ""}`);
+              const issues = [...(data.errors || []), ...(data.skipped || [])];
+              const summary = `已导入 ${data.imported || 0} 个，更新 ${data.updated || 0} 个`;
+              setEmailPoolNotice(summary);
+              if (issues.length) {
+                const reasons = issues.map(item => `${item.email || "第 " + item.line + " 行"}：${item.error}`);
+                setEmailPoolError(`${reasons.join("；")}。请保留需重试的记录，修正后重新导入。`);
+              } else {
+                setEmailPoolText("");
+                setEmailPoolOpen(false);
+              }
             } catch (requestError) {
               setEmailPoolError(requestError.message);
             } finally {
@@ -1492,63 +1612,16 @@ function App() {
           }}
         >
           <div className="dialog-body">
-            <label className="batch-label" htmlFor="email-pool-provider">导入类型</label>
-            <select id="email-pool-provider" className="email-pool-provider" value={emailPoolProvider} disabled={emailPoolBusy} onChange={(event) => setEmailPoolProvider(event.target.value)}>
-              <option value="url">取码地址</option>
-              <option value="assurivo">assurivo</option>
-            </select>
-            <label className="batch-label" htmlFor="email-pool-import">提前导入换绑邮箱，每行一个</label>
+            <fieldset className="pool-types"><legend>取件方式</legend><div className="journal-switch">{[["url","邮件 API"],["assurivo","assurivo"]].map(([key,title]) => <label key={key}><input type="radio" name="pool-provider" checked={emailPoolProvider === key} value={key} disabled={emailPoolBusy} onChange={() => setEmailPoolProvider(key)} /><span>{title}</span></label>)}</div></fieldset>
+            <label className="batch-label" htmlFor="email-pool-import">邮箱列表 · 每行一个邮箱和取件信息</label>
             <textarea id="email-pool-import" className="change-mail-body email-pool-import" rows="6" spellCheck="false" disabled={emailPoolBusy} value={emailPoolText} onChange={(event) => setEmailPoolText(event.target.value)} placeholder={emailPoolProvider === "assurivo" ? "name@icloud.com----查询码" : "new@example.com----https://mail.example/api/latest?email=new@example.com\n另一行可以在地址后加 ----POST内容"} />
             <p className="dialog-hint">{emailPoolProvider === "assurivo" ? "assurivo 每行是“邮箱----查询码”。换绑时会向 assurivo.com 的 JSON 取件接口读取验证码。" : "取码地址每行是“邮箱----HTTP(S)取码地址”。"}换绑时选择“从邮箱池自动分配”，会按顺序取一个可用邮箱。查询码和取码地址不会出现在列表和日志里。</p>
             {emailPoolNotice && <p className="dialog-hint" role="status">{emailPoolNotice}</p>}
             {emailPoolError && <div className="dialog-error" role="alert"><CircleAlert size={15} />{emailPoolError}</div>}
-            <div className="email-pool-list" aria-label="邮箱池列表">
-              {(emailPool.items || []).length ? emailPool.items.map((item) => (
-                <label key={item.email} className={`email-pool-item status-${item.status}`}>
-                  <input
-                    type="checkbox"
-                    checked={emailPoolSelected.has(item.email)}
-                    disabled={emailPoolBusy || item.status === "reserved"}
-                    onChange={(event) => setEmailPoolSelected((current) => {
-                      const next = new Set(current);
-                      if (event.target.checked) next.add(item.email);
-                      else next.delete(item.email);
-                      return next;
-                    })}
-                  />
-                  <span>{item.email}</span>
-                  <small>{item.provider === "assurivo" ? "assurivo · " : ""}{emailPoolStatusText(item.status)}{item.mailbox ? ` · ${item.mailbox}` : ""}</small>
-                </label>
-              )) : <p className="dialog-hint">邮箱池是空的。</p>}
-            </div>
             <div className="dialog-actions">
-              <button
-                type="button"
-                className="cancel-button"
-                disabled={emailPoolBusy || !emailPoolSelected.size}
-                onClick={async () => {
-                  setEmailPoolBusy(true);
-                  setEmailPoolError("");
-                  try {
-                    const data = await apiFetch(token, "/api/email-pool/delete", {
-                      method: "POST",
-                      body: JSON.stringify({ emails: [...emailPoolSelected] }),
-                    });
-                    setEmailPool(data);
-                    setEmailPoolSelected(new Set());
-                    setEmailPoolNotice(`已删除 ${data.deleted || 0} 个邮箱`);
-                  } catch (requestError) {
-                    setEmailPoolError(requestError.message);
-                  } finally {
-                    setEmailPoolBusy(false);
-                  }
-                }}
-              >
-                删除所选
-              </button>
               <button type="button" className="cancel-button" disabled={emailPoolBusy} onClick={() => setEmailPoolOpen(false)}>关闭</button>
               <button type="submit" className="primary-button" disabled={emailPoolBusy || !emailPoolText.trim()}>
-                {emailPoolBusy ? <LoaderCircle className="spin" size={16} /> : <ListPlus size={16} />}导入
+                {emailPoolBusy ? <LoaderCircle className="spin" size={16} /> : <ListPlus size={16} />}导入{emailPoolText.trim() ? ` ${countBatchLines(emailPoolText)} 条` : ""}
               </button>
             </div>
           </div>
@@ -1556,11 +1629,7 @@ function App() {
       )}
       {batchOpen && (
         <Dialog title="批量添加任务" subtitle={`${countBatchLines(batchText)} 条，超出并发上限后自动排队`} busy={batchBusy} onClose={() => setBatchOpen(false)} onSubmit={createBatch} initialFocus="#batch-input">
-            <label className="batch-label" htmlFor="batch-input">
-              {mailRequestSettings.method === "POST"
-                ? "每行：邮箱----编码请求体，或 邮箱----密码----编码请求体；邮箱及可识别字段顺序不限"
-                : "每行一个账号：自动识别邮箱、密码、邮件 API 和 2FA，字段顺序不限"}
-            </label>
+            <label className="batch-label" htmlFor="batch-input">账号列表 <span>{countBatchLines(batchText)} / 500 条</span></label>
             <textarea
               id="batch-input"
               value={batchText}
@@ -1571,6 +1640,12 @@ function App() {
                 : "name@icloud.com----https://mail.example/messages/name\nhttps://mail.example/messages/name2|账号密码|name2@example.co.uk|BASE32二步验证密钥\nBASE32二步验证密钥::name3@example.dev::账号密码"}
               spellCheck="false"
             />
+            <details className="journal-help"><summary>查看导入格式</summary><p>
+              {mailRequestSettings.method === "POST"
+                ? "每行：邮箱----编码请求体，或 邮箱----密码----编码请求体；邮箱及可识别字段顺序不限"
+                : "每行一个账号：自动识别邮箱、密码、邮件 API 和 2FA，字段顺序不限"}
+            </p></details>
+            <p className="batch-mode">{batchSessionOnly ? "当前模式 · 仅获取 Session" : batchSkipPool ? "当前模式 · 完成授权，跳过号池同步" : "默认模式 · 完成授权后自动同步到号池"}</p>
             <label className="batch-pool-option">
               <input type="checkbox" checked={batchSkipPool} disabled={batchBusy} onChange={(event) => {
                 const checked = event.target.checked;
@@ -1637,11 +1712,11 @@ function App() {
 function EmptyState({ filtered = false }) {
   return (
     <tr>
-      <td colSpan="7">
+      <td colSpan="8">
         <div className="empty-state">
           <div><Mail size={24} /></div>
           <h3>{filtered ? "没有匹配账号" : "暂无授权任务"}</h3>
-          <p>{filtered ? "当前筛选邮箱不在任务列表中。" : "在右上方输入邮箱地址开始登录。"}</p>
+          <p>{filtered ? "试试其他邮箱、任务编号或筛选条件。" : "点击“批量添加任务”添加账号。"}</p>
         </div>
       </td>
     </tr>
@@ -1660,21 +1735,24 @@ function quotaPair(item) {
 }
 
 function AccountHealth({ job, item, loading }) {
+  if (job.skipPool) return <span aria-label="不适用">—</span>;
   if (loading && !item) return <div className="account-health"><span className="account-health-pending">读取账号状态…</span></div>;
   if (!item) return null;
   const state = accountState(job, item);
-  const message = item.error || item.message || (state.attention ? "请打开账号详情核对状态，需重新授权时可在更多操作中重试。" : "");
+  const message = item.error || item.message || (state.kind === "reauth"
+    ? "在更多操作中重新授权。"
+    : "打开账号详情核对绑定状态。");
   return (
     <div className="account-health">
       <span className={`account-health-pill ${state.kind}`}>{state.label}</span>
       {item.accountID && <span className="account-number">#{item.accountID}</span>}
       {quotaPair(item) && <span className="account-quota-chip">{quotaPair(item)}</span>}
-      {state.attention && message && <p className="account-issue" role="alert">{item.accountID ? `账号 #${item.accountID}` : shortId(job.id)}：{message}</p>}
+      {state.attention && message && <p className="account-issue" role="alert"><span className="sr-only">{item.accountID ? `账号 #${item.accountID}` : shortId(job.id)}：</span>{message}</p>}
     </div>
   );
 }
 
-function AccountSummary({ jobs, details, loading, error, updatedAt, onRefresh }) {
+function AccountSummary({ jobs, hasSnapshot, details, loading, error, updatedAt, onRefresh }) {
   const items = jobs.map((job) => ({ job, item: details[job.id] })).filter(({ item }) => item);
   const onlineCount = items.filter(({ item }) => accountIsOnline(item)).length;
   const reauthCount = items.filter(({ job, item }) => accountNeedsReauth(job, item)).length;
@@ -1684,24 +1762,28 @@ function AccountSummary({ jobs, details, loading, error, updatedAt, onRefresh })
   const unknownCount = jobs.length - items.length;
   return (
     <section className="account-summary" aria-label="账号概览">
-      <div className="account-summary-header">
-        <div>
-          <h3>账号概览</h3>
-          <p>{loading ? "正在同步账号状态和额度…" : updatedAt ? `更新于 ${new Date(updatedAt).toLocaleTimeString()}` : "等待同步账号数据"}</p>
-        </div>
-        <button type="button" className="secondary-button account-summary-refresh" onClick={onRefresh} disabled={loading}>
-          <RefreshCw size={15} className={loading ? "spin" : ""} />刷新
-        </button>
-      </div>
       <div className="account-summary-grid">
-        <div><span>账号总数</span><strong>{jobs.length}</strong></div>
-        <div><span>当前在线</span><strong className="online-value">{items.length ? onlineCount : "—"}</strong></div>
-        <div><span>待重新授权</span><strong className={reauthCount ? "reauth-value" : ""}>{items.length ? reauthCount : "—"}</strong></div>
-        <div><span>需要处理</span><strong className={issueCount ? "reauth-value" : ""}>{items.length ? issueCount : "—"}</strong></div>
+        <div><span>账号总数</span><strong className={hasSnapshot ? undefined : "metric-unknown"}>{hasSnapshot ? jobs.length : "—"}</strong></div>
+        <div><span>当前在线</span><strong className={items.length ? "online-value" : "metric-unknown"}>{items.length ? onlineCount : "—"}</strong></div>
+        <div><span>需要处理</span><strong className={!items.length ? "metric-unknown" : issueCount ? "reauth-value" : ""}>{items.length ? issueCount : "—"}</strong></div>
         <div className="quota-metric"><span>配置总额度</span><strong>{totalQuota.text}</strong>{totalQuota.count > 0 && <small>覆盖 {totalQuota.count}/{jobs.length} 个账号</small>}</div>
-        <div className="quota-metric"><span>配置额度已用</span><strong>{usedQuota.text}</strong>{usedQuota.count > 0 && <small>覆盖 {usedQuota.count}/{jobs.length} 个账号</small>}</div>
       </div>
-      <p className="account-summary-note">OAuth 订阅额度未提供；累计扣费见账号详情。在线指账号可调度。{unknownCount > 0 && ` ${unknownCount} 个状态待读取。`}</p>
+      <div className="overview-readout">
+        <details>
+          <summary>统计口径与明细</summary>
+          <div className="overview-extra-metrics">
+            <div><span>待重新授权</span> <strong>{items.length ? reauthCount : "—"}</strong></div>
+            <div className="quota-metric"><span>配置额度已用</span><strong>{usedQuota.text}</strong>{usedQuota.count > 0 && <small>覆盖 {usedQuota.count}/{jobs.length} 个账号</small>}</div>
+          </div>
+          <p className="account-summary-note">OAuth 订阅额度未提供；累计扣费见账号详情。在线指账号可调度。{unknownCount > 0 && ` ${unknownCount} 个状态待读取。`}</p>
+        </details>
+        <div className="overview-update">
+          <span>{updatedAt ? `更新于 ${new Date(updatedAt).toLocaleTimeString()}` : "等待账号快照"}</span>
+          <button type="button" className="overview-link account-summary-refresh" onClick={onRefresh} disabled={loading}>
+            <RefreshCw size={14} className={loading ? "spin" : ""} />刷新
+          </button>
+        </div>
+      </div>
       {error && <div className="account-summary-error" role="alert">账号状态读取失败：{error}；可点击刷新重试。</div>}
     </section>
   );
@@ -1725,7 +1807,11 @@ function EmailChangeWait({ until }) {
   return <div role="timer">距换绑复查还有 {parts.map((part) => String(part).padStart(2, "0")).join(":")}</div>;
 }
 
-function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
+function JobRow(props) {
+  return <TaskRow {...props} />;
+}
+
+function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
   const terminal = ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
   const [value, setValue] = useState("");
   const [inputError, setInputError] = useState("");
@@ -1739,12 +1825,13 @@ function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggl
   const [useEmailPool, setUseEmailPool] = useState(false);
   const [poolAvailable, setPoolAvailable] = useState(emailPoolAvailable || 0);
   const actionsId = `job-actions-${job.id}`;
+  const menu = useRowMenu(actionsOpen, setActionsOpen);
 
   useEffect(() => { setValue(""); setInputError(""); }, [job.status]);
   useEffect(() => {
     if (!terminal) setMobileCollapsed(false);
   }, [terminal]);
-  useEffect(() => setActionsOpen(false), [job.status]);
+  useLayoutEffect(() => setActionsOpen(false), [job.status]);
 
   async function copyEmail() {
     try {
@@ -1954,44 +2041,45 @@ function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggl
     }
   }
 
+  const operationAt = job.lastOperationAt || job.createdAt;
+  const operationTime = journalTime(operationAt);
   const automaticPhone = sms688Automatic && ["phone", "phone_otp"].includes(job.status);
   const inputConfig = automaticPhone ? null : getInputConfig(job.status, job.currentPhone);
 
   return (
     <tr className={`job-row status-${job.status}${job.skipPool || (linkedAccountEnabled && linkedAccount && !linkedAccount.accountID) ? " pool-unlinked" : ""}${mobileCollapsed ? " mobile-collapsed" : ""}`}>
       <td className="select-cell" data-label="选择">
-        <input
+        <label><input
           type="checkbox"
           checked={selected}
           onChange={onToggleSelected}
           disabled={!selectionSupported}
           aria-label={`选择 ${job.email}`}
-        />
+        /></label>
       </td>
       <td data-label="账号">
         <div className="account-cell">
-          <div className="account-avatar">{job.email.slice(0, 1).toUpperCase()}</div>
           <div className="account-details">
-            <div className="account-identity"><strong title={job.email}>{job.email}</strong><button type="button" className="copy-account" title="复制完整账号" aria-label={`复制账号 ${job.email}`} onClick={copyEmail}><Copy size={14} /></button></div>
-            <div className="account-meta">
-              <span>{shortId(job.id)}</span>
-              <LoginMethodBadge job={job} />
-              {job.sessionOnly
-                ? <span className="local-account-tag">仅获取 Session</span>
-                : job.skipPool && <span className="local-account-tag">仅授权 · 不入池</span>}
-            </div>
-            {linkedAccountEnabled && <AccountHealth job={job} item={linkedAccount} loading={linkedAccountLoading} />}
+            <div className="account-identity"><button className="identity-link" type="button" disabled={!accountActions} onClick={accountActions?.detail}><strong title={job.email}>{job.email}</strong></button><button type="button" className="copy-account" aria-label={`复制账号 ${job.email}`} onClick={copyEmail}><Copy size={13} /></button></div>
+            <div className="account-meta"><span>{shortId(job.id)}</span></div>
             {copyNotice && <p className="account-copy-notice" role="status">{copyNotice}</p>}
-            <div className="mobile-job-status"><StatusBadge status={job.status} /></div>
-            <button type="button" className="account-collapse-toggle" onClick={() => setMobileCollapsed((current) => !current)} aria-expanded={!mobileCollapsed}>
-              {mobileCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-              {mobileCollapsed ? "展开详情" : "收起详情"}
-            </button>
+            {accountActions?.notice}
           </div>
         </div>
       </td>
+      <td data-label="登录方式">
+        <div className="login-meta">
+          {job.sessionOnly ? <span className="local-account-tag">仅获取 Session</span>
+            : job.skipPool ? <span className="local-account-tag">仅授权 · 不入池</span>
+            : <LoginMethodBadge job={job} />}
+          <span className="card-operation">· {operationLabel(job.lastOperationType)}</span>
+          {/* journal-weekly-tag */}
+        </div>
+      </td>
       <td data-label="状态"><StatusBadge status={job.status} /></td>
+      <td data-label="号池状态">{linkedAccountEnabled ? <AccountHealth job={job} item={linkedAccount} loading={linkedAccountLoading} /> : "—"}</td>
       <td className="step-cell" data-label="当前操作">
+        <span className="operation-kind">{operationLabel(job.lastOperationType)}</span>
         <div className="prompt-line">{job.prompt}</div>
         {inputError && <div className="row-error" role="alert">{inputError}</div>}
         {job.lastError && <div className="row-error">{extractResponseMessage(job.lastError)}</div>}
@@ -2095,13 +2183,25 @@ function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggl
           </div>
         )}
       </td>
-      <td className="time-cell" data-label="开始时间"><time dateTime={job.createdAt}>{formatDateTime(job.createdAt)}</time></td>
       <td className="operation-time-cell" data-label="最近操作">
-        <time dateTime={job.lastOperationAt || job.createdAt}>{formatDateTime(job.lastOperationAt || job.createdAt)}</time>
-        <span>{operationLabel(job.lastOperationType)}</span>
+        <div className="card-foot">
+          {linkedAccountEnabled && <span className={`card-health ${accountState(job, linkedAccount).kind}`}>{job.skipPool ? "仅授权" : accountState(job, linkedAccount).label}</span>}
+          <time dateTime={operationTime === "—" ? undefined : operationAt} title={operationTime}>
+            <span className="time-year">{operationTime.slice(0, -11)}</span>{operationTime.slice(-11)}
+          </time>
+          {accountActions && <button type="button" className="card-detail" onClick={accountActions.detail}>查看详情 <ChevronRight size={12} /></button>}
+        </div>
+        <small className="created-time">开始于 {journalTime(job.createdAt)}</small>
       </td>
       <td className="actions-cell" data-label="操作">
-        <div className="row-actions">
+        <button ref={menu.trigger} type="button" className="actions-toggle" aria-label={`更多操作 ${job.email}`} aria-expanded={actionsOpen} aria-controls={actionsId} onClick={() => setActionsOpen(v => !v)}><span aria-hidden="true">···</span><span className="sr-only">{actionsOpen ? "收起" : "更多"}</span></button>
+        <div id={actionsId} ref={menu.panel} className={`row-actions-extra${actionsOpen ? " open" : ""}`} onClick={e => {
+          if (!e.target.closest("button")) return;
+          menu.trigger.current?.focus();
+          setActionsOpen(false);
+        }}>
+          {onLocate && <button type="button" onClick={onLocate}>定位授权任务</button>}
+          {accountActions && <button type="button" className="account-detail-button" onClick={accountActions.detail}>账号详情</button>}
           {emailChangeAvailable && job.canChangeEmail && (
             <button type="button" className="icon-button change-email-button" onClick={openChangeEmail} disabled={submitting} title="换绑邮箱" aria-label={`换绑邮箱 ${job.email}`}>
               {submitting ? <LoaderCircle className="spin" size={16} /> : <MailCheck size={16} />}
@@ -2119,18 +2219,8 @@ function JobRow({ job, token, expanded, onToggleLogs, onError, selected, onToggl
               <Download size={16} />下载
             </button>
           )}
-          <button
-            type="button"
-            className="actions-toggle"
-            onClick={() => setActionsOpen((current) => !current)}
-            aria-expanded={actionsOpen}
-            aria-controls={actionsId}
-          >
-            {actionsOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-            {actionsOpen ? "收起" : "更多"}
-          </button>
-        </div>
-        <div id={actionsId} className={`row-actions-extra${actionsOpen ? " open" : ""}`}>
+          {accountActions && <button type="button" disabled={accountActions.busy} onClick={accountActions.copy}>{accountActions.busy ? "正在获取 Session…" : "复制 Session"}</button>}
+          <button type="button" className="account-collapse-toggle" onClick={() => setMobileCollapsed(v => !v)} aria-expanded={!mobileCollapsed}>{mobileCollapsed ? "展开任务进度" : "收起任务进度"}</button>
           {job.canDownload && sub2apiUploadAvailable && (
             <button type="button" className="secondary-button" onClick={onUpload} disabled={submitting} title="上传到已配置的 Sub2API 号池">
               <Send size={16} />上传
@@ -2293,7 +2383,7 @@ function LoginMethodBadge({ job }) {
       </span>
     );
   }
-  if (!job.hasTotpKey) return null;
+  if (!job.hasTotpKey) return <span className="mail-mode unknown-mode">未记录</span>;
   return (
     <span className="mail-mode">
       <ShieldCheck size={12} />邮箱码 + 2FA
@@ -2405,28 +2495,8 @@ async function readResponse(response) {
   return data;
 }
 
-function emailPoolStatusText(status) {
-  return { available: "可用", reserved: "换绑中", used: "已使用", blocked: "不可用" }[status] || status;
-}
-
 function shortId(id) {
   return `任务 ${id.slice(0, 8)}`;
-}
-
-function formatDateTime(value) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "-";
-  const now = new Date();
-  const isToday = date.getFullYear() === now.getFullYear()
-    && date.getMonth() === now.getMonth()
-    && date.getDate() === now.getDate();
-  return new Intl.DateTimeFormat("zh-CN", {
-    ...(isToday ? {} : { month: "2-digit", day: "2-digit" }),
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).format(date);
 }
 
 function operationLabel(type) {

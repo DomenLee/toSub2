@@ -90,7 +90,7 @@ if (start < 0 || end < 0) throw new Error("Upstream Sub2API toolbar changed");
 web = 'import Auth, { Logout } from "./Auth.jsx";\nimport { sessionFetch as fetch } from "./session.js";\nimport SyncPanel from "./SyncPanel.jsx";\n' + web.slice(0, start) + '        <SyncPanel token={token} accountIssues={accountIssueCount} accountError={linkedAccountError} onChange={refreshLinkedAccounts} />\n\n' + web.slice(end);
 await fs.writeFile(webFile, web);
 await replace("web/src/main.jsx", "appRoot.render(<App />);", "appRoot.render(<Auth><App /></Auth>);");
-await replace("web/src/main.jsx", '        <div className="summary" aria-label="任务统计">', '        <div className="summary" aria-label="任务统计">\n          <Logout />');
+await replace("web/src/main.jsx", '<Profile />', '<Profile><Logout /></Profile>');
 
 await replace("src/console-server.mjs", 'import { createRepair } from "./server-repair.mjs";', 'import { createRepair } from "./server-repair.mjs";\nimport { createAccounts } from "./server-accounts.mjs";');
 await replace("src/console-server.mjs", "const accountSync = await createSync({ jobs, request: await createRequest() });", "const accountRequest = await createRequest();\nconst accountSync = await createSync({ jobs, request: accountRequest });\nconst linkedAccounts = createAccounts({ jobs, sync: accountSync, request: accountRequest, lock: withEmailJobLock, removeLocal: deleteJobsByEmail });");
@@ -135,7 +135,8 @@ await replace("web/src/main.jsx", "    </main>\n  );\n}\n\nfunction EmptyState",
 }
 
 function EmptyState`);
-await replace("web/src/main.jsx", "              <LoginMethodBadge job={job} />", "              <LoginMethodBadge job={job} />\n              <WeeklyLimitTag item={linkedAccount} />\n              <LinkedAccount token={token} job={job} />");
+await replace("web/src/main.jsx", "{/* journal-weekly-tag */}", "<WeeklyLimitTag item={linkedAccount} />");
+await replace("web/src/main.jsx", "  return <TaskRow {...props} />;", "  return <LinkedAccount token={props.token} job={props.job}>{actions => <TaskRow {...props} accountActions={actions} />}</LinkedAccount>;");
 
 await replace("src/console-server.mjs", '  if (req.method === "POST" && requestUrl.pathname === "/api/linked-accounts") {', `  if (req.method === "POST" && ["/api/account-usage/refresh", "/api/group-usage/trend"].includes(requestUrl.pathname)) {
     const body = await readJson(req);
@@ -164,9 +165,10 @@ await replace("src/console-server.mjs", `async function publishEmailChange(job, 
   return accountSync.renameEmail(job, oldEmail);
 }`);
 await replace("web/src/main.jsx", 'import SyncPanel from "./SyncPanel.jsx";', 'import SyncPanel from "./SyncPanel.jsx";\nimport { UsageMetrics, UsagePanel } from "./Usage.jsx";');
-await replace("web/src/main.jsx", '        <div className="quota-metric"><span>配置总额度</span><strong>{totalQuota.text}</strong>{totalQuota.count > 0 && <small>覆盖 {totalQuota.count}/{jobs.length} 个账号</small>}</div>\n        <div className="quota-metric"><span>配置额度已用</span><strong>{usedQuota.text}</strong>{usedQuota.count > 0 && <small>覆盖 {usedQuota.count}/{jobs.length} 个账号</small>}</div>', '        <UsageMetrics items={items.map(({ item }) => item)} />');
+await replace("web/src/main.jsx", '        <div className="quota-metric"><span>配置总额度</span><strong>{totalQuota.text}</strong>{totalQuota.count > 0 && <small>覆盖 {totalQuota.count}/{jobs.length} 个账号</small>}</div>', '        <UsageMetrics items={items.map(({ item }) => item)} />');
+await replace("web/src/main.jsx", '            <div className="quota-metric"><span>配置额度已用</span><strong>{usedQuota.text}</strong>{usedQuota.count > 0 && <small>覆盖 {usedQuota.count}/{jobs.length} 个账号</small>}</div>', '            <UsageMetrics secondary items={items.map(({ item }) => item)} />');
 await replace("web/src/main.jsx", 'OAuth 订阅额度未提供；累计扣费见账号详情。在线指账号可调度。', '额度仅统计 15 分钟内且未过重置时间的快照；缺失或过期请在账号详情更新。在线指账号可调度。');
-await replace("web/src/main.jsx", '            onRefresh={refreshLinkedAccounts}\n          />\n        )}', '            onRefresh={refreshLinkedAccounts}\n          />\n        )}\n        {features.linkedAccounts && jobSelectionIndex.length > 0 && <UsagePanel token={token} items={jobSelectionIndex.map(job => linkedAccountDetails[job.id]).filter(Boolean)} />}');
+await replace("web/src/main.jsx", "{/* journal-usage-panel */}", '{screen === "usage" && <UsagePanel token={token} items={jobSelectionIndex.map(job => linkedAccountDetails[job.id]).filter(Boolean)} />}');
 await replace("web/src/main.jsx", '    const refresh = async () => {\n      setLinkedAccountLoading(true);', '    const refresh = async () => {\n      if (document.visibilityState === "hidden") { timer = window.setTimeout(refresh, 15_000); return; }\n      setLinkedAccountLoading(true);');
 
 if (!(await fs.readFile(path.join(root, "web/src/main.jsx"), "utf8")).includes("batchSessionOnly")) {

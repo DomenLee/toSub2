@@ -22,7 +22,7 @@ function Summary({ item, children }) {
   const needsReauth = item.reauthRequired === true;
   const quota = item.quota || {};
   const quotaAmount = value => typeof value === "number" && Number.isFinite(value) ? `$${value.toFixed(2)}` : "未提供";
-  return <div style={{ marginTop: 10, padding: 12, border: "1px solid #d4dcda", borderRadius: 6, overflowWrap: "anywhere" }}>
+  return <div className="linked-account-summary">
     <div className="linked-account-title"><strong>{item.email} · {item.accountID ? `账号 #${item.accountID}` : state.label}</strong><WeeklyLimitTag item={item} /></div>
     {item.status === "ready" && <>
       <div className="linked-account-detail-grid">
@@ -30,12 +30,12 @@ function Summary({ item, children }) {
         <div><span>重新授权</span><strong className={needsReauth ? "reauth" : "authorized"}>{needsReauth ? "需要重新授权" : "授权正常"}</strong></div>
         {quota.supported !== false && <><div><span>配置总额度</span><strong>{quota.total === 0 ? "不限额" : quotaAmount(quota.total)}</strong></div>
         <div><span>配置额度已用</span><strong>{quotaAmount(quota.used)}</strong></div></>}
+        <div><span>所属分组</span><div className="linked-groups">{item.groups.length ? item.groups.map(group => <span key={group.id}>{group.name}（#{group.id}）</span>) : "未加入分组"}</div></div>
+        <div><span>用户累计扣费</span><strong className="linked-cost">{item.userCost == null ? "暂不可用" : `$${item.userCost.toFixed(6)}`}</strong></div>
       </div>
+      <p className="usage-note">统计本账号现存历史用量日志的用户实际扣费，与订阅额度、账号成本不同；不包含已清理的日志和影子账号用量。</p>
+      {item.updatedAt && <p className="usage-note">更新于 {new Date(item.updatedAt).toLocaleString()}</p>}
       {children || <UsageWindows item={item} />}
-      <div style={{ marginTop: 6 }}>所属分组：{item.groups.length ? item.groups.map(group => `${group.name}（#${group.id}）`).join("、") : "未加入分组"}</div>
-      <div>用户累计扣费：{item.userCost === null || item.userCost === undefined ? "暂不可用" : `$${item.userCost.toFixed(6)}`}</div>
-      <small>统计本账号现存历史用量日志的用户实际扣费，与订阅额度、账号成本不同；不包含已清理的日志和影子账号用量。</small>
-      {item.updatedAt && <div><small>更新于 {new Date(item.updatedAt).toLocaleString()}</small></div>}
     </>}
     {item.message && <p>{item.message}</p>}
     {(item.error || item.statsError) && <p className="dialog-error" role="alert">{item.error || item.statsError}</p>}
@@ -43,7 +43,7 @@ function Summary({ item, children }) {
   </div>;
 }
 
-export function LinkedAccount({ token, job }) {
+export function LinkedAccount({ token, job, children }) {
   const [open, setOpen] = useState(false);
   const [revision, setRevision] = useState(0);
   const [item, setItem] = useState(null);
@@ -79,14 +79,15 @@ export function LinkedAccount({ token, job }) {
     }
   }
   return <>
-    <button type="button" className="selection-text-button account-detail-button" disabled={!token} onClick={() => setOpen(true)}>账号详情</button>
-    <button type="button" className="selection-text-button" disabled={!token || sessionBusy} onClick={copySession}>{sessionBusy ? "正在获取 Session…" : "复制 Session"}</button>
-    {sessionNotice && <span role={sessionNotice.includes("已复制") ? "status" : "alert"} className={sessionNotice.includes("已复制") ? "account-copy-notice" : "dialog-error"}>{sessionNotice}</span>}
+    {children({
+      detail: () => setOpen(true), copy: copySession, busy: !token || sessionBusy,
+      notice: sessionNotice && <span role={sessionNotice.includes("已复制") ? "status" : "alert"} className={sessionNotice.includes("已复制") ? "account-copy-notice" : "dialog-error"}>{sessionNotice}</span>,
+    })}
     {open && <Modal title="关联账号详情" onClose={() => setOpen(false)}>
       {loading && <p role="status">正在读取 {job.email} 的关联账号…</p>}
       {error && <p className="dialog-error" role="alert">{error}</p>}
       {!loading && !error && item && <Summary item={item}><AccountUsage token={token} job={job} item={item} onChange={next => setItem(current => ({ ...current, ...next }))} /></Summary>}
-      <div className="dialog-footer"><button type="button" className="primary-button" disabled={loading} onClick={() => setRevision(current => current + 1)}>刷新</button></div>
+      <div className="dialog-footer"><button type="button" className="secondary-button" disabled={loading} onClick={() => setRevision(current => current + 1)}>刷新账号状态</button></div>
     </Modal>}
   </>;
 }

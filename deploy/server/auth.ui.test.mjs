@@ -93,7 +93,9 @@ export async function testAuthUI(directory) {
     button("正在登录…").click();
     assert.equal(logins, previousLogins + 1);
     release();
-    await until(() => button("退出登录") && button("批量添加任务"));
+    await until(() => document.querySelector('[aria-label="管理员菜单"]') && button("批量添加任务"));
+    document.querySelector('[aria-label="管理员菜单"]').click();
+    await until(() => button("退出登录"));
     assert.equal(dom.window.location.pathname, "/");
     assert.equal(document.getElementById("console-password"), null);
     assert.equal(Object.values(dom.window.localStorage).some(value => String(value).includes("Test1234AbCd") || String(value).includes(session.token)), false);

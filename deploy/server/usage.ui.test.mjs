@@ -50,7 +50,7 @@ export async function testUsageUI(directory) {
     await until(() => document.querySelector('[aria-label="账号概览"]')?.textContent.includes("已核实 1/2"));
     assert.equal(count("/api/account-usage/refresh"), 0);
     assert.equal(count("/api/group-usage/trend"), 0);
-    document.querySelector(".usage-panel-toggle").click();
+    button("分组额度").click();
     await until(() => document.querySelectorAll(".usage-group-card").length === 2);
     assert.match(document.querySelector(".usage-group-card").textContent, /80.0%/);
     assert.match(document.querySelector(".usage-group-card").textContent, /有效 1\/2/);
@@ -75,6 +75,10 @@ export async function testUsageUI(directory) {
     await until(() => !document.querySelector(".usage-trend"));
     assert.equal(trendSignal.aborted, true, "collapsing a pending trend cancels the request");
     release();
+    button("授权任务").click();
+    await until(() => document.querySelector(".actions-toggle"));
+    document.querySelector(".actions-toggle").click();
+    await until(() => document.querySelector(".row-actions-extra.open"));
     button("账号详情").click();
     await until(() => button("更新额度"));
     assert.match(document.querySelector('[role="dialog"]').textContent, /剩余 80.0%/);
