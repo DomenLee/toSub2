@@ -1,18 +1,54 @@
-.console-login-page { min-height: 100vh; min-height: 100dvh; padding-bottom: 28px; }
-.console-login-header { min-height: 74px; display: flex; align-items: center; gap: 12px; padding: 16px clamp(20px, 4vw, 48px); background: var(--surface); border-bottom: 1px solid var(--line); }
-.console-login-header strong { font-size: 18px; font-weight: 600; }
-.console-login-card { width: min(400px, calc(100% - 32px)); margin: clamp(32px, 9vh, 100px) auto 0; padding: 30px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-md); }
-.console-login-card h1 { margin: 0; font-size: 24px; font-weight: 600; }
-.console-login-description { margin: 9px 0 24px; color: var(--muted); font-size: 14px; line-height: 1.6; }
-.console-login-label { display: block; margin: 20px 0 9px; font-size: 14px; }
-.console-login-card input { width: 100%; min-width: 0; min-height: 46px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 16px; }
-.console-login-card input:focus-visible, .console-login-card button:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+.console-login-page {
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding-bottom: 32px;
+  background: #fafafb;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.console-login-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 80px;
+  padding: 10px max(5vw, calc((100vw - 1280px) / 2));
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.console-login-header strong { font-size: 21px; letter-spacing: -1px; }
+.console-login-card {
+  width: min(408px, calc(100% - 32px));
+  margin: clamp(32px, 9vh, 96px) auto 0;
+  padding: 32px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.console-login-card h1 { margin: 0; font-size: 24px; line-height: 1.3; font-weight: 650; }
+.console-login-description { margin: 8px 0 24px; color: var(--muted); font-size: 14px; line-height: 1.6; }
+.console-login-label { display: block; margin: 18px 0 7px; font-size: 13px; font-weight: 550; }
+.console-login-card input { width: 100%; min-width: 0; min-height: 46px; padding: 10px 12px; border: 1px solid #c7cbd2; border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 16px; }
+.console-login-card :is(input, button):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .console-login-card input[aria-invalid="true"] { border-color: var(--danger); }
-.console-login-password { display: flex; align-items: center; gap: 8px; }
-.console-login-password input { flex: 1; }
-.console-login-password button { min-height: 46px; min-width: 46px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--muted); cursor: pointer; }
-.console-login-submit { min-height: 46px; width: 100%; display: flex; align-items: center; justify-content: center; gap: 9px; margin-top: 24px; padding: 10px 12px; border: 0; border-radius: 8px; background: var(--green); color: #fff; font-size: 15px; cursor: pointer; }
-.console-login-submit:hover:not(:disabled) { background: var(--green-strong); }
+.console-login-password { position: relative; }
+.console-login-password input { padding-right: 52px; }
+.console-login-password button {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+.console-login-password button:hover:not(:disabled) { color: var(--ink); background: #f3f5f9; }
+.console-login-submit { min-height: 46px; width: 100%; display: flex; align-items: center; justify-content: center; gap: 9px; margin-top: 24px; padding: 10px 16px; border: 0; border-radius: 999px; background: var(--accent); color: #fff; font-size: 15px; font-weight: 550; cursor: pointer; }
+.console-login-submit:hover:not(:disabled) { background: var(--accent-hover); }
 .console-login-card button:disabled { cursor: default; opacity: .65; }
 .console-login-notice, .console-login-error { margin: 16px 0; padding: 12px; border-radius: 8px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .console-login-notice { color: var(--amber); background: var(--amber-soft); }
@@ -26,6 +62,7 @@
 .console-session-actions .secondary-button { width: auto; min-height: 40px; padding: 0 12px; gap: 6px; font-size: 12px; }
 .summary .console-session-error { white-space: normal; overflow-wrap: anywhere; max-width: 280px; color: var(--danger); background: var(--danger-soft); border: 0; }
 @media (max-width: 640px) {
+  .console-login-header { min-height: 60px; padding-inline: 16px; }
   .console-login-card { padding: 24px 22px; }
   .console-session-actions .secondary-button { min-height: 44px; }
 }

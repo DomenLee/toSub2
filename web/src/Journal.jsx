@@ -5,6 +5,38 @@ export const pages = { overview: "账号概览", tasks: "授权任务", usage: "
 
 const inactive = new Set(["queued", "completed", "failed", "reauth_required", "resume_available", "canceled"]);
 
+export function TaskBody({ cards, children }) {
+  const body = useRef(null);
+  useLayoutEffect(() => {
+    if (!cards || typeof ResizeObserver === "undefined") return;
+    const grid = body.current;
+    // Each item reserves its measured height plus the gutter in 2px grid tracks.
+    const size = (row, height) => row.style.setProperty("--card-span", Math.max(1, Math.ceil((height + 10) / 2)));
+    const resize = new ResizeObserver(entries => {
+      for (const entry of entries) size(entry.target, entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height);
+    });
+    const watch = row => {
+      size(row, row.getBoundingClientRect().height);
+      resize.observe(row, { box: "border-box" });
+    };
+    for (const row of grid.children) watch(row);
+    grid.dataset.packed = "";
+    const changes = new MutationObserver(records => {
+      for (const record of records) {
+        for (const row of record.removedNodes) if (row.nodeType === 1) resize.unobserve(row);
+        for (const row of record.addedNodes) if (row.nodeType === 1) watch(row);
+      }
+    });
+    changes.observe(grid, { childList: true });
+    return () => {
+      changes.disconnect();
+      resize.disconnect();
+      delete grid.dataset.packed;
+    };
+  }, [cards]);
+  return <tbody ref={body}>{children}</tbody>;
+}
+
 export function journalRows(rows, { query, range, status }) {
   const search = query.trim().toLowerCase();
   const day = 86_400_000;
