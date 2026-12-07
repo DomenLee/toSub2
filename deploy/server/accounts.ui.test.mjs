@@ -76,10 +76,15 @@ export async function testUI(directory) {
     assert.equal(document.querySelector('[aria-label="接码平台配置"]'), null, "SMS provider toolbar must stay hidden");
     assert.equal(document.querySelector('[aria-label="邮件接码请求配置"]'), null, "mail API toolbar must stay hidden");
     await until(() => document.querySelector(".job-row"));
-    assert.ok(button("邮箱池"), "email pool entry stays beside batch import");
-    const directChange = document.querySelector('button[aria-label="换绑邮箱 alpha@example.invalid"]');
-    assert.equal(directChange?.closest(".row-actions-extra"), null, "email change stays outside the more menu");
-    assert.ok(directChange?.closest(".row-actions"));
+    assert.ok(button("邮箱池").closest("nav"), "email pool has a workspace tab");
+    const row = document.querySelector(".job-row");
+    async function openMenu() {
+      document.querySelector(".job-row .actions-toggle").click();
+      await until(() => document.querySelector(".job-row .row-actions-extra.open"));
+    }
+    await openMenu();
+    const directChange = row.querySelector('button[aria-label="换绑邮箱 alpha@example.invalid"]');
+    assert.ok(directChange.closest(".row-actions-extra.open"), "change email is available from the anchored menu");
     directChange.click();
     await until(() => document.querySelector("#change-email-input"));
     const setValue = (selector, value) => {
@@ -98,14 +103,17 @@ export async function testUI(directory) {
     assert.equal(emailChangeRequests[0].usePool, false);
     await until(() => !document.querySelector('[role="dialog"]'));
     button("邮箱池").click();
+    await until(() => button("导入邮箱"));
+    button("导入邮箱").click();
     await until(() => document.querySelector("#email-pool-import"));
-    const provider = document.querySelector("#email-pool-provider");
-    assert.ok([...provider.options].some((option) => option.value === "assurivo" && option.textContent === "assurivo"));
-    Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, "value").set.call(provider, "assurivo");
-    provider.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    const provider = document.querySelector('input[type="radio"][value="assurivo"]');
+    assert.equal(provider.closest("label").textContent, "assurivo");
+    provider.click();
     await until(() => document.querySelector("#email-pool-import").placeholder.includes("查询码"));
     button("关闭").click();
     await until(() => !document.querySelector("#email-pool-import"));
+    button("授权任务").click();
+    await until(() => document.querySelector(".job-row"));
     assert.equal(button("批量删除"), undefined, "no disabled bulk toolbar before selection");
     document.querySelector('input[aria-label="选择 alpha@example.invalid"]').click();
     await until(() => button("更多批量操作"));
@@ -150,7 +158,7 @@ export async function testUI(directory) {
     await until(() => document.querySelector('[role="dialog"] [role="alert"]')?.textContent.includes("alpha@example.invalid"));
     button("关闭").click();
     await until(() => !document.querySelector('[role="dialog"]'));
-    await until(() => button("更多"));
+    await until(() => document.querySelector("button.actions-toggle"));
     const firstJobRow = document.querySelector(".job-row");
     assert.equal(firstJobRow.querySelector(".row-actions-extra").classList.contains("open"), false, "row actions should be collapsed by default");
     firstJobRow.querySelector("button.actions-toggle").click();
@@ -159,8 +167,10 @@ export async function testUI(directory) {
     firstJobRow.querySelector("button.actions-toggle").click();
     await until(() => !firstJobRow.querySelector(".row-actions-extra").classList.contains("open"));
     await until(() => document.querySelector(".job-row.mobile-collapsed"));
+    await openMenu();
     firstJobRow.querySelector("button.account-collapse-toggle").click();
     await until(() => !firstJobRow.classList.contains("mobile-collapsed"));
+    await openMenu();
     firstJobRow.querySelector("button.account-collapse-toggle").click();
     await until(() => firstJobRow.classList.contains("mobile-collapsed"));
     await until(() => button("账号详情"));
@@ -180,9 +190,11 @@ export async function testUI(directory) {
     firstJobRow.querySelector(".copy-account").click();
     await until(() => clipboardText === "alpha@example.invalid");
     assert.equal(firstJobRow.querySelector(".account-identity strong").title, clipboardText);
+    await openMenu();
     button("复制 Session").click();
     await until(() => clipboardText.includes('"accessToken":"SESSION_1"'));
     assert.match(firstJobRow.textContent, /完整 Session JSON 已复制/);
+    await openMenu();
     button("复制 Session").click();
     await until(() => clipboardText.includes('"accessToken":"SESSION_2"'));
     assert.equal(sessionRequests, 2, "each click requests a fresh ChatGPT session");
@@ -199,6 +211,7 @@ export async function testUI(directory) {
     accountCode = "legacy_workspace";
     document.querySelector(".account-summary-refresh").click();
     await until(() => document.querySelector(".account-health").textContent.includes("旧工作区待修复"));
+    await openMenu();
     button("账号详情").click();
     await until(() => document.querySelector('[role="dialog"]')?.textContent.includes("authsess_"));
     assert.match(document.querySelector('[role="dialog"]').textContent, /alpha@example.invalid.*账号 #42/s);
@@ -218,11 +231,12 @@ export async function testUI(directory) {
     document.querySelector(".account-summary-refresh").click();
     await until(() => document.querySelector(".account-health").textContent.includes("需重新授权"));
     await until(() => button("账号详情"));
+    await openMenu();
     button("账号详情").click();
     await until(() => document.querySelector('[role="dialog"]')?.textContent.includes("12.345678"));
     assert.match(document.querySelector('[role="dialog"]').textContent, /Test Pool/);
     statsFail = true;
-    button("刷新").click();
+    button("刷新账号状态").click();
     await until(() => document.querySelector('[role="dialog"]')?.textContent.includes("累计扣费读取失败"));
     assert.match(document.querySelector('[role="dialog"]').textContent, /暂不可用/);
     button("关闭").click();
