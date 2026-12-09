@@ -459,3 +459,17 @@
 .profile-avatar { width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; color: #326373; background: linear-gradient(140deg,#d5efff,#c4eee2); font-weight: 700; cursor: pointer; }
 .profile-menu { position: absolute; z-index: 16; right: 0; top: calc(100% + 4px); width: max-content; max-width: 200px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: white; box-shadow: 0 5px 18px #2223; }
 @media (max-width: 760px) { .profile-avatar { width: 44px; height: 44px; } }
+
+.pool-email { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.pool-email-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.pool-email strong { min-width: 0; overflow-wrap: anywhere; }
+.pool-pickup { flex: none; min-height: 32px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--accent); font-size: 12px; cursor: pointer; }
+.pool-pickup:hover:not(:disabled) { background: #f3f5f9; }
+.pool-pickup:disabled { color: var(--muted); cursor: default; }
+@media (max-width: 760px) { .pool-pickup { min-width: 44px; min-height: 44px; } }
+
+.account-session-copy { display: flex; align-items: center; gap: 5px; width: fit-content; max-width: 100%; min-height: 28px; margin-top: 4px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--accent); font-size: 12px; cursor: pointer; }
+.account-session-copy:hover:not(:disabled) { background: #f3f5f9; }
+.account-session-copy:disabled { color: var(--muted); cursor: default; }
+.account-session-copy svg { flex: none; }
+@media (max-width: 760px) { .account-session-copy { min-height: 44px; } }

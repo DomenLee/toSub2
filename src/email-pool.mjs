@@ -110,6 +110,8 @@ function publicItem(item) {
     hasRequestBody: Boolean(item.mailRequestBody),
     reservedFor: item.reservedFor || null,
     usedFor: item.usedFor || null,
+    manualUsed: item.manualUsed === true,
+    usedAt: item.usedAt || null,
     updatedAt: item.updatedAt || item.createdAt || null,
   };
 }
@@ -162,6 +164,21 @@ export function createEmailPool({ filePath }) {
   return {
     summary() {
       return run(async () => summaryOf((await load()).items));
+    },
+    pickupUrl(email) {
+      return run(async () => {
+        const item = findItem(await load(), email);
+        if (!item) throw new Error("邮箱不在邮箱池中，请刷新列表后重试");
+        if (item.mailRequestBody) throw new Error("该邮箱使用 POST 取码，没有可直接跳转的网页地址；请使用服务商取件页面");
+        if (!validateMailApiUrl(item.mailApiUrl)) throw new Error("取件地址无效，请核对邮箱导入资料");
+        if (item.provider !== "assurivo") return item.mailApiUrl;
+        const feed = new URL(item.mailApiUrl);
+        const code = feed.searchParams.get("pwd");
+        if (!code) throw new Error("缺少查询码，请核对邮箱导入资料");
+        const url = new URL("https://assurivo.com/console/open.php");
+        url.search = new URLSearchParams({ mail: item.email.toLowerCase(), pwd: code, limit: "5" }).toString();
+        return url.href;
+      });
     },
     mailboxFor(email) {
       return run(async () => {
@@ -234,6 +251,21 @@ export function createEmailPool({ filePath }) {
         return { deleted: before - state.items.length, ...summaryOf(state.items) };
       });
     },
+    use(email) {
+      return run(async () => {
+        const state = await load();
+        const item = findItem(state, email);
+        if (!item) throw new Error("邮箱不在邮箱池中，请刷新列表后重试");
+        if (item.status === "used" && item.manualUsed) return summaryOf(state.items);
+        if (item.status !== "available") throw new Error("该邮箱已被占用或停用，请刷新列表核对状态");
+        item.status = "used";
+        item.manualUsed = true;
+        item.usedAt = new Date().toISOString();
+        item.updatedAt = item.usedAt;
+        await save(state);
+        return summaryOf(state.items);
+      });
+    },
     claim({ jobId, currentEmail, blockedEmails = [] }) {
       return run(async () => {
         const state = await load();
@@ -278,6 +310,7 @@ export function createEmailPool({ filePath }) {
         if (item.status === "reserved" && item.reservedBy && item.reservedBy !== jobId) return false;
         item.status = "used";
         item.usedFor = replacedEmail || item.reservedFor || null;
+        item.usedAt = new Date().toISOString();
         item.reservedBy = null;
         item.updatedAt = new Date().toISOString();
         await save(state);

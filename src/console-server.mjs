@@ -241,6 +241,28 @@ async function handleApi(req, res, requestUrl) {
     sendJson(res, 200, await emailPool.summary());
     return;
   }
+  if (req.method === "POST" && requestUrl.pathname === "/api/email-pool/use") {
+    const body = await readJson(req);
+    const email = String(body.email || "").trim();
+    if (!isEmail(email)) throw httpError(400, "请选择有效的邮箱");
+    try {
+      sendJson(res, 200, await emailPool.use(email));
+    } catch (error) {
+      throw httpError(409, `${email}：${error.message}`);
+    }
+    return;
+  }
+  if (req.method === "POST" && requestUrl.pathname === "/api/email-pool/pickup") {
+    const body = await readJson(req);
+    const email = String(body.email || "").trim();
+    if (!isEmail(email)) throw httpError(400, "请选择有效的邮箱后取件");
+    try {
+      sendJson(res, 200, { url: await emailPool.pickupUrl(email) });
+    } catch (error) {
+      throw httpError(409, `${email}：${error.message}`);
+    }
+    return;
+  }
   if (req.method === "POST" && requestUrl.pathname === "/api/email-pool/import") {
     const body = await readJson(req);
     try {
@@ -930,6 +952,7 @@ function launchJob(job, options = {}) {
           "--change-email",
           "--email-change-result",
           job.emailChangeResultPath,
+          ...(job.sessionOnly ? ["--email-change-session-out", job.sessionPath] : []),
           "--verbose",
         ]
     : mode === "session_only"
@@ -1492,7 +1515,7 @@ async function startEmailChange(job, body = {}) {
   if (!validateMailApiUrl(mailApiUrl)) throw httpError(400, "新邮箱取码地址必须是 HTTP 或 HTTPS");
   const duplicate = findJobByEmail(newEmail);
   if (duplicate && duplicate.id !== job.id) throw httpError(409, "新邮箱已经对应另一个本地账号，请先处理重复账号");
-  const resumeAuthorization = Boolean(job.loginCheckpointAvailable && !job.resultSaved);
+  const resumeAuthorization = Boolean(!job.sessionOnly && job.loginCheckpointAvailable && !job.resultSaved);
   if (!job.resultSaved && !resumeAuthorization && !job.password && !job.hasPasswordCredential && !job.mailApiUrl) {
     throw httpError(409, "缺少密码、收码地址或登录检查点，无法登录后换绑");
   }
@@ -1542,23 +1565,24 @@ async function startEmailChange(job, body = {}) {
 }
 
 async function finishEmailChange(job, code, signal, options = {}) {
-  const resumeAuthorization = Boolean(job.emailChangeResumesAuthorization);
+  const resumeAuthorization = Boolean(!job.sessionOnly && job.emailChangeResumesAuthorization);
   let result = null;
   try {
     result = JSON.parse(await fs.readFile(job.emailChangeResultPath, "utf8"));
   } catch (error) {
     if (error?.code !== "ENOENT" && !job.emailChangeError) job.emailChangeError = "换绑结果无法读取";
   }
-  const oldEmail = String(job.emailRenamedFrom || job.email || "");
+  const oldEmail = String(job.email || "");
   const expectedNewEmail = String(result?.new_email || job.pendingNewEmail || "").trim();
   if (result?.version === 1 && isEmail(expectedNewEmail) && job.email.toLowerCase() === expectedNewEmail.toLowerCase()) {
     if (job.emailChangeRemotePending && job.emailRenamedFrom) await publishRenamedEmail(job, job.emailRenamedFrom);
     if (!job.emailChangeRemotePending) job.emailChangeError = null;
+    await refreshChangedSession(job);
     await emailPool.consume(expectedNewEmail, job.id, job.emailRenamedFrom || job.email);
-    await removePrivateFile(job.emailChangeResultPath);
     clearEmailChangeAttempt(job);
     touch(job);
     await saveJobMetadata(job);
+    await removePrivateFile(job.emailChangeResultPath);
     return;
   }
   const changed = result?.version === 1
@@ -1580,13 +1604,13 @@ async function finishEmailChange(job, code, signal, options = {}) {
     } else {
       job.prompt = resumeAuthorization
         ? "本次换绑未完成，原登录检查点仍可继续"
-        : "原授权文件仍可使用，本次换绑未完成";
+        : job.sessionOnly ? "本次换绑未完成，请核对原因后重试" : "原授权文件仍可使用，本次换绑未完成";
       job.emailChangeError ||= signal
         ? "换绑进程被终止"
         : code === 0
           ? "换绑结果未确认"
           : `换绑未完成：${emailChangeStatusText(job.emailChangeErrorStatus || "exception")}`;
-      job.status = resumeAuthorization ? "resume_available" : (job.resultSaved ? "completed" : "failed");
+      job.status = resumeAuthorization ? "resume_available" : (job.resultSaved || job.sessionReady ? "completed" : "failed");
       job.lastError = resumeAuthorization ? "点击继续流程可恢复 Codex 授权" : null;
     }
     if (job.emailChangeFromPool && job.pendingNewEmail) {
@@ -1604,7 +1628,7 @@ async function finishEmailChange(job, code, signal, options = {}) {
     job.pendingNewEmail = expectedNewEmail;
     job.emailChangeError = `ChatGPT 邮箱已更换为 ${expectedNewEmail}，但本地已有相同邮箱的账号，未覆盖。请先处理重复账号后重试完成换绑。`;
     job.prompt = "换绑已在 ChatGPT 完成，本地账号尚未改名";
-    job.status = resumeAuthorization ? "resume_available" : (job.resultSaved ? "completed" : "failed");
+    job.status = resumeAuthorization ? "resume_available" : (job.resultSaved || job.sessionReady ? "completed" : "failed");
     await emailPool.consume(expectedNewEmail, job.id, job.email);
     clearEmailChangeAttempt(job, { keepPending: true });
     touch(job);
@@ -1622,6 +1646,7 @@ async function finishEmailChange(job, code, signal, options = {}) {
   job.mailStatus = job.mailApiUrl ? "baseline" : "manual";
   job.mailApiError = null;
   job.emailRenamedFrom = previousEmail;
+  await refreshChangedSession(job);
   job.loginCheckpointAvailable = false;
   await removePrivateFile(job.checkpointPath);
   if (!persisted) {
@@ -1640,9 +1665,23 @@ async function finishEmailChange(job, code, signal, options = {}) {
   appendJobLog(job, "[email-change] 邮箱换绑已完成，敏感字段未写入日志。\n");
   await emailPool.consume(expectedNewEmail, job.id, previousEmail);
   clearEmailChangeAttempt(job);
-  await removePrivateFile(job.emailChangeResultPath);
   touch(job);
   await saveJobMetadata(job);
+  await removePrivateFile(job.emailChangeResultPath);
+}
+
+async function refreshChangedSession(job) {
+  if (!job.sessionOnly) return;
+  job.sessionReady = false;
+  try {
+    const saved = JSON.parse(await fs.readFile(job.sessionPath, "utf8"));
+    if (saved.version === 1 && saved.email?.toLowerCase() === job.email.toLowerCase() && Array.isArray(saved.cookies)) {
+      job.sessionReady = true;
+      return;
+    }
+  } catch {}
+  await removePrivateFile(job.sessionPath);
+  job.emailChangeError = "邮箱已换绑，但新邮箱的 Session 尚未保存。请在更多操作中点击“重新获取 Session”，不要重复换绑。";
 }
 
 async function publishRenamedEmail(job, oldEmail) {
@@ -1693,11 +1732,11 @@ function clearEmailChangeAttempt(job, options = {}) {
 }
 
 function restoreEmailChangeFailure(job, message) {
-  const resumeAuthorization = Boolean(job.emailChangeResumesAuthorization);
-  job.status = resumeAuthorization ? "resume_available" : (job.resultSaved ? "completed" : "failed");
+  const resumeAuthorization = Boolean(!job.sessionOnly && job.emailChangeResumesAuthorization);
+  job.status = resumeAuthorization ? "resume_available" : (job.resultSaved || job.sessionReady ? "completed" : "failed");
   job.prompt = resumeAuthorization
     ? "本次换绑未完成，原登录检查点仍可继续"
-    : "原授权文件仍可使用，本次换绑未完成";
+    : job.sessionOnly ? "本次换绑未完成，请核对原因后重试" : "原授权文件仍可使用，本次换绑未完成";
   job.emailChangeError = message;
   job.lastError = resumeAuthorization ? "点击继续流程可恢复 Codex 授权" : null;
   if (job.emailChangeFromPool && job.pendingNewEmail) void emailPool.release(job.pendingNewEmail, job.id);
@@ -1719,6 +1758,8 @@ async function recoverCompletedEmailChange(job) {
   }
   if (result?.version !== 1 || !isEmail(result.new_email) || !isEmail(result.old_email)) return;
   if (job.email.toLowerCase() === String(result.new_email).toLowerCase()) {
+    await refreshChangedSession(job);
+    await saveJobMetadata(job);
     await removePrivateFile(job.emailChangeResultPath);
     return;
   }
@@ -3610,7 +3651,6 @@ function canAddPassword(job) {
 }
 
 function canChangeEmail(job) {
-  if (job.sessionOnly) return false;
   return ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
 }
 
@@ -3880,7 +3920,7 @@ async function syncCompletedOutputs(force = false) {
           const email = String(metadata.email || "").trim().toLowerCase();
           if (!isEmail(email)) return;
           const savedSession = JSON.parse(sessionRaw);
-          if (savedSession.version !== 1 || savedSession.email?.toLowerCase() !== email || !Array.isArray(savedSession.cookies)) return;
+          if (savedSession.version !== 1 || savedSession.email?.toLowerCase() !== email || !Array.isArray(savedSession.cookies)) throw new Error("Saved session does not match task");
           const storedCredentials = await loadStoredLoginCredentials(email);
           const restoredAt = stat.mtime.toISOString();
           if (jobs.has(entry.name) || deletedJobIds.has(entry.name)) return;

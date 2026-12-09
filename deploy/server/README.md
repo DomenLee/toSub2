@@ -30,6 +30,10 @@ SMS688 默认启用，无需设置开关。任务到达手机号步骤时由服�
 
 批量添加另有互斥的“仅获取 Session”选项。勾选后任务固定走 ChatGPT 网页登录，协议参数为 `--web-only --output-mode session`，不会启动 Codex OAuth、不会生成 Sub2API OAuth 导入文件，也不会进入号池同步。成功后将 Cookie、邮箱、代理出口和 TLS 指纹写入任务目录私有 `chatgpt-session.json`（0600），并以独立 `session_only` / `session_ready` 元数据恢复。复制按钮仍在每次点击时实时请求 `https://chatgpt.com/api/auth/session`，不会复制磁盘缓存的旧接口响应。
 
+仅获取 Session 的账号也支持换绑邮箱，沿用密码/2FA 登录和邮箱验证。换绑成功后保存新邮箱的私有会话，继续保持 session-only、不生成 OAuth 导入文件、不进入号池同步；若会话保存失败，保留换绑结果并提示重新获取 Session。换绑失败保留原邮箱和可用会话。
+
+邮箱池列表的“取件”按钮按需读取地址并在新窗口直接打开：assurivo 使用 open.php 的 mail、pwd、limit 参数，普通 GET 邮箱使用导入地址。POST 邮箱没有可直接跳转的网页地址时，在当前列表提示服务商取件方式。完整查询码不放入列表响应或日志，取件接口沿用会话、Origin 和 CSRF 校验。
+
 未关联号池的账号行显示浅灰背景，仅授权任务标注“仅授权 · 不入池”，账号详情不会提示等待自动同步。批量操作保留“导出原始信息”，新增“导出账密 / 2FA / 接码”，TXT 每行列出登录账号、密码、2FA 密钥、查询邮件地址；POST 收码额外导出请求体。凭据仍从安全存储读取，缺失时明确提示对应账号，导出响应禁止缓存。
 
 ## 关联账号管理
@@ -142,3 +146,5 @@ docker compose -f /opt/tosub2/compose.yaml up -d --wait --wait-timeout 120
 已通过的首版验证：本机与镜像内的创建/更新/去重/重试/重启恢复/身份校验、凭据加密与篡改拒绝；公网 HTTPS、匿名 401、认证页面及 JS/CSS、bootstrap；内网账号查询；主应用及所有容器健康。新增 `repair.integration.mjs` 必须在 `--network none`、空 `/data` tmpfs、`--add-host sub2api:127.0.0.1`、`TOSUB2_ISOLATED_TEST=true` 的隔离容器中运行，验证真实生产入口连接模拟服务完成 401 → 重新登录 → 原账号回写 → 调度恢复；不会创建虚假生产账号。
 
 首版 Caddy 变更前备份：`/opt/tosub2/backups/Caddyfile.before`。仅在没有后续他人配置变更时才可整体恢复，否则只移除 tosub 站点块并 validate/reload。停止本服务可执行 `docker compose -f /opt/tosub2/compose.yaml stop`；不要删除数据或加密密钥。
+
+邮箱池“使用”按钮将可用邮箱持久化为已使用（手动使用），自动分配不再选取；重启、失败释放和重复导入均不恢复为可用。已被任务占用的邮箱拒绝手动标记。标记后仍支持取件和复制取件地址，复制成功只提示邮箱，不回显完整查询码。
