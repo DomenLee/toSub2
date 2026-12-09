@@ -541,6 +541,17 @@ async function run() {
               replacement,
               resultPath,
             });
+            if (args.emailChangeSessionOut) {
+              await writePrivateJson(path.resolve(args.emailChangeSessionOut), {
+                version: 1,
+                updated_at: new Date().toISOString(),
+                email: replacement.email,
+                chatgpt_base: chatgptBase,
+                proxy_url: typeof transport.configuredProxy === "string" ? transport.configuredProxy : null,
+                tls_profile: transport.identityProfile || transport.profile,
+                cookies: client.jar.toJSON(),
+              });
+            }
             break;
           } catch (error) {
             const message = String(error?.message || "");
@@ -2420,6 +2431,7 @@ function parseArgs(argv) {
     else if (item === "--setup-totp") args.setupTotp = true;
     else if (item === "--add-password") args.addPassword = true;
     else if (item === "--change-email") args.changeEmail = true;
+    else if (item === "--email-change-session-out") args.emailChangeSessionOut = argv[++i];
     else if (item.startsWith("--email-change-result=")) args.emailChangeResult = item.slice("--email-change-result=".length);
     else if (item === "--email-change-result") args.emailChangeResult = argv[++i];
     else if (item.startsWith("--password-add-result=")) args.passwordAddResult = item.slice("--password-add-result=".length);

@@ -177,6 +177,28 @@ function App() {
     };
   }, []);
 
+  async function pickupPool(email, signal) {
+    const response = await fetch("/api/email-pool/pickup", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-console-token": token },
+      body: JSON.stringify({ email }),
+      signal,
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "取件地址生成失败，请刷新邮箱池后重试");
+    return result.url;
+  }
+
+  async function usePoolEmail(email, signal) {
+    poolRead.current?.abort();
+    const data = await apiFetch(token, "/api/email-pool/use", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+      signal,
+    });
+    if (!signal.aborted) setEmailPool(data);
+  }
+
   async function removePool() {
     poolRead.current?.abort();
     setEmailPoolBusy(true);
@@ -1048,7 +1070,7 @@ function App() {
           </section>
         </section>
         {/* journal-usage-panel */}
-        {screen === "pool" && <PoolList pool={emailPool} selected={emailPoolSelected} setSelected={setEmailPoolSelected} busy={emailPoolBusy} notice={emailPoolNotice} error={emailPoolError} remove={removePool} refresh={() => refreshEmailPool()} />}
+        {screen === "pool" && <PoolList pool={emailPool} selected={emailPoolSelected} setSelected={setEmailPoolSelected} busy={emailPoolBusy} notice={emailPoolNotice} error={emailPoolError} remove={removePool} pickup={pickupPool} useEmail={usePoolEmail} refresh={() => refreshEmailPool()} />}
         {uploadNotice && (
           <div className="global-success" role="status">
             <Check size={17} />
@@ -2061,6 +2083,10 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
         <div className="account-cell">
           <div className="account-details">
             <div className="account-identity"><button className="identity-link" type="button" disabled={!accountActions} onClick={accountActions?.detail}><strong title={job.email}>{job.email}</strong></button><button type="button" className="copy-account" aria-label={`复制账号 ${job.email}`} onClick={copyEmail}><Copy size={13} /></button></div>
+            {job.sessionOnly && accountActions && <button type="button" className="account-session-copy" disabled={accountActions.busy} onClick={accountActions.copy}>
+              {accountActions.busy ? <LoaderCircle className="spin" size={13} /> : <Copy size={13} />}
+              {accountActions.busy ? "正在获取 Session…" : "复制 Session"}
+            </button>}
             <div className="account-meta"><span>{shortId(job.id)}</span></div>
             {copyNotice && <p className="account-copy-notice" role="status">{copyNotice}</p>}
             {accountActions?.notice}
@@ -2219,7 +2245,7 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
               <Download size={16} />下载
             </button>
           )}
-          {accountActions && <button type="button" disabled={accountActions.busy} onClick={accountActions.copy}>{accountActions.busy ? "正在获取 Session…" : "复制 Session"}</button>}
+          {!job.sessionOnly && accountActions && <button type="button" disabled={accountActions.busy} onClick={accountActions.copy}>{accountActions.busy ? "正在获取 Session…" : "复制 Session"}</button>}
           <button type="button" className="account-collapse-toggle" onClick={() => setMobileCollapsed(v => !v)} aria-expanded={!mobileCollapsed}>{mobileCollapsed ? "展开任务进度" : "收起任务进度"}</button>
           {job.canDownload && sub2apiUploadAvailable && (
             <button type="button" className="secondary-button" onClick={onUpload} disabled={submitting} title="上传到已配置的 Sub2API 号池">

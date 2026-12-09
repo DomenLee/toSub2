@@ -169,8 +169,88 @@ export function journalTime(value, fallback = "—") {
   return Number.isFinite(time) ? timeFormat.format(time) : fallback;
 }
 
-export function PoolList({ pool, selected, setSelected, busy, remove, error, notice, refresh }) {
+export function PoolList({ pool, selected, setSelected, busy, remove, pickup, useEmail, error, notice, refresh }) {
   const [query, setQuery] = useState("");
+  const [opening, setOpening] = useState("");
+  const [pickupError, setPickupError] = useState("");
+  const [actionNotice, setActionNotice] = useState("");
+  const pending = useRef(null);
+  useEffect(() => () => {
+    pending.current?.controller.abort();
+    pending.current?.popup?.close();
+    pending.current = null;
+  }, []);
+  async function actOnEmail(email, action) {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = { controller };
+    setOpening(email);
+    setPickupError("");
+    setActionNotice("");
+    try {
+      if (action === "use") {
+        await useEmail(email, controller.signal);
+      } else {
+        const url = new URL(await pickup(email, controller.signal));
+        if (controller.signal.aborted) return;
+        if (!["https:", "http:"].includes(url.protocol)) throw new Error("取件地址无效，请核对导入资料");
+        await navigator.clipboard.writeText(url.href);
+      }
+      if (!controller.signal.aborted) setActionNotice(action === "use"
+        ? `${email}：已标记使用，不再自动分配；仍可取件和复制取件地址。`
+        : `${email}：取件地址已复制。`);
+    } catch (failure) {
+      if (!controller.signal.aborted) setPickupError(`${email}：${failure.message || "操作失败"}；请刷新核对状态，复制失败时可点击取件。`);
+    } finally {
+      if (pending.current?.controller === controller) {
+        pending.current = null;
+        setOpening("");
+      }
+    }
+  }
+  async function openMailbox(email) {
+    if (pending.current) return;
+    setPickupError("");
+    setActionNotice("");
+    const popup = window.open("about:blank", "_blank");
+    if (!popup) {
+      setPickupError(`${email}：新窗口被浏览器拦截，请允许本站弹窗后重试取件。`);
+      return;
+    }
+    const controller = new AbortController();
+    pending.current = { controller, popup };
+    setOpening(email);
+    try {
+      popup.opener = null;
+      popup.document.title = "正在打开取件页面…";
+      const referrer = popup.document.createElement("meta");
+      referrer.name = "referrer";
+      referrer.content = "no-referrer";
+      popup.document.head.append(referrer);
+      const url = new URL(await pickup(email, controller.signal));
+      if (controller.signal.aborted) return;
+      if (!["https:", "http:"].includes(url.protocol)) throw new Error("取件地址无效，请核对导入资料");
+      if (popup.closed) throw new Error("取件窗口已关闭，请再次点击取件");
+      const link = popup.document.createElement("a");
+      link.href = url.href;
+      link.rel = "noreferrer";
+      link.referrerPolicy = "no-referrer";
+      popup.document.body.append(link);
+      link.click();
+      link.remove();
+    } catch (failure) {
+      popup.close();
+      if (!controller.signal.aborted) {
+        const message = failure.message || "取件失败，请稍后重试";
+        setPickupError(message.startsWith(email + "：") ? message : `${email}：${message}。`);
+      }
+    } finally {
+      if (pending.current?.controller === controller) {
+        pending.current = null;
+        setOpening("");
+      }
+    }
+  }
   const filtered = (pool.items || []).filter(item => [item.email, item.reservedFor, item.usedFor].some(v => v?.toLowerCase().includes(query.toLowerCase().trim())));
   const states = { available:"可用", reserved:"换绑中", used:"已使用", blocked:"已停用" };
   return <section className="pool-page" aria-label="邮箱池列表">
@@ -179,12 +259,14 @@ export function PoolList({ pool, selected, setSelected, busy, remove, error, not
       {!!selected.size && <button className="delete-button" type="button" disabled={busy} onClick={remove}>删除所选（{selected.size}）</button>}</div>
     {error && <p className="dialog-error" role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
+    {pickupError && <p className="dialog-error" role="alert">{pickupError}</p>}
+    {actionNotice && <p role="status">{actionNotice}</p>}
     <table><thead><tr>{["选择","邮箱","状态","导入时间","使用时间","换绑账号"].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{filtered.map(item => <tr key={item.email}>
       <td><label><input type="checkbox" aria-label={"选择邮箱 "+item.email} checked={selected.has(item.email)} disabled={busy || item.status==="reserved"} onChange={e=>{const next=new Set(selected); if(e.target.checked) next.add(item.email); else next.delete(item.email); setSelected(next);}} /></label></td>
-      <td><strong>{item.email}</strong><small>{item.provider==="assurivo" ? "assurivo" : "邮件 API"}{item.mailbox && " · "+item.mailbox}</small></td>
+      <td><div className="pool-email"><strong>{item.email}</strong><span className="pool-email-actions"><button type="button" className="pool-pickup" disabled={busy || !!opening || item.status !== "available"} aria-label={`使用 ${item.email}`} title="标记为已使用，不再自动分配" onClick={() => actOnEmail(item.email, "use")}>{item.manualUsed ? "已使用" : "使用"}</button><button type="button" className="pool-pickup" disabled={busy || !!opening} aria-label={`取件 ${item.email}`} onClick={() => openMailbox(item.email)}>{opening === item.email ? "打开中…" : "取件"}</button><button type="button" className="pool-pickup" disabled={busy || !!opening} aria-label={`复制取件地址 ${item.email}`} onClick={() => actOnEmail(item.email, "copy")}>复制取件地址</button></span></div><small>{item.provider==="assurivo" ? "assurivo" : "邮件 API"}{item.mailbox && " · "+item.mailbox}</small></td>
       <td data-label="状态"><span className={"pool-status "+item.status}>{states[item.status] || item.status}</span></td>
       <td data-label="导入时间">{journalTime(item.createdAt, "未记录")}</td><td data-label="使用时间">{journalTime(item.usedAt, item.status==="used"?"未记录":"—")}</td>
-      <td data-label="换绑账号">{item.usedFor || item.reservedFor || "—"}</td></tr>)}</tbody></table>
+      <td data-label="换绑账号">{item.manualUsed ? "手动使用" : item.usedFor || item.reservedFor || "—"}</td></tr>)}</tbody></table>
     {!filtered.length && !error && <p className="journal-empty">{query ? "没有匹配的邮箱或换绑账号" : "暂无邮箱记录"}</p>}
   </section>;
 }

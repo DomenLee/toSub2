@@ -222,12 +222,14 @@ try {
   }
 
   const emailChangeResultPath = path.join(tempRoot, "email-change-result.json");
+  const changedSessionPath = path.join(tempRoot, "changed-session.json");
   const tokenRequestsBeforeChange = (await fetch(`${baseUrl}/__test/state`).then((response) => response.json())).oauthTokenRequests;
   const emailChange = await runNode([
     path.join(projectRoot, "src", "protocol-login.mjs"),
     "--email", "switch-password@example.com",
     "--change-email",
     "--email-change-result", emailChangeResultPath,
+    "--email-change-session-out", changedSessionPath,
     "--chatgpt-base", baseUrl,
     "--auth-base", baseUrl,
     "--verbose",
@@ -249,6 +251,11 @@ try {
   assert.equal(webLoginState.oauthTokenRequests, tokenRequestsBeforeChange);
   const emailChangeResult = JSON.parse(await fs.readFile(emailChangeResultPath, "utf8"));
   assert.equal(emailChangeResult.new_email, "next-box@example.com");
+  const changedSession = JSON.parse(await fs.readFile(changedSessionPath, "utf8"));
+  assert.equal(changedSession.email, "next-box@example.com");
+  assert.ok(changedSession.cookies.length);
+  assert.equal((await fs.stat(changedSessionPath)).mode & 0o777, 0o600);
+  assert.doesNotMatch(emailChange.output, /local-test-password|JBSWY3DPEHPK3PXP/);
   console.log("password/email OTP + 2FA workspace smoke tests passed");
 } catch (error) {
   error.message = `${error.message}\nMock server output:\n${serverLogs}`;

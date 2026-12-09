@@ -12,6 +12,8 @@ import { testLocalOnlyUI } from "./local-only.ui.test.mjs";
 import { testSms688UI } from "./sms688.ui.test.mjs";
 import { testManualEmailUI } from "./manual-email.ui.test.mjs";
 
+import { testMailboxUI } from "./mailbox.ui.test.mjs";
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "tosub2-build-")));
 try {
@@ -31,6 +33,7 @@ try {
   await testManualEmailUI(temporary);
   await testSms688UI(temporary);
   await testLocalOnlyUI(temporary);
+  await testMailboxUI(temporary);
   console.log("PASS: exact production patches, runtime syntax and frontend build");
 } finally {
   await fs.rm(temporary, { recursive: true, force: true });

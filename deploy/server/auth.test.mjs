@@ -72,6 +72,12 @@ try {
   assert.equal((await fetch(base + "/api/jobs/delete-batch", { method: "POST", headers: { ...valid, "x-console-token": first.data.token } })).status, 403);
   assert.equal((await fetch(base + "/api/jobs/delete-batch", { method: "POST", headers: { ...valid, Origin: "https://sibling.example.invalid" } })).status, 403);
   assert.equal((await fetch(base + "/api/jobs/delete-batch", { method: "POST", headers: valid })).status, 200);
+  for (const endpoint of ["/api/email-pool/pickup", "/api/email-pool/use", "/api/jobs/a/change-email"]) {
+    assert.equal((await fetch(base + endpoint, { method: "POST" })).status, 401);
+    assert.equal((await fetch(base + endpoint, { method: "POST", headers: { Cookie: valid.Cookie, Origin: origin } })).status, 403);
+    assert.equal((await fetch(base + endpoint, { method: "POST", headers: { ...valid, Origin: "https://other.invalid" } })).status, 403);
+    assert.equal((await fetch(base + endpoint, { method: "POST", headers: valid })).status, 200);
+  }
   const created = time;
   for (const elapsed of [31 * 60_000, 13 * 60 * 60_000, 2 * 24 * 60 * 60_000, lifetime - 1]) {
     time = created + elapsed;
