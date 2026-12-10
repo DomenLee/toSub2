@@ -1844,8 +1844,11 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
   const [changeEmailOpen, setChangeEmailOpen] = useState(false);
   const [changeEmail, setChangeEmail] = useState({ newEmail: "", mailApiUrl: "", mailRequestBody: "" });
   const [changeEmailError, setChangeEmailError] = useState("");
-  const [useEmailPool, setUseEmailPool] = useState(false);
+  const [emailChangeMode, setEmailChangeMode] = useState(null);
   const [poolAvailable, setPoolAvailable] = useState(emailPoolAvailable || 0);
+  const changeMode = emailChangeMode || (poolAvailable > 0 ? "pool" : "api");
+  const useEmailPool = changeMode === "pool";
+  const useMailboxApi = changeMode === "api";
   const actionsId = `job-actions-${job.id}`;
   const menu = useRowMenu(actionsOpen, setActionsOpen);
 
@@ -1973,12 +1976,11 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
     setChangeEmail({ newEmail: "", mailApiUrl: "", mailRequestBody: "" });
     setChangeEmailError("");
     setPoolAvailable(emailPoolAvailable || 0);
-    setUseEmailPool((emailPoolAvailable || 0) > 0);
+    setEmailChangeMode(null);
     setChangeEmailOpen(true);
     try {
       const data = await apiFetch(token, "/api/email-pool");
       setPoolAvailable(data.available || 0);
-      setUseEmailPool((data.available || 0) > 0);
     } catch {
       setPoolAvailable(emailPoolAvailable || 0);
     }
@@ -1994,8 +1996,8 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
         body: JSON.stringify({
           usePool: useEmailPool,
           newEmail: useEmailPool ? "" : changeEmail.newEmail.trim(),
-          mailApiUrl: useEmailPool ? "" : changeEmail.mailApiUrl.trim(),
-          mailRequestBody: useEmailPool ? "" : changeEmail.mailRequestBody,
+          mailApiUrl: useMailboxApi ? changeEmail.mailApiUrl.trim() : "",
+          mailRequestBody: useMailboxApi ? changeEmail.mailRequestBody : "",
           proxyUrl: accountProxyUrl.trim(),
         }),
       });
@@ -2003,7 +2005,7 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
       onEmailPoolChanged?.();
       onError("");
     } catch (requestError) {
-      setChangeEmailError(requestError.message);
+      setChangeEmailError(`${changeEmail.newEmail.trim() || job.email}：${requestError.message}`);
     } finally {
       setSubmitting(false);
     }
@@ -2117,7 +2119,7 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
         )}
         {job.totpSetupError && <div className="row-error">2FA：{extractResponseMessage(job.totpSetupError)}</div>}
         {job.passwordAddError && <div className="row-error">添加密码：{extractResponseMessage(job.passwordAddError)}</div>}
-        {job.emailChangeError && <div className="row-error">换绑邮箱：{extractResponseMessage(job.emailChangeError)}</div>}
+        {job.emailChangeError && <div className="row-error" role={job.status === "change_email_otp" ? "alert" : undefined}>换绑邮箱：{extractResponseMessage(job.emailChangeError)}</div>}
         {job.emailChangeReviewAt && <EmailChangeWait key={job.emailChangeReviewAt} until={job.emailChangeReviewAt} />}
         {job.pendingNewEmail && <div className="phone-target"><Mail size={13} />正在换绑到：<strong>{job.pendingNewEmail}</strong></div>}
         {job.mailApiError && job.status === "email_otp" && <div className="mail-error">{job.mailApiError}</div>}
@@ -2306,20 +2308,28 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
         >
           <div className="dialog-body">
             <div className="change-email-mode" role="radiogroup" aria-label="换绑邮箱来源">
-              <label><input type="radio" name={`change-email-mode-${job.id}`} checked={useEmailPool} disabled={submitting || poolAvailable < 1} onChange={() => setUseEmailPool(true)} />从邮箱池自动分配{poolAvailable ? `（可用 ${poolAvailable} 个）` : "（暂无可用邮箱）"}</label>
-              <label><input type="radio" name={`change-email-mode-${job.id}`} checked={!useEmailPool} disabled={submitting} onChange={() => setUseEmailPool(false)} />手动填写</label>
+              <label><input type="radio" name={`change-email-mode-${job.id}`} checked={useEmailPool} disabled={submitting || poolAvailable < 1} onChange={() => setEmailChangeMode("pool")} />从邮箱池自动分配{poolAvailable ? `（可用 ${poolAvailable} 个）` : "（暂无可用邮箱）"}</label>
+              <label><input type="radio" name={`change-email-mode-${job.id}`} checked={changeMode === "manual"} disabled={submitting} onChange={() => setEmailChangeMode("manual")} />自定义邮箱，手动输入验证码</label>
+              <label><input type="radio" name={`change-email-mode-${job.id}`} checked={useMailboxApi} disabled={submitting} onChange={() => setEmailChangeMode("api")} />自定义邮箱，使用取码地址</label>
             </div>
             <label className="batch-label" htmlFor="change-email-input">新邮箱</label>
             <input id="change-email-input" className="change-email-input" value={changeEmail.newEmail} autoComplete="off" spellCheck="false" disabled={submitting || useEmailPool} onChange={(event) => setChangeEmail((current) => ({ ...current, newEmail: event.target.value }))} placeholder="new@example.com" />
-            <label className="batch-label" htmlFor="change-mail-url">新邮箱取码地址</label>
-            <input id="change-mail-url" className="change-email-input" value={changeEmail.mailApiUrl} autoComplete="off" spellCheck="false" disabled={submitting || useEmailPool} onChange={(event) => setChangeEmail((current) => ({ ...current, mailApiUrl: event.target.value }))} placeholder="https://mail.example/api/latest?email=new@example.com" />
-            <label className="batch-label" htmlFor="change-mail-body">取码 POST 内容（GET 取码可留空）</label>
-            <textarea id="change-mail-body" className="change-mail-body" rows="3" value={changeEmail.mailRequestBody} spellCheck="false" disabled={submitting || useEmailPool} onChange={(event) => setChangeEmail((current) => ({ ...current, mailRequestBody: event.target.value }))} />
-            <p className="dialog-hint">{useEmailPool ? "将按邮箱池顺序分配下一个可用邮箱。" : "将向填写的新邮箱发送换绑验证码。"}登录使用已保存的密码和 2FA 进入网页，不走 Codex 授权，也不读取登录邮箱验证码。成功后本地邮箱和取码地址改为新邮箱。已绑定的母账号只更新邮箱。</p>
+            {changeMode !== "manual" && (
+              <>
+                <label className="batch-label" htmlFor="change-mail-url">新邮箱取码地址</label>
+                <input id="change-mail-url" className="change-email-input" value={changeEmail.mailApiUrl} autoComplete="off" spellCheck="false" disabled={submitting || useEmailPool} onChange={(event) => setChangeEmail((current) => ({ ...current, mailApiUrl: event.target.value }))} placeholder="https://mail.example/api/latest?email=new@example.com" />
+                <label className="batch-label" htmlFor="change-mail-body">取码 POST 内容（GET 取码可留空）</label>
+                <textarea id="change-mail-body" className="change-mail-body" rows="3" value={changeEmail.mailRequestBody} spellCheck="false" disabled={submitting || useEmailPool} onChange={(event) => setChangeEmail((current) => ({ ...current, mailRequestBody: event.target.value }))} />
+              </>
+            )}
+            <p className="dialog-hint">
+              {useEmailPool ? "将按邮箱池顺序分配下一个可用邮箱。" : useMailboxApi ? "将向填写的新邮箱发送换绑验证码，并通过取码地址读取。" : "发码后，请在当前账号行输入新邮箱收到的 6 位验证码。换绑成功后会清除旧取码地址。"}
+              登录使用已保存的密码和 2FA 进入网页，不走 Codex 授权，也不读取登录邮箱验证码。已绑定的母账号只更新邮箱。
+            </p>
             {changeEmailError && <div className="dialog-error" role="alert"><CircleAlert size={15} />{changeEmailError}</div>}
             <div className="dialog-actions">
               <button type="button" className="cancel-button" disabled={submitting} onClick={() => setChangeEmailOpen(false)}>取消</button>
-              <button type="submit" className="primary-button" disabled={submitting || (useEmailPool ? poolAvailable < 1 : !changeEmail.newEmail.trim() || !changeEmail.mailApiUrl.trim())}>
+              <button type="submit" className="primary-button" disabled={submitting || (useEmailPool ? poolAvailable < 1 : !changeEmail.newEmail.trim() || (useMailboxApi && !changeEmail.mailApiUrl.trim()))}>
                 {submitting ? <LoaderCircle className="spin" size={16} /> : <MailCheck size={16} />}开始换绑
               </button>
             </div>
@@ -2369,6 +2379,7 @@ function StatusBadge({ status }) {
     totp_starting: ["准备 2FA", <LoaderCircle className="spin" size={14} />],
     password_add_starting: ["准备密码", <LoaderCircle className="spin" size={14} />],
     change_email_starting: ["准备换绑", <LoaderCircle className="spin" size={14} />],
+    change_email_otp: ["待换绑验证码", <Mail size={14} />],
     totp_setup_otp: ["激活 2FA", <ShieldCheck size={14} />],
     email_otp: ["待邮箱码", <Mail size={14} />],
     phone: ["待手机号", <Smartphone size={14} />],
@@ -2426,6 +2437,9 @@ function getInputConfig(status, currentPhone) {
   }
   if (status === "totp_setup_otp") {
     return { action: "totp_setup_otp", placeholder: "新 2FA 的 6 位验证码", submitLabel: "激活新的 2FA", inputMode: "numeric", icon: <ShieldCheck size={15} /> };
+  }
+  if (status === "change_email_otp") {
+    return { action: "change_email_otp", placeholder: "6 位新邮箱换绑验证码", submitLabel: "提交换绑验证码", inputMode: "numeric", icon: <Mail size={15} /> };
   }
   if (status === "email_otp") {
     return { action: "email_otp", placeholder: "6 位邮箱验证码", submitLabel: "提交邮箱验证码", inputMode: "numeric", icon: <Mail size={15} /> };

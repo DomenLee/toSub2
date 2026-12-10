@@ -27,6 +27,9 @@ let emailOtpResendCount = 0;
 let authorizeContinueCount = 0;
 let mfaVerificationCount = 0;
 let emailChangeBeginCount = 0;
+let emailChangeVerifyCount = 0;
+let emailChangeSession = "";
+let mailCodeReads = 0;
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", base);
@@ -64,6 +67,8 @@ const server = http.createServer(async (req, res) => {
       authorizeContinueCount,
       mfaVerificationCount,
       emailChangeBeginCount,
+      emailChangeVerifyCount,
+      mailCodeReads,
     });
   }
   if (req.method === "POST" && url.pathname === "/api/auth/signin/openai") {
@@ -79,6 +84,9 @@ const server = http.createServer(async (req, res) => {
     authorizeContinueCount = 0;
     mfaVerificationCount = 0;
     emailChangeBeginCount = 0;
+    emailChangeVerifyCount = 0;
+    emailChangeSession = "";
+    mailCodeReads = 0;
     authSession = crypto.randomUUID();
     authQuery = new URLSearchParams({ auth_page: `mock+context/${authSession}=`, state: "mock-state" }).toString();
     const passwordMode = selectedEmail !== "email-mfa@example.com" && !selectedEmail.startsWith("switch-");
@@ -248,13 +256,24 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.method === "POST" && url.pathname === "/backend-api/accounts/change_email/begin") {
     emailChangeBeginCount += 1;
+    emailChangeSession = req.headers["oai-session-id"];
     if (!chatgptLoginComplete || mfaVerificationCount !== 1) return sendJson(res, 401, { error: { message: "web login and 2FA required" } });
     return sendJson(res, 200, { success: true });
   }
   if (req.method === "POST" && url.pathname === "/backend-api/accounts/change_email/verify") {
+    emailChangeVerifyCount += 1;
+    const { email, code } = parseJson(body);
+    if (!emailChangeSession || req.headers["oai-session-id"] !== emailChangeSession) {
+      return sendJson(res, 403, { error: "wrong email-change session" });
+    }
+    if (email === "manual-box@example.com" && code !== "048219") {
+      return sendJson(res, 400, { error: "invalid email code" });
+    }
     return sendJson(res, 200, { success: true });
   }
   if (req.method === "GET" && url.pathname === "/mail-code") {
+    mailCodeReads += 1;
+
     return sendJson(res, 200, { code: "654321", id: "fresh", received_at: new Date().toISOString() });
   }
   if (req.method === "POST" && url.pathname === "/oauth/token") {

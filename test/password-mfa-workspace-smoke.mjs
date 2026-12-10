@@ -256,6 +256,35 @@ try {
   assert.ok(changedSession.cookies.length);
   assert.equal((await fs.stat(changedSessionPath)).mode & 0o777, 0o600);
   assert.doesNotMatch(emailChange.output, /local-test-password|JBSWY3DPEHPK3PXP/);
+  const manualChange = await runNode([
+    path.join(projectRoot, "src", "protocol-login.mjs"),
+    "--email", "switch-password@example.com", "--change-email",
+    "--email-change-result", emailChangeResultPath,
+    "--chatgpt-base", baseUrl, "--auth-base", baseUrl, "--verbose",
+  ], {
+    CHATGPT_LOGIN_PASSWORD: "local-test-password",
+    CHATGPT_TOTP_SECRET: "JBSWY3DPEHPK3PXP",
+    CHATGPT_NEW_EMAIL: "manual-box@example.com",
+    CHATGPT_NEW_MAIL_API_URL: "",
+    CHATGPT_NEW_MAIL_REQUEST_BODY: "",
+  }, [
+    { pattern: /state=waiting New email OTP .*: /, value: "915733" },
+    { pattern: /state=rejected New email OTP .*: /, value: "048219" },
+  ]);
+  assert.equal(manualChange.code, 0, processFailure(manualChange));
+  assert.match(manualChange.output, /\[email-change-changed\]/);
+  assert.doesNotMatch(manualChange.output, /waiting-otp|915733|048219/);
+  const manualState = await fetch(`${baseUrl}/__test/state`).then((response) => response.json());
+  assertPasswordSwitch(manualState);
+  assert.equal(manualState.emailChangeBeginCount, 1);
+  assert.equal(manualState.emailChangeVerifyCount, 2);
+  assert.equal(manualState.mailCodeReads, 0);
+  assert.equal(manualState.oauthTokenRequests, tokenRequestsBeforeChange);
+  const manualResult = JSON.parse(await fs.readFile(emailChangeResultPath, "utf8"));
+  assert.equal(manualResult.new_email, "manual-box@example.com");
+  assert.equal(manualResult.manual_otp, true);
+  assert.deepEqual(Object.keys(manualResult), ["version", "old_email", "new_email", "manual_otp", "changed_at"]);
+  console.log("PASS: manual OTP stays on the original change-email session and never polls a mailbox");
   console.log("password/email OTP + 2FA workspace smoke tests passed");
 } catch (error) {
   error.message = `${error.message}\nMock server output:\n${serverLogs}`;

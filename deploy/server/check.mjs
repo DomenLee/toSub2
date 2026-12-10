@@ -11,6 +11,7 @@ import { testUsageUI } from "./usage.ui.test.mjs";
 import { testLocalOnlyUI } from "./local-only.ui.test.mjs";
 import { testSms688UI } from "./sms688.ui.test.mjs";
 import { testManualEmailUI } from "./manual-email.ui.test.mjs";
+import { testManualChangeUI } from "./change-email-otp.ui.test.mjs";
 
 import { testMailboxUI } from "./mailbox.ui.test.mjs";
 
@@ -31,6 +32,7 @@ try {
   await testAuthUI(temporary);
   await testUsageUI(temporary);
   await testManualEmailUI(temporary);
+  await testManualChangeUI(temporary);
   await testSms688UI(temporary);
   await testLocalOnlyUI(temporary);
   await testMailboxUI(temporary);

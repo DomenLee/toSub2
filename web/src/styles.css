@@ -422,7 +422,7 @@ tbody tr:last-child td { border-bottom: 0; }
   font-weight: 700;
   white-space: nowrap;
 }
-.status-badge.email_otp, .status-badge.password, .status-badge.mfa_otp, .status-badge.totp_setup_otp, .status-badge.phone, .status-badge.phone_otp { color: var(--amber); background: var(--amber-soft); }
+.status-badge.email_otp, .status-badge.change_email_otp, .status-badge.password, .status-badge.mfa_otp, .status-badge.totp_setup_otp, .status-badge.phone, .status-badge.phone_otp { color: var(--amber); background: var(--amber-soft); }
 .status-badge.queued { color: var(--blue); background: var(--blue-soft); }
 .status-badge.completed { color: var(--green-strong); background: var(--green-soft); }
 .status-badge.failed { color: var(--danger); background: var(--danger-soft); }

@@ -1512,7 +1512,8 @@ async function startEmailChange(job, body = {}) {
   if (!isEmail(newEmail)) throw httpError(400, "请输入有效的新邮箱");
   if (newEmail.toLowerCase() === job.email.toLowerCase()) throw httpError(400, "新邮箱与当前邮箱相同");
   if (Buffer.byteLength(mailRequestBody) > MAX_MAIL_REQUEST_BODY_BYTES) throw httpError(400, "新邮箱取码请求内容过长");
-  if (!validateMailApiUrl(mailApiUrl)) throw httpError(400, "新邮箱取码地址必须是 HTTP 或 HTTPS");
+  if ((usePool || mailApiUrl) && !validateMailApiUrl(mailApiUrl)) throw httpError(400, "新邮箱取码地址必须是 HTTP 或 HTTPS");
+  if (!mailApiUrl && mailRequestBody.trim()) throw httpError(400, "填写取码 POST 内容时，请同时填写新邮箱取码地址");
   const duplicate = findJobByEmail(newEmail);
   if (duplicate && duplicate.id !== job.id) throw httpError(409, "新邮箱已经对应另一个本地账号，请先处理重复账号");
   const resumeAuthorization = Boolean(!job.sessionOnly && job.loginCheckpointAvailable && !job.resultSaved);
@@ -1534,7 +1535,7 @@ async function startEmailChange(job, body = {}) {
   await removePrivateFile(job.emailChangeResultPath);
   job.pendingNewEmail = newEmail;
   job.pendingNewMailApiUrl = mailApiUrl;
-  job.pendingNewMailRequestBody = mailRequestBody;
+  job.pendingNewMailRequestBody = mailApiUrl ? mailRequestBody : "";
   job.emailChangeError = null;
   job.emailChangeReviewAt = null;
   job.emailChangeRemotePending = false;
@@ -1636,11 +1637,17 @@ async function finishEmailChange(job, code, signal, options = {}) {
     return;
   }
 
+  const manualOtp = result.manual_otp === true;
+  if (manualOtp) {
+    // A verified result supersedes any stale wait/rejection state restored from job metadata.
+    job.emailChangeError = null;
+    job.emailChangeReviewAt = null;
+  }
   const previousEmail = job.email;
   const persisted = await moveAccountCredentials(previousEmail, expectedNewEmail, job);
   job.email = expectedNewEmail;
-  job.mailApiUrl = job.pendingNewMailApiUrl || job.mailApiUrl;
-  job.mailRequestBody = job.pendingNewMailRequestBody || "";
+  job.mailApiUrl = manualOtp ? null : (job.pendingNewMailApiUrl || job.mailApiUrl);
+  job.mailRequestBody = manualOtp ? "" : job.pendingNewMailRequestBody || "";
   job.mailSeenCandidateKeys.clear();
   job.mailCandidateCounts.clear();
   job.mailStatus = job.mailApiUrl ? "baseline" : "manual";
@@ -1654,11 +1661,12 @@ async function finishEmailChange(job, code, signal, options = {}) {
   }
   const published = await publishRenamedEmail(job, previousEmail);
   if (!job.emailChangeError) {
+    const mailboxResult = job.mailApiUrl ? "新邮箱取码地址已更新。" : "未配置新邮箱取码地址，旧取码地址已清除。";
     job.prompt = job.emailChangeRemotePending
       ? "ChatGPT 和本地邮箱已更换，远程母账号邮箱尚未更新"
       : published?.updated
-        ? "邮箱已换绑。本地账号、收码地址和远程母账号邮箱已更新，分组、代理、额度和调度未改。现有授权文件仍是旧邮箱，重新授权后会写入新邮箱。"
-        : "邮箱已换绑。本地账号邮箱和收码地址已更新。";
+        ? `邮箱已换绑。本地和远程母账号邮箱已更新。${mailboxResult}分组、代理、额度和调度未改。现有授权文件仍是旧邮箱，重新授权后会写入新邮箱。`
+        : `邮箱已换绑。本地账号邮箱已更新。${mailboxResult}`;
   }
   job.status = resumeAuthorization ? "resume_available" : "completed";
   job.lastError = resumeAuthorization ? "ChatGPT 登录状态已保留，点击继续流程即可重新开始 Codex 授权" : null;
@@ -1765,7 +1773,7 @@ async function recoverCompletedEmailChange(job) {
   }
   if (job.email.toLowerCase() !== String(result.old_email).toLowerCase()) return;
   job.pendingNewEmail = result.new_email;
-  job.pendingNewMailApiUrl = job.pendingNewMailApiUrl || job.mailApiUrl;
+  job.pendingNewMailApiUrl = result.manual_otp === true ? null : (job.pendingNewMailApiUrl || job.mailApiUrl);
   appendJobLog(job, "[restore] 检测到已完成的邮箱换绑结果，正在更新本地账号邮箱。\n");
   await finishEmailChange(job, 0, null, { fromStoredResult: true });
 }
@@ -1922,6 +1930,16 @@ function consumeOutput(job, rawText) {
   job.logs = `${job.logs}${text}`.slice(-MAX_LOG_CHARS);
   const scan = `${job.parserTail}${text}`;
   job.parserTail = scan.slice(-2_000);
+
+  const emailChangeOtp = /\[email-change-otp\] state=(waiting|rejected) New email OTP \(6 digits, q=quit\): /.exec(scan);
+  if (job.runMode === "change_email" && !job.pendingNewMailApiUrl && emailChangeOtp) {
+    job.parserTail = "";
+    job.emailChangeError = emailChangeOtp[1] === "rejected"
+      ? `${job.pendingNewEmail}：验证码未通过，请核对后重新输入；若已过期，请取消后重新发起换绑。`
+      : null;
+    setStage(job, "change_email_otp", "已向新邮箱发码，请填写收到的 6 位换绑验证码");
+    return;
+  }
 
   if (scan.includes("[3/5] Password login page reached.")) {
     markAuthorizationRequirement(job, "password");
@@ -2741,6 +2759,16 @@ async function submitJobInput(job, body, options = {}) {
     markAuthorizationManual(job, "emailOtp");
     inputValue = value;
     setStage(job, "working", "正在验证邮箱验证码");
+  } else if (action === "change_email_otp") {
+    if (shuttingDown || job.status !== "change_email_otp" || job.runMode !== "change_email"
+      || job.pendingNewMailApiUrl || !job.child.stdin.writable || job.child.stdin.destroyed
+      || job.child.exitCode !== null || job.child.signalCode !== null) {
+      throw httpError(409, "当前未等待换绑验证码，请刷新后查看该账号的换绑状态");
+    }
+    if (typeof body.value !== "string" || !/^\d{6}$/.test(value)) throw httpError(400, "换绑验证码必须是 6 位数字，请重新输入");
+    inputValue = value;
+    job.emailChangeError = null;
+    setStage(job, "working", "正在验证新邮箱的换绑验证码");
   } else if (action === "resend_email") {
     requireStage(job, "email_otp");
     requireManualEmailSlot(job);

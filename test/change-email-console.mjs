@@ -17,27 +17,30 @@ const port = await new Promise((resolve, reject) => {
   });
 });
 const baseUrl = `http://127.0.0.1:${port}`;
-const child = spawn(process.execPath, [
-  path.join(projectRoot, "src", "console-server.mjs"),
-  "--host",
-  "127.0.0.1",
-  "--port",
-  String(port),
-], {
-  cwd: projectRoot,
-  env: {
-    ...process.env,
-    ONBOARDING_OUTPUT_ROOT: outputRoot,
-    TOSUB2_MAC_CREDENTIAL_ROOT: path.join(outputRoot, "credentials"),
-    ONBOARDING_PROTOCOL_SCRIPT: path.join(projectRoot, "test", "mock-change-email-protocol.mjs"),
-  },
-  stdio: ["ignore", "pipe", "pipe"],
-  windowsHide: true,
-});
 let logs = "";
-child.stdout.on("data", (chunk) => { logs += chunk; });
-child.stderr.on("data", (chunk) => { logs += chunk; });
-const childExit = new Promise((resolve) => child.once("exit", resolve));
+function launchConsole() {
+  const child = spawn(process.execPath, [
+    path.join(projectRoot, "src", "console-server.mjs"),
+    "--host",
+    "127.0.0.1",
+    "--port",
+    String(port),
+  ], {
+    cwd: projectRoot,
+    env: {
+      ...process.env,
+      ONBOARDING_OUTPUT_ROOT: outputRoot,
+      TOSUB2_MAC_CREDENTIAL_ROOT: path.join(outputRoot, "credentials"),
+      ONBOARDING_PROTOCOL_SCRIPT: path.join(projectRoot, "test", "mock-change-email-protocol.mjs"),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  child.stdout.on("data", (chunk) => { logs += chunk; });
+  child.stderr.on("data", (chunk) => { logs += chunk; });
+  return { child, childExit: new Promise((resolve) => child.once("exit", resolve)) };
+}
+let { child, childExit } = launchConsole();
 
 async function waitForJson(url) {
   const started = Date.now();
@@ -203,6 +206,58 @@ try {
   const afterBlockPayload = await afterBlock.json();
   assert.equal(afterBlockPayload.items.find((item) => item.email === "fail@example.com").status, "blocked");
   assert.equal(afterBlockPayload.available, 0);
+
+  const startManualChange = (data) => fetch(`${baseUrl}/api/jobs/${jobId}/change-email`, {
+    method: "POST", headers, body: JSON.stringify({ newEmail: "manual-target@example.com", ...data }),
+  });
+  const enterCode = (action, value) => fetch(`${baseUrl}/api/jobs/${jobId}/input`, {
+    method: "POST", headers, body: JSON.stringify({ action, value }),
+  });
+  assert.equal((await startManualChange({ mailApiUrl: "bad-url" })).status, 400);
+  assert.equal((await startManualChange({ mailRequestBody: "{}" })).status, 400);
+  assert.equal((await enterCode("change_email_otp", "048219")).status, 409);
+  assert.equal((await startManualChange()).status, 200);
+  const waitingForCode = await waitForJob(headers, jobId, (job) => job.status === "change_email_otp");
+  assert.equal(waitingForCode.pendingNewEmail, "manual-target@example.com");
+  assert.equal(waitingForCode.canRetry, false);
+  assert.equal(waitingForCode.autoEmailOtp, true, "the old mailbox must remain associated until verification");
+  assert.equal((await enterCode("email_otp", "048219")).status, 409);
+  assert.equal((await enterCode("change_email_otp", "48219")).status, 400);
+  assert.equal((await enterCode("change_email_otp", "915733")).status, 200);
+  const rejectedCode = await waitForJob(headers, jobId, (job) => job.status === "change_email_otp" && job.emailChangeError);
+  assert.match(rejectedCode.emailChangeError, /manual-target@example.com.*重新输入/);
+  assert.equal(rejectedCode.email, waitingForCode.email);
+  assert.equal((await enterCode("change_email_otp", "048219")).status, 200);
+  const changedManually = await waitForJob(headers, jobId, (job) => job.email === "manual-target@example.com" && job.status === "completed");
+  assert.equal(changedManually.autoEmailOtp, false);
+  assert.equal(changedManually.pendingNewEmail, null);
+  assert.equal(changedManually.emailChangeError, null);
+  assert.doesNotMatch(await (await fetch(`${baseUrl}/api/jobs/${jobId}/logs`, { headers })).text(), /048219|915733/);
+  const manualSource = await (await fetch(`${baseUrl}/api/jobs/export-source`, {
+    method: "POST", headers, body: JSON.stringify({ ids: [jobId] }),
+  })).text();
+  assert.match(manualSource, /manual-target@example.com/);
+  assert.doesNotMatch(manualSource, /https:\/\/mail\.example|048219|915733/);
+  console.log("PASS: custom email without a mailbox URL; manual OTP validation, re-entry, and old mailbox cleanup");
+
+  const recoverySource = await waitForJob(headers, otherId, (job) => job.status === "completed");
+  assert.equal(recoverySource.autoEmailOtp, true);
+  child.kill("SIGTERM");
+  await childExit;
+  await fs.writeFile(path.join(outputRoot, otherId, "email-change-result.json"), JSON.stringify({
+    version: 1, old_email: recoverySource.email, new_email: "manual-recovered@example.com",
+    manual_otp: true, changed_at: new Date().toISOString(),
+  }), { mode: 0o600 });
+  ({ child, childExit } = launchConsole());
+  headers["x-console-token"] = (await waitForJson(`${baseUrl}/api/bootstrap`)).token;
+  const recovered = await waitForJob(headers, otherId, (job) => (
+    job.email === "manual-recovered@example.com" && /旧取码地址已清除/.test(job.prompt)
+  ));
+  assert.equal(recovered.autoEmailOtp, false);
+  assert.equal(recovered.emailChangeError, null);
+  assert.match(recovered.prompt, /旧取码地址已清除/);
+  console.log("PASS: recovering a verified manual email change does not restore the old mailbox");
+
 } finally {
   child.kill("SIGTERM");
   await Promise.race([
