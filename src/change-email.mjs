@@ -112,6 +112,7 @@ export function classifyChangeEmailPayload(status, payload) {
 
 export function emailChangeStatusText(status) {
   return {
+    canceled: "已取消本次换绑",
     same_email: "新邮箱与当前邮箱相同",
     missing_session: "登录会话缺少换绑所需的工作区标识",
     not_eligible: "当前账号暂时不能换绑邮箱",
@@ -211,6 +212,7 @@ export async function runChangeEmail({
   session,
   request,
   fetchOtp,
+  readManualOtp,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
   const source = String(oldEmail || "").trim();
@@ -260,6 +262,23 @@ export async function runChangeEmail({
       return { ok: false, status: beginCode || (begun?.status === 403 ? "begin_forbidden" : "begin_http_error") };
     }
     if (begun?.payload?.success !== true) return { ok: false, status: beginCode || "begin_rejected" };
+
+    if (readManualOtp) {
+      let rejected = false;
+      for (;;) {
+        const code = await readManualOtp({ rejected });
+        if (code === null) return { ok: false, status: "canceled" };
+        if (!/^\d{6}$/.test(String(code || ""))) continue;
+        // Each manually supplied code is sent only once in the same authenticated session.
+        const verified = await request("POST", CHANGE_EMAIL_PATHS.verify, { email: replacement, code }, sessionState);
+        const verifyCode = classifyChangeEmailPayload(verified?.status, verified?.payload);
+        if (verifyCode) return { ok: false, status: verifyCode };
+        const ok = verified?.status >= 200 && verified?.status < 300;
+        if (ok && verified?.payload?.success === true) return { ok: true, status: "changed" };
+        if (!ok && ![400, 422].includes(verified?.status)) return { ok: false, status: "verify_http_error" };
+        rejected = true;
+      }
+    }
 
     let code = "";
     try {

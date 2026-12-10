@@ -540,6 +540,7 @@ async function run() {
               deviceId: web?.deviceId || client.jar.value("oai-did", `${chatgptBase}/`) || crypto.randomUUID(),
               replacement,
               resultPath,
+              rl,
             });
             if (args.emailChangeSessionOut) {
               await writePrivateJson(path.resolve(args.emailChangeSessionOut), {
@@ -1023,7 +1024,8 @@ function readChangeEmailTarget() {
   const mailApiUrl = String(process.env.CHATGPT_NEW_MAIL_API_URL || "").trim();
   const mailRequestBody = String(process.env.CHATGPT_NEW_MAIL_REQUEST_BODY || "");
   if (!isMailboxAddress(email)) throw new Error("CHATGPT_NEW_EMAIL must be a valid email address");
-  if (!validateMailApiUrl(mailApiUrl)) throw new Error("CHATGPT_NEW_MAIL_API_URL must be an HTTP or HTTPS URL");
+  if (mailApiUrl && !validateMailApiUrl(mailApiUrl)) throw new Error("CHATGPT_NEW_MAIL_API_URL must be an HTTP or HTTPS URL");
+  if (!mailApiUrl && mailRequestBody.trim()) throw new Error("CHATGPT_NEW_MAIL_REQUEST_BODY requires a mailbox URL");
   if (Buffer.byteLength(mailRequestBody) > 64 * 1024) throw new Error("CHATGPT_NEW_MAIL_REQUEST_BODY is too long");
   return { email, mailApiUrl, mailRequestBody };
 }
@@ -1046,7 +1048,7 @@ async function readChatgptAccessToken(client, chatgptBase) {
   }
 }
 
-async function changeChatgptEmail(client, { chatgptBase, email, deviceId, replacement, resultPath }) {
+async function changeChatgptEmail(client, { chatgptBase, email, deviceId, replacement, resultPath, rl }) {
   console.log("[email-change] eligibility");
   const accessToken = await readChatgptAccessToken(client, chatgptBase);
   const accountId = accountIdFromAccessToken(accessToken);
@@ -1057,17 +1059,19 @@ async function changeChatgptEmail(client, { chatgptBase, email, deviceId, replac
   }
   let baselineKeys = [];
   let requireTimestamp = false;
-  try {
-    const existing = await fetchMailboxOtpCandidates(replacement.mailApiUrl, {
-      request: {
-        method: replacement.mailRequestBody ? "POST" : "GET",
-        body: replacement.mailRequestBody,
-      },
-    });
-    baselineKeys = existing.map((candidate) => candidate.key);
-  } catch {
-    requireTimestamp = true;
-    console.log("[email-change] Could not snapshot the new mailbox; only a timestamped code will be accepted.");
+  if (replacement.mailApiUrl) {
+    try {
+      const existing = await fetchMailboxOtpCandidates(replacement.mailApiUrl, {
+        request: {
+          method: replacement.mailRequestBody ? "POST" : "GET",
+          body: replacement.mailRequestBody,
+        },
+      });
+      baselineKeys = existing.map((candidate) => candidate.key);
+    } catch {
+      requireTimestamp = true;
+      console.log("[email-change] Could not snapshot the new mailbox; only a timestamped code will be accepted.");
+    }
   }
   const notBefore = Date.now();
   const outcome = await runChangeEmail({
@@ -1092,6 +1096,15 @@ async function changeChatgptEmail(client, { chatgptBase, email, deviceId, replac
       } catch {}
       return { status: result.res.status, payload };
     },
+    readManualOtp: replacement.mailApiUrl ? undefined : async ({ rejected }) => {
+      while (true) {
+        const state = rejected ? "rejected" : "waiting";
+        const answer = await ask(rl, `[email-change-otp] state=${state} New email OTP (6 digits, q=quit): `);
+        if (answer.toLowerCase() === "q") return null;
+        if (/^\d{6}$/.test(answer)) return answer;
+        console.log("[warn] New email OTP should be exactly 6 digits.");
+      }
+    },
     fetchOtp: async () => {
       console.log("[email-change] waiting-otp");
       return waitForMailboxOtp({
@@ -1114,6 +1127,7 @@ async function changeChatgptEmail(client, { chatgptBase, email, deviceId, replac
     version: 1,
     old_email: email,
     new_email: replacement.email,
+    ...(!replacement.mailApiUrl ? { manual_otp: true } : {}),
     changed_at: new Date().toISOString(),
   });
   console.log("[email-change-changed]");
@@ -2578,7 +2592,8 @@ Options:
   --totp-result <file>            Private 2FA setup result. Default: ${DEFAULT_TOTP_RESULT}
   --add-password                  Sign in and add a password to a passwordless account.
   --password-add-result <file>    Private add-password result. Default: ${DEFAULT_PASSWORD_ADD_RESULT}
-  --change-email                  Sign in and change the account email. Requires CHATGPT_NEW_EMAIL and CHATGPT_NEW_MAIL_API_URL.
+  --change-email                  Sign in and change the account email. Requires CHATGPT_NEW_EMAIL.
+                                  Omit CHATGPT_NEW_MAIL_API_URL to enter the new email OTP manually.
   --email-change-result <file>    Private email-change result. Default: ${DEFAULT_EMAIL_CHANGE_RESULT}
   --out <file>                    Output JSON path. Default: ${DEFAULT_OUT}
   --sub2api-out <file>            sub2api import JSON path. Default: ${DEFAULT_SUB2API_OUT}
