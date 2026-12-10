@@ -231,7 +231,12 @@ try {
   const changedManually = await waitForJob(headers, jobId, (job) => job.email === "manual-target@example.com" && job.status === "completed");
   assert.equal(changedManually.autoEmailOtp, false);
   assert.equal(changedManually.pendingNewEmail, null);
-  assert.equal(changedManually.emailChangeError, null);
+  if (process.platform === "darwin" || process.platform === "win32") {
+    assert.equal(changedManually.emailChangeError, null);
+  } else {
+    // The unpatched development server has no Linux credential store; the production entrypoint does.
+    assert.match(changedManually.emailChangeError || "", /新邮箱的登录凭据未能写入/);
+  }
   assert.doesNotMatch(await (await fetch(`${baseUrl}/api/jobs/${jobId}/logs`, { headers })).text(), /048219|915733/);
   const manualSource = await (await fetch(`${baseUrl}/api/jobs/export-source`, {
     method: "POST", headers, body: JSON.stringify({ ids: [jobId] }),
