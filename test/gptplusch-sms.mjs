@@ -92,6 +92,32 @@ await assert.rejects(() => uncertain.client.getNumber(), error => /未确认/.te
 await assert.rejects(() => uncertain.client.getNumber(), /已提交过/);
 uncertain.done();
 
+const trace = "11111111-1111-4111-8111-111111111111";
+for (const [code, status, expected] of [
+  ["SMS_NO_AVAILABLE_NUMBERS", 503, /暂无可用号码/],
+  ["SMS_RESULT_UNKNOWN", 502, /结果未确认.*勿重复提交/],
+  ["SMS_UNAVAILABLE", 503, /服务暂时繁忙/],
+  ["__proto__", 502, /结果未确认/],
+]) {
+  const failed = mock([["redeem", { code, message: `${cdk} ${ticket}`, requestId: trace }, status]]);
+  await assert.rejects(() => failed.client.getNumber(), error => {
+    assert.match(error.message, expected);
+    assert.ok(error.message.includes(`排查编号：${trace}`));
+    assert.ok(!error.message.includes(cdk) && !error.message.includes(ticket));
+    return true;
+  });
+  await assert.rejects(() => failed.client.getNumber(), /已提交过/);
+  assert.deepEqual(failed.calls, ["redeem"]);
+  failed.done();
+}
+const badTrace = mock([["redeem", { code: "SMS_RESULT_UNKNOWN", requestId: cdk }, 502, { "x-request-id": ticket }]]);
+await assert.rejects(() => badTrace.client.getNumber(), error => !/排查编号/.test(error.message) && !error.message.includes(cdk) && !error.message.includes(ticket));
+badTrace.done();
+const gateway = createGptpluschSmsClient({ cdk, fetchImpl: async () => new Response("private gateway error", {
+  status: 502, headers: { "x-request-id": trace },
+}) });
+await assert.rejects(() => gateway.getNumber(), error => /结果未确认.*HTTP 502.*勿重复提交.*排查编号/.test(error.message) && !/private/.test(error.message));
+
 const cancelled = mock([["redeem", redeem], ["status", waiting], ["status", waiting], ["cancel", { ...waiting, status: "CANCELLED" }]]);
 const cancelOrder = await cancelled.client.getNumber();
 cancelled.client.cancel();

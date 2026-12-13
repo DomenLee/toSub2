@@ -78,6 +78,14 @@ export async function testGptpluschSmsUI(directory) {
     job.smsError = "号码已过期，请到平台核对后取消并重新授权";
     await until(() => document.querySelector('.sms-status[role="alert"]'));
     assert.match(document.querySelector('.sms-status[role="alert"]').textContent, /cdk@example.invalid.*过期.*重新授权/);
+    for (const error of ["gptplusch：暂无可用号码，请到平台核对后重试", "gptplusch：gptplusch：本次结果未确认，请到平台核对（排查编号：11111111-1111-4111-8111-111111111111）"]) {
+      job.smsError = error;
+      const message = error.replace(/^(gptplusch：)+/, "");
+      await until(() => document.querySelector('.sms-status[role="alert"]')?.textContent.includes(message));
+      const text = document.querySelector('.sms-status[role="alert"]').textContent;
+      assert.equal(text.split("gptplusch：").length - 1, 1, "provider appears once, including restored legacy errors");
+      assert.ok(text.includes(job.email), "error identifies the affected account");
+    }
     console.log("PASS: gptplusch compiled UI CDK input, automatic binding request, local errors, pending guard, no credential storage and automatic SMS status");
   } finally { dom.window.close(); }
 }
