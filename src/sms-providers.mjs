@@ -2,6 +2,7 @@ import { createLubanSmsClient } from "./luban-sms.mjs";
 import { createSmsBowerClient } from "./smsbower.mjs";
 import { createCustomSmsClient } from "./custom-sms.mjs";
 import { createSms688Client } from "./sms688.mjs";
+import { createGptpluschSmsClient } from "./gptplusch-sms.mjs";
 
 export const SMS_PROVIDER_DEFINITIONS = [
   {
@@ -51,6 +52,17 @@ export function publicSmsProviderDefinitions() {
 export function createSmsProvider(providerIdValue, configValue = {}, options = {}) {
   const providerId = String(providerIdValue || "").trim().toLowerCase();
   const config = configValue && typeof configValue === "object" ? configValue : {};
+
+  if (providerId === "gptplusch") {
+    const client = createGptpluschSmsClient({
+      cdk: config.cdk, apiBase: options.gptpluschSmsApiBase, fetchImpl: options.fetchImpl,
+      claim: options.claimGptpluschCdk,
+    });
+    return {
+      ...client, id: "gptplusch", name: "gptplusch", serviceLabel: "短效 CDK 自动验证",
+      pollTimeoutMs: 120_000, pollIntervalMs: 5_000,
+    };
+  }
 
   if (providerId === "sms688") {
     const client = createSms688Client({

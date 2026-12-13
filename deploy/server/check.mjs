@@ -10,6 +10,7 @@ import { testAuthUI } from "./auth.ui.test.mjs";
 import { testUsageUI } from "./usage.ui.test.mjs";
 import { testLocalOnlyUI } from "./local-only.ui.test.mjs";
 import { testSms688UI } from "./sms688.ui.test.mjs";
+import { testGptpluschSmsUI } from "./gptplusch-sms.ui.test.mjs";
 import { testManualEmailUI } from "./manual-email.ui.test.mjs";
 import { testManualChangeUI } from "./change-email-otp.ui.test.mjs";
 
@@ -34,6 +35,7 @@ try {
   await testManualEmailUI(temporary);
   await testManualChangeUI(temporary);
   await testSms688UI(temporary);
+  await testGptpluschSmsUI(temporary);
   await testLocalOnlyUI(temporary);
   await testMailboxUI(temporary);
   console.log("PASS: exact production patches, runtime syntax and frontend build");

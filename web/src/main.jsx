@@ -899,6 +899,7 @@ function App() {
           selectionSupported={Boolean(features.bulkActions)}
           smsProviderAvailable={smsProviderDefinitions.length > 0}
           sms688Automatic={Boolean(features.sms688Automatic)}
+          gptpluschSmsAutomatic={Boolean(features.gptpluschSmsAutomatic)}
           smsProvider={activeSmsProvider}
           onUpload={() => uploadSelected([job.id])}
           sub2apiUploadAvailable={Boolean(features.sub2apiUpload && sub2apiSettings.baseUrl && sub2apiSettings.adminApiKey)}
@@ -1833,9 +1834,10 @@ function JobRow(props) {
   return <TaskRow {...props} />;
 }
 
-function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
+function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
   const terminal = ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
   const [value, setValue] = useState("");
+  const [smsCdk, setSmsCdk] = useState("");
   const [inputError, setInputError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [mobileCollapsed, setMobileCollapsed] = useState(terminal);
@@ -1853,6 +1855,7 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
   const menu = useRowMenu(actionsOpen, setActionsOpen);
 
   useEffect(() => { setValue(""); setInputError(""); }, [job.status]);
+  useEffect(() => { if (job.status !== "phone") setSmsCdk(""); }, [job.status]);
   useEffect(() => {
     if (!terminal) setMobileCollapsed(false);
   }, [terminal]);
@@ -2036,17 +2039,20 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
   }
 
   async function requestSmsNumber() {
-    if (!sms688Automatic && !smsProvider.ready) return;
+    if (submitting || job.smsStatus === "requesting") return;
+    if (gptpluschSmsAutomatic && !smsCdk.trim()) return;
+    if (!gptpluschSmsAutomatic && !sms688Automatic && !smsProvider.ready) return;
     setSubmitting(true);
     try {
       await apiFetch(token, `/api/jobs/${job.id}/sms-number`, {
         method: "POST",
-        body: JSON.stringify(sms688Automatic ? {} : { providerId: smsProvider.id, config: smsProvider.config }),
+        body: JSON.stringify(gptpluschSmsAutomatic ? { cdk: smsCdk.trim() } : sms688Automatic ? {} : { providerId: smsProvider.id, config: smsProvider.config }),
       });
+      setSmsCdk("");
       setInputError("");
       onError("");
     } catch (requestError) {
-      setInputError(`${job.email}：${requestError.message}，请核对 ${sms688Automatic ? "SMS688" : smsProvider.name} 配置后重试`);
+      setInputError(`${job.email}：${requestError.message}，请核对 ${gptpluschSmsAutomatic ? "gptplusch CDK 与平台接码状态" : sms688Automatic ? "SMS688 配置" : `${smsProvider.name} 配置`} 后重试`);
       onError(requestError.message);
     } finally {
       setSubmitting(false);
@@ -2067,7 +2073,7 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
 
   const operationAt = job.lastOperationAt || job.createdAt;
   const operationTime = journalTime(operationAt);
-  const automaticPhone = sms688Automatic && ["phone", "phone_otp"].includes(job.status);
+  const automaticPhone = (sms688Automatic || gptpluschSmsAutomatic) && ["phone", "phone_otp"].includes(job.status);
   const inputConfig = automaticPhone ? null : getInputConfig(job.status, job.currentPhone);
 
   return (
@@ -2142,7 +2148,33 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
             </button>
           </div>
         )}
-        {automaticPhone && (
+        {automaticPhone && gptpluschSmsAutomatic && (
+          <div className="inline-entry" aria-label="gptplusch 自动手机号验证">
+            {job.status === "phone" && job.smsStatus !== "requesting" ? (
+              <>
+                <div className="compact-input">
+                  <Smartphone size={15} />
+                  <input
+                    type="password"
+                    value={smsCdk}
+                    onChange={(event) => setSmsCdk(event.target.value)}
+                    onKeyDown={(event) => { if (event.key === "Enter") void requestSmsNumber(); }}
+                    placeholder="输入 OpenAI 短效接码 CDK"
+                    aria-label={`${job.email} 的 gptplusch CDK`}
+                    autoComplete="off"
+                    maxLength={128}
+                    disabled={submitting}
+                  />
+                </div>
+                <button type="button" className="platform-number-button" onClick={requestSmsNumber} disabled={submitting || !smsCdk.trim()}>
+                  {submitting ? <LoaderCircle className="spin" size={15} /> : <PhoneIncoming size={15} />}取号并绑定
+                </button>
+                <span>提交 CDK 后自动取号、查收验证码并绑定当前账号。</span>
+              </>
+            ) : <span>{job.smsStatus === "error" ? "自动验证已暂停，请按当前账号提示处理或取消任务。" : "gptplusch 正在自动取号、查收验证码并提交验证。"}</span>}
+          </div>
+        )}
+        {automaticPhone && !gptpluschSmsAutomatic && (
           <div className="inline-entry" aria-label="SMS688 自动手机号验证">
             <span>{job.smsStatus === "error" ? "自动验证已暂停，请按提示处理或取消任务。" : "SMS688 自动填入手机号、查收验证码并提交验证。"}</span>
             {job.status === "phone" && job.smsStatus === "error" && (

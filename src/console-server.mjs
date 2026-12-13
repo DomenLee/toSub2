@@ -18,6 +18,7 @@ import {
   validateMailApiUrl,
 } from "./mail-otp.mjs";
 import { createSmsProvider, publicSmsProviderDefinitions } from "./sms-providers.mjs";
+import { claimGptpluschCdk, normalizeGptpluschCdk } from "./gptplusch-sms.mjs";
 import { DirectTlsProfileProbe, proxySupportsSessionRotation } from "./tls-transport.mjs";
 
 const DEFAULT_HOST = "127.0.0.1";
@@ -57,7 +58,12 @@ const FORBIDDEN_MAIL_REQUEST_HEADERS = new Set([
 ]);
 const SMS_POLL_INTERVAL_MS = Number(process.env.SMS_POLL_INTERVAL_MS || process.env.LUBAN_SMS_POLL_INTERVAL_MS || 3_000);
 const SMS_POLL_TIMEOUT_MS = Number(process.env.SMS_POLL_TIMEOUT_MS || process.env.LUBAN_SMS_POLL_TIMEOUT_MS || 10 * 60_000);
-const SMS688_AUTO = (process.env.TOSUB2_SMS688_AUTO || "true") === "true";
+const SMS_PROVIDER = process.env.TOSUB2_SMS_PROVIDER || (process.env.TOSUB2_SMS688_AUTO === "false" ? "manual" : "gptplusch");
+if (!["gptplusch", "sms688", "manual"].includes(SMS_PROVIDER)) throw new Error("TOSUB2_SMS_PROVIDER 必须为 gptplusch、sms688 或 manual");
+const SMS688_AUTO = SMS_PROVIDER === "sms688";
+const GPTPLUSCH_SMS_AUTO = SMS_PROVIDER === "gptplusch";
+const SMS_AUTO = SMS688_AUTO || GPTPLUSCH_SMS_AUTO;
+const SMS_AUTO_NAME = GPTPLUSCH_SMS_AUTO ? "gptplusch" : "SMS688";
 const SMS688_API_KEY = SMS688_AUTO
   ? String(process.env.SMS688_API_KEY || await fs.readFile(process.env.SMS688_API_KEY_FILE || "/run/secrets/sms688-api-key", "utf8").catch(() => "")).trim()
   : "";
@@ -217,6 +223,7 @@ async function handleApi(req, res, requestUrl) {
         uniqueEmail: true,
         smsProviders: publicSmsProviderDefinitions(),
         sms688Automatic: SMS688_AUTO,
+        gptpluschSmsAutomatic: GPTPLUSCH_SMS_AUTO,
         queue: true,
         sourceExport: true,
         cancelAll: true,
@@ -619,6 +626,19 @@ async function handleApi(req, res, requestUrl) {
     return;
   }
   if (req.method === "POST" && ["sms-number", "luban-number"].includes(action)) {
+    if (GPTPLUSCH_SMS_AUTO) {
+      requireStage(job, "phone");
+      if (job.smsStatus === "requesting") throw httpError(409, "gptplusch 正在取号，请等待当前请求完成");
+      const body = await readJson(req);
+      requireStage(job, "phone");
+      if (job.smsStatus === "requesting") throw httpError(409, "gptplusch 正在取号，请等待当前请求完成");
+      let cdk;
+      try { cdk = normalizeGptpluschCdk(body.cdk); }
+      catch (error) { throw httpError(400, error.message); }
+      void acquireSmsNumber(job, "gptplusch", { cdk }).catch(() => {});
+      sendJson(res, 202, { job: publicJob(job) });
+      return;
+    }
     if (SMS688_AUTO) {
       requireStage(job, "phone");
       if (job.smsStatus === "requesting") throw httpError(409, "SMS688 正在取号，请等待当前请求完成");
@@ -2120,7 +2140,7 @@ function consumeOutput(job, rawText) {
   const phoneOtpPromptIndex = scan.lastIndexOf("Phone OTP (r=resend, p=change phone, q=quit):");
   if (phoneNumberPromptIndex > phoneOtpPromptIndex) {
     stopMailPolling(job);
-    setStage(job, "phone", SMS688_AUTO ? "正在通过 SMS688 自动获取并填写手机号" : "请输入需要绑定的手机号");
+    setStage(job, "phone", GPTPLUSCH_SMS_AUTO ? "请输入 gptplusch 短效 CDK，自动获取手机号并绑定接码" : SMS688_AUTO ? "正在通过 SMS688 自动获取并填写手机号" : "请输入需要绑定的手机号");
   } else if (phoneOtpPromptIndex > phoneNumberPromptIndex) {
     if (job.smsStatus !== "error") job.phoneError = null;
     setStage(
@@ -2137,7 +2157,7 @@ function consumeOutput(job, rawText) {
     job.currentPhone = latest[1];
     job.phoneError = friendlyPhoneError(latest[2]);
     if (job.smsOrderId && job.smsNumber === job.currentPhone) {
-      releaseSmsNumber(job, "error", SMS688_AUTO ? "SMS688 号码未通过验证，请先核对账号和平台租约后再重试" : "该平台手机号无法接收验证码，请重新取号或手动输入其他手机号");
+      releaseSmsNumber(job, "error", SMS_AUTO ? `${SMS_AUTO_NAME} 号码未通过验证，请先核对账号和平台接码状态后再重试` : "该平台手机号无法接收验证码，请重新取号或手动输入其他手机号");
     }
     setStage(job, "phone", `手机号 ${job.currentPhone} 无法接收验证码，请更换手机号`);
   }
@@ -2149,14 +2169,14 @@ function consumeOutput(job, rawText) {
     stopSmsPolling(job);
     if (job.smsStatus === "submitted") {
       job.smsStatus = "error";
-      job.smsError = SMS688_AUTO ? "SMS688 验证码未通过验证，请核对账号状态后取消并重新授权" : "平台返回的验证码未通过验证，请重新发送或更换手机号";
+      job.smsError = SMS_AUTO ? `${SMS_AUTO_NAME} 验证码未通过验证，请核对账号状态后取消并重新授权` : "平台返回的验证码未通过验证，请重新发送或更换手机号";
     }
     setStage(
       job,
       "phone_otp",
-      SMS688_AUTO ? "SMS688 自动验证已暂停，请查看当前账号的错误提示" : (job.currentPhone ? `请重新输入发送至 ${job.currentPhone} 的验证码` : "请重新输入手机验证码"),
+      SMS_AUTO ? `${SMS_AUTO_NAME} 自动验证已暂停，请查看当前账号的错误提示` : (job.currentPhone ? `请重新输入发送至 ${job.currentPhone} 的验证码` : "请重新输入手机验证码"),
     );
-    if (!SMS688_AUTO && shouldChangePhoneAfterOtpFailure(validationMessage)) {
+    if (!SMS_AUTO && shouldChangePhoneAfterOtpFailure(validationMessage)) {
       job.smsError = job.phoneError;
       appendJobLog(job, "[sms] 当前手机号已被服务端拒绝，停止提交旧验证码并自动返回换号步骤。\n");
       void submitJobInput(job, { action: "change_phone", value: "" }, {
@@ -2477,13 +2497,17 @@ async function acquireSmsNumber(job, providerId, config) {
       smsBowerApiBase: process.env.SMSBOWER_API_BASE,
       acquireCustomSmsEntry,
       sms688ApiBase: process.env.SMS688_API_BASE,
+      gptpluschSmsApiBase: process.env.GPTPLUSCH_SMS_API_BASE,
+      claimGptpluschCdk: (cdk) => claimGptpluschCdk(path.join(OUTPUT_ROOT, "sms-cards"), cdk),
     });
   } catch (error) {
-    if (providerId === "sms688") {
-      job.smsProviderId = "sms688";
-      job.smsProviderName = "SMS688";
+    if (["sms688", "gptplusch"].includes(providerId)) {
+      job.smsProviderId = providerId;
+      job.smsProviderName = providerId === "gptplusch" ? "gptplusch" : "SMS688";
       job.smsStatus = "error";
-      job.smsError = "请管理员配置服务端 SMS688 API Key 后重启服务，再重试取号";
+      job.smsError = providerId === "gptplusch"
+        ? "gptplusch 接码配置无效，请管理员检查接口地址后重试"
+        : "请管理员配置服务端 SMS688 API Key 后重启服务，再重试取号";
       touch(job);
     }
     throw httpError(400, safeSmsProviderError(error, config?.apiKey));
@@ -2515,7 +2539,7 @@ async function acquireSmsNumber(job, providerId, config) {
   } catch (error) {
     const currentClient = job.smsClient === smsClient;
     if (order?.requestId && job.smsOrderId === order.requestId) releaseSmsNumber(job, "error");
-    if (smsClient.id === "sms688" && /释放未确认/.test(error?.message || "")) {
+    if (["sms688", "gptplusch"].includes(smsClient.id) && /释放|本地接码已停止/.test(error?.message || "")) {
       job.smsError = safeSmsProviderError(error, smsClient.apiKey);
       touch(job);
     }
@@ -2560,7 +2584,7 @@ async function beginSmsPolling(job) {
       job.child &&
       Date.now() - startedAt < Math.min(SMS_POLL_TIMEOUT_MS, smsClient.pollTimeoutMs || SMS_POLL_TIMEOUT_MS)
     ) {
-      let retryAfterMs = SMS_POLL_INTERVAL_MS;
+      let retryAfterMs = Math.max(SMS_POLL_INTERVAL_MS, smsClient.pollIntervalMs || 0);
       try {
         const result = await smsClient.getSms(requestId);
         if (job.smsPollToken !== pollToken || job.status !== "phone_otp" || !job.child) return;
@@ -2585,7 +2609,7 @@ async function beginSmsPolling(job) {
         if (job.smsPollToken !== pollToken) return;
         if (error?.terminal) {
           job.smsStatus = "error";
-          job.smsError = `${safeSmsProviderError(error)}，${SMS688_AUTO ? "请在 SMS688 核对租约后取消并重新授权" : "可以手动输入验证码或更换手机号"}`;
+          job.smsError = `${safeSmsProviderError(error)}，${SMS_AUTO ? `请在 ${SMS_AUTO_NAME} 核对接码状态后取消并重新授权` : "可以手动输入验证码或更换手机号"}`;
           touch(job);
           return;
         }
@@ -2600,7 +2624,7 @@ async function beginSmsPolling(job) {
 
     if (job.smsPollToken === pollToken && job.status === "phone_otp") {
       job.smsStatus = "error";
-      job.smsError = SMS688_AUTO ? "等待 SMS688 短信超时，请在平台核对租约后取消并重新授权" : "等待平台短信超时，可以手动输入验证码或更换手机号";
+      job.smsError = SMS_AUTO ? `等待 ${SMS_AUTO_NAME} 短信超时，请在平台核对接码状态后取消并重新授权` : "等待平台短信超时，可以手动输入验证码或更换手机号";
       touch(job);
     }
   } finally {
@@ -2633,9 +2657,9 @@ function releaseSmsNumber(job, nextStatus = "idle", errorMessage = null) {
     job.smsServiceLabel = null;
   }
   if (requestId && smsClient) {
-    void smsClient.release(requestId).catch(() => {
-      if (smsClient.id === "sms688") {
-        job.smsError = "SMS688 号码释放未确认，请在平台检查该账号使用的租约";
+    void smsClient.release(requestId).catch((error) => {
+      if (["sms688", "gptplusch"].includes(smsClient.id)) {
+        job.smsError = smsClient.id === "gptplusch" ? safeSmsProviderError(error) : "SMS688 号码释放未确认，请在平台检查该账号使用的租约";
         touch(job);
       }
       appendJobLog(job, `[sms] ${providerName} 号码释放请求失败，请在平台控制台检查订单。\n`);
@@ -2695,7 +2719,7 @@ function restoredSmsState(metadata = {}) {
     smsNumber: String(number),
     smsClient: null,
     smsStatus: "error",
-    smsError: SMS688_AUTO ? "服务重启后已停止 SMS688 自动验证，请在平台核对原租约后重新授权" : "服务重启后已停止自动收短信，可手动输入验证码或换号",
+    smsError: SMS_AUTO ? `服务重启后已停止 ${metadata.sms_provider_name || SMS_AUTO_NAME} 自动验证，请在平台核对原接码状态后重新授权` : "服务重启后已停止自动收短信，可手动输入验证码或换号",
     smsPollToken: null,
     smsLastSubmittedCode: null,
   };
@@ -2717,8 +2741,8 @@ async function submitJobInput(job, body, options = {}) {
     throw httpError(409, "This login flow is not waiting for input");
   }
   const action = String(body.action || "");
-  if (SMS688_AUTO && ["phone", "phone_otp", "resend_phone", "change_phone"].includes(action) && options.source !== "sms-provider") {
-    throw httpError(409, "手机号和短信验证码由 SMS688 自动提交，请在当前账号查看处理状态");
+  if (SMS_AUTO && ["phone", "phone_otp", "resend_phone", "change_phone"].includes(action) && options.source !== "sms-provider") {
+    throw httpError(409, `手机号和短信验证码由 ${SMS_AUTO_NAME} 自动提交，请在当前账号查看处理状态`);
   }
   const rawValue = String(body.value || "");
   const value = rawValue.trim();
