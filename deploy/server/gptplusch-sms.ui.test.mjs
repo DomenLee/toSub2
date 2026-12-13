@@ -17,14 +17,16 @@ export async function testGptpluschSmsUI(directory) {
     status: "phone", smsStatus: "idle", createdAt: new Date().toISOString(), attempt: 1,
   };
   const submissions = [];
+  let refreshes = 0;
   let succeed = false;
   dom.window.fetch = async (endpoint, options = {}) => {
     let data = {};
     if (endpoint === "/api/auth/session") data = { username: "admin", token: "FIXTURE", expiresIn: 1800000 };
-    else if (endpoint === "/api/bootstrap") data = { token: "FIXTURE", features: { gptpluschSmsAutomatic: true } };
-    else if (endpoint === "/api/jobs/query" || String(endpoint).startsWith("/api/jobs?")) data = {
+    else if (endpoint === "/api/bootstrap") data = { token: "FIXTURE", features: { gptpluschSmsAutomatic: true, emailChange: true } };
+    else if (endpoint === "/api/jobs/query" || String(endpoint).startsWith("/api/jobs?")) { refreshes++; data = {
       jobs: [job], stats: { active: 1, waiting: 1 }, pagination: { page: 1, totalPages: 1, total: 1 },
-    };
+    }; }
+    else if (endpoint === "/api/email-pool") data = { items: [{ email: "pool@example.invalid", status: "available" }], available: 1 };
     else if (endpoint === "/api/auto-sync") data = { items: [], repair: { enabled: false } };
     else if (String(endpoint).endsWith("/sms-number")) {
       submissions.push(JSON.parse(options.body));
@@ -50,6 +52,49 @@ export async function testGptpluschSmsUI(directory) {
     assert.equal(button().disabled, true);
     assert.equal(document.querySelectorAll(".inline-entry input").length, 1, "only CDK input, no manual phone field");
     const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set;
+    const search = document.querySelector('[aria-label="搜索邮箱或任务编号"]');
+    const fill = (field, value, inputType) => {
+      setValue.call(field, value);
+      field.dispatchEvent(inputType ? new dom.window.InputEvent("input", { bubbles: true, inputType, data: inputType === "insertReplacementText" ? null : value }) : new dom.window.Event("input", { bubbles: true }));
+    };
+    assert.equal(search.value, "");
+    // Simulate password-manager fill, including while focused and after polling.
+    search.focus();
+    for (const type of [undefined, "insertReplacementText", undefined]) {
+      const before = refreshes;
+      fill(search, "admin", type);
+      await until(() => refreshes > before);
+      assert.equal(search.value, "", "autofill must not persist or start filtering");
+      assert.ok(input(), "autofill must not hide the task waiting for a CDK");
+    }
+    assert.equal(search.autocomplete, "off");
+    assert.equal(search.name, "task-filter");
+    assert.equal(search.form.getAttribute("role"), "search");
+    assert.ok(input().form && input().form !== search.form, "CDK must not share a form with search");
+    const searchSubmit = new dom.window.Event("submit", { bubbles: true, cancelable: true });
+    search.form.dispatchEvent(searchSubmit);
+    assert.equal(searchSubmit.defaultPrevented, true);
+    assert.equal(submissions.length, 0, "search Enter must not redeem a card");
+    search.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    fill(search, "admin");
+    await until(() => !input());
+    assert.equal(search.value, "admin", "an intentional search for admin is allowed");
+    fill(search, "");
+    await until(input);
+    fill(search, "no-match", "insertText");
+    await until(() => !input());
+    search.dispatchEvent(new dom.window.Event("paste", { bubbles: true }));
+    fill(search, "cdk@example.invalid");
+    await until(input);
+    fill(search, "admin");
+    assert.equal(search.value, "cdk@example.invalid", "autofill must preserve an existing user query");
+    search.dispatchEvent(new dom.window.CompositionEvent("compositionstart", { bubbles: true }));
+    fill(search, "测试");
+    await until(() => !input());
+    search.dispatchEvent(new dom.window.CompositionEvent("compositionend", { bubbles: true }));
+    fill(search, "");
+    await until(input);
+
     setValue.call(input(), "fixture-cdk-private");
     input().dispatchEvent(new dom.window.Event("input", { bubbles: true }));
     await until(() => !button().disabled);
@@ -59,7 +104,7 @@ export async function testGptpluschSmsUI(directory) {
     assert.match(document.querySelector('.step-cell .row-error[role="alert"]').textContent, /cdk@example.invalid.*失败.*核对.*重试/);
     assert.equal(input().value, "fixture-cdk-private", "a request failure preserves the user's input");
     succeed = true;
-    input().dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    input().form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
     await until(() => submissions.length === 2 && (!input() || input().value === ""));
     for (const storage of [dom.window.localStorage, dom.window.sessionStorage]) {
       for (let index = 0; index < storage.length; index++) {
@@ -86,6 +131,17 @@ export async function testGptpluschSmsUI(directory) {
       assert.equal(text.split("gptplusch：").length - 1, 1, "provider appears once, including restored legacy errors");
       assert.ok(text.includes(job.email), "error identifies the affected account");
     }
-    console.log("PASS: gptplusch compiled UI CDK input, automatic binding request, local errors, pending guard, no credential storage and automatic SMS status");
+    [...document.querySelectorAll("nav button")].find(button => button.textContent.trim() === "邮箱池").click();
+    const poolSearch = () => document.querySelector('[aria-label="搜索邮箱或换绑账号"]');
+    await until(poolSearch);
+    await until(() => document.body.textContent.includes("pool@example.invalid"));
+    fill(poolSearch(), "admin");
+    assert.equal(poolSearch().value, "");
+    assert.ok(document.body.textContent.includes("pool@example.invalid"));
+    fill(poolSearch(), "no-match", "insertText");
+    await until(() => !document.body.textContent.includes("pool@example.invalid"));
+    fill(poolSearch(), "");
+    await until(() => document.body.textContent.includes("pool@example.invalid"));
+    console.log("PASS: autofill rejected across polling, intentional typing/paste/IME/clear preserved, task/pool search and CDK forms isolated, SMS binding and error display preserved");
   } finally { dom.window.close(); }
 }

@@ -120,9 +120,32 @@ export function Filter({ label, value, options, onChange }) {
 
 const ranges = [["all", "全部时间"], ["week", "近 7 天"], ["today", "今天"]];
 const statuses = [["", "全部状态"], ["completed", "已完成"], ["failed", "失败"], ["queued", "排队中"], ["active", "进行中"], ["reauth_required", "待重新授权"], ["canceled", "已取消"]];
+function SearchField({ name, label, value, onChange }) {
+  const editing = useRef(false);
+  function change(event) {
+    const input = event.currentTarget;
+    const native = event.nativeEvent;
+    const typed = native.inputType && (native.inputType !== "insertReplacementText" || native.data != null);
+    const manual = editing.current || native.isComposing || typed || input.value === "";
+    editing.current = false;
+    // Password managers can emit plain input/change events without a user edit.
+    if (!manual) { input.value = value; return; }
+    onChange(input.value);
+  }
+  return <form className="journal-search" role="search" aria-label={`${label}表单`} autoComplete="off" onSubmit={e => e.preventDefault()}>
+    <Search size={15} />
+    <input type="search" name={name} autoComplete="off" data-lpignore="true" data-1p-ignore="true"
+      aria-label={label} placeholder={label} value={value} onChange={change}
+      onKeyDown={event => { editing.current = (!event.metaKey && !event.ctrlKey && !event.altKey && event.key.length === 1) || ["Backspace", "Delete"].includes(event.key); }}
+      onKeyUp={() => { editing.current = false; }} onBlur={() => { editing.current = false; }}
+      onPaste={() => { editing.current = true; }} onCut={() => { editing.current = true; }}
+      onDrop={() => { editing.current = true; }} onCompositionStart={() => { editing.current = true; }}
+      onCompositionEnd={() => { editing.current = false; }} />
+  </form>;
+}
 export function TaskTools({ query, range, status, change, view, setView }) {
   return <div className="journal-tools">
-    <label className="journal-search"><Search size={15} /><input type="search" aria-label="搜索邮箱或任务编号" placeholder="搜索邮箱或任务编号" value={query} onChange={e => change("query", e.target.value)} /></label>
+    <SearchField name="task-filter" label="搜索邮箱或任务编号" value={query} onChange={value => change("query", value)} />
     <Filter label="操作时间" value={range} options={ranges} onChange={v => change("range", v)} />
     <Filter label="任务状态" value={status} options={statuses} onChange={v => change("status", v)} />
     <div className="journal-switch">{[["list", List, "列表视图"], ["cards", LayoutGrid, "卡片视图"]].map(([key, Icon, title]) => <button key={key} type="button" aria-label={title} title={title} aria-pressed={view === key} onClick={() => setView(key)}><Icon size={16} /></button>)}</div>
@@ -254,7 +277,7 @@ export function PoolList({ pool, selected, setSelected, busy, remove, pickup, us
   const filtered = (pool.items || []).filter(item => [item.email, item.reservedFor, item.usedFor].some(v => v?.toLowerCase().includes(query.toLowerCase().trim())));
   const states = { available:"可用", reserved:"换绑中", used:"已使用", blocked:"已停用" };
   return <section className="pool-page" aria-label="邮箱池列表">
-    <div className="journal-tools"><label className="journal-search"><Search size={15} /><input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="搜索邮箱或换绑账号" aria-label="搜索邮箱或换绑账号" /></label>
+    <div className="journal-tools"><SearchField name="pool-filter" label="搜索邮箱或换绑账号" value={query} onChange={setQuery} />
       <button className="secondary-button" type="button" onClick={refresh} disabled={busy}>刷新邮箱池</button>
       {!!selected.size && <button className="delete-button" type="button" disabled={busy} onClick={remove}>删除所选（{selected.size}）</button>}</div>
     {error && <p className="dialog-error" role="alert">{error}</p>}
