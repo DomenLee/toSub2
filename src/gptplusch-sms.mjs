@@ -14,6 +14,9 @@ const ERRORS = {
   NOT_SMS_ACCESS_CODE: "请使用短效接码 CDK",
   SMS_SESSION_INVALID: "接码票据已失效，请到平台核对本次取号",
   SMS_NO_AVAILABLE_NUMBERS: "暂无可用号码，请到平台核对后重试",
+  SMS_RESULT_UNKNOWN: "本次取号或操作结果未确认，请到平台核对，勿重复提交 CDK",
+  SMS_UNAVAILABLE: "接码服务暂时繁忙，请先到平台核对本次状态，勿重复提交 CDK",
+  SMS_BUSY: "此 CDK 正在处理中，请到平台核对，勿重复提交",
 };
 
 export class GptpluschSmsError extends Error {
@@ -84,18 +87,24 @@ export function createGptpluschSmsClient(options = {}) {
       if (response.ok) throw new GptpluschSmsError("接口返回格式无效，请到平台核对本次操作", { terminal: false });
       data = {};
     }
+    const trace = [data?.requestId, response.headers.get("x-request-id")].find(value =>
+      typeof value === "string" && /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(value));
+    const reference = trace ? `（排查编号：${trace}）` : "";
     if (response.status === 429) {
       const header = response.headers.get("retry-after");
       const seconds = Number(header || data?.retryAfter);
       const wait = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : Date.parse(header || "") - Date.now();
       const retryAfterMs = Math.max(interval, Number.isFinite(wait) && wait > 0 ? wait : 30_000);
       retryAt = Date.now() + retryAfterMs;
-      throw new GptpluschSmsError("请求频繁，请按平台等待时间后重试", {
+      throw new GptpluschSmsError(`请求频繁，请按平台等待时间后重试${reference}`, {
         terminal: false, retryAfterMs,
       });
     }
     if (!response.ok) {
-      throw new GptpluschSmsError(ERRORS[data?.code] || `接口返回 HTTP ${response.status}，请到平台核对接码状态`, {
+      const message = typeof data?.code === "string" && Object.hasOwn(ERRORS, data.code) ? ERRORS[data.code]
+        : action === "status" ? `查询接码状态失败（HTTP ${response.status}），请稍后查询或到平台核对`
+          : `本次操作结果未确认（HTTP ${response.status}），请到平台核对，勿重复提交 CDK`;
+      throw new GptpluschSmsError(`${message}${reference}`, {
         terminal: response.status < 500 && data?.code !== "SMS_RESULT_UNKNOWN",
       });
     }

@@ -2487,7 +2487,12 @@ function getInputConfig(status, currentPhone) {
 
 function smsStatusText(job) {
   const providerName = job.smsProviderName || "接码平台";
-  if (job.smsError) return `${providerName}：${job.smsError}`;
+  if (job.smsError) {
+    const prefix = `${providerName}：`;
+    let message = String(job.smsError);
+    while (message.startsWith(prefix)) message = message.slice(prefix.length);
+    return `${prefix}${message}`;
+  }
   return {
     requesting: `${providerName}：正在获取手机号`,
     number_acquired: `${providerName}：已获取手机号，正在发送验证码`,
