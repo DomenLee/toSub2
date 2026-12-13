@@ -2149,16 +2149,18 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
           </div>
         )}
         {automaticPhone && gptpluschSmsAutomatic && (
-          <div className="inline-entry" aria-label="gptplusch 自动手机号验证">
+          <form className="inline-entry" aria-label="gptplusch 自动手机号验证" autoComplete="off" onSubmit={event => { event.preventDefault(); if (job.status === "phone") void requestSmsNumber(); }}>
             {job.status === "phone" && job.smsStatus !== "requesting" ? (
               <>
                 <div className="compact-input">
                   <Smartphone size={15} />
                   <input
                     type="password"
+                    name="sms-cdk"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
                     value={smsCdk}
                     onChange={(event) => setSmsCdk(event.target.value)}
-                    onKeyDown={(event) => { if (event.key === "Enter") void requestSmsNumber(); }}
                     placeholder="输入 OpenAI 短效接码 CDK"
                     aria-label={`${job.email} 的 gptplusch CDK`}
                     autoComplete="off"
@@ -2166,13 +2168,13 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
                     disabled={submitting}
                   />
                 </div>
-                <button type="button" className="platform-number-button" onClick={requestSmsNumber} disabled={submitting || !smsCdk.trim()}>
+                <button type="submit" className="platform-number-button" disabled={submitting || !smsCdk.trim()}>
                   {submitting ? <LoaderCircle className="spin" size={15} /> : <PhoneIncoming size={15} />}取号并绑定
                 </button>
                 <span>提交 CDK 后自动取号、查收验证码并绑定当前账号。</span>
               </>
             ) : <span>{job.smsStatus === "error" ? "自动验证已暂停，请按当前账号提示处理或取消任务。" : "gptplusch 正在自动取号、查收验证码并提交验证。"}</span>}
-          </div>
+          </form>
         )}
         {automaticPhone && !gptpluschSmsAutomatic && (
           <div className="inline-entry" aria-label="SMS688 自动手机号验证">
