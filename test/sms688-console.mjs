@@ -74,7 +74,7 @@ async function start(name, configured = true) {
       ...process.env, ONBOARDING_OUTPUT_ROOT: path.join(temporary, name),
       TOSUB2_MAC_CREDENTIAL_ROOT: path.join(temporary, "credentials"),
       ONBOARDING_PROTOCOL_SCRIPT: path.join(root, "test/mock-protocol-login.mjs"),
-      TOSUB2_SMS688_AUTO: undefined, SMS688_API_KEY: "", SMS688_API_KEY_FILE: configured ? keyFile : path.join(temporary, "missing"),
+      TOSUB2_SMS_PROVIDER: "sms688", TOSUB2_SMS688_AUTO: "true", SMS688_API_KEY: "", SMS688_API_KEY_FILE: configured ? keyFile : path.join(temporary, "missing"),
       SMS688_API_BASE: `http://127.0.0.1:${sms.address().port}/`, SMS_POLL_INTERVAL_MS: "20", SMS_POLL_TIMEOUT_MS: "4000",
     }, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -165,7 +165,7 @@ try {
   assert.match(missing.smsError, /配置服务端 SMS688 API Key/);
   assert.equal(leases.size, 4, "missing credentials must not create a lease");
   assert.ok(!logs.includes(key));
-  console.log("PASS: SMS688 enabled by default, automatic number/code submission, no manual input, rate-limit wait, duplicate protection, cancellation, terminal errors and missing-key guidance");
+  console.log("PASS: SMS688 explicitly enabled, automatic number/code submission, no manual input, rate-limit wait, duplicate protection, cancellation, terminal errors and missing-key guidance");
 } finally {
   await stop();
   await new Promise(resolve => sms.close(resolve));

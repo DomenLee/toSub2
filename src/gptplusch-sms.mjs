@@ -1,0 +1,213 @@
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+const API_BASE = "https://api.gptplusch.store/api/sms/";
+const ENDED = new Set(["CANCELLED", "EXPIRED", "FAILED"]);
+const ERRORS = {
+  REDEEM_CODE_NOT_FOUND: "CDK 不存在，请检查输入",
+  REDEEM_CODE_USED: "CDK 已使用，请更换 CDK 或联系平台客服核对",
+  REDEEM_CODE_EXPIRED: "CDK 已过期，请更换 CDK",
+  SMS_CARD_REJECTED: "CDK 未通过验证，请检查输入",
+  SMS_CARD_TYPE: "请使用 OpenAI 短效接码 CDK",
+  NOT_SMS_ACCESS_CODE: "请使用短效接码 CDK",
+  SMS_SESSION_INVALID: "接码票据已失效，请到平台核对本次取号",
+  SMS_NO_AVAILABLE_NUMBERS: "暂无可用号码，请到平台核对后重试",
+};
+
+export class GptpluschSmsError extends Error {
+  constructor(message, options = {}) {
+    super(`gptplusch：${message}`);
+    this.name = "GptpluschSmsError";
+    this.terminal = options.terminal ?? true;
+    this.retryAfterMs = options.retryAfterMs || 0;
+  }
+}
+
+export function normalizeGptpluschCdk(value) {
+  const code = String(value || "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(code)) throw new GptpluschSmsError("请输入有效的短效接码 CDK");
+  return /^CS-/i.test(code) ? code.toUpperCase() : code;
+}
+
+// Keep only a digest. An uncertain redeem must not be replayed after a restart.
+export async function claimGptpluschCdk(directory, code) {
+  const digest = crypto.createHash("sha256").update(normalizeGptpluschCdk(code)).digest("hex");
+  try {
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    await fs.writeFile(path.join(directory, `${digest}.json`), JSON.stringify({ submittedAt: new Date().toISOString() }), {
+      flag: "wx", mode: 0o600,
+    });
+  } catch (error) {
+    throw new GptpluschSmsError(error.code === "EEXIST"
+      ? "此 CDK 已提交过，请核对原账号及平台接码状态，或使用新的 CDK"
+      : "保存 CDK 使用记录失败，尚未兑换，请检查数据目录后重试");
+  }
+}
+
+export function createGptpluschSmsClient(options = {}) {
+  const cdk = normalizeGptpluschCdk(options.cdk);
+  const base = new URL(options.apiBase || API_BASE);
+  if (!/^https?:$/.test(base.protocol)) throw new GptpluschSmsError("API 地址必须使用 HTTP 或 HTTPS");
+  if (!base.pathname.endsWith("/")) base.pathname += "/";
+  const fetchImpl = options.fetchImpl || fetch;
+  const interval = options.pollIntervalMs ?? 5_000;
+  const phoneTimeout = options.phoneTimeoutMs ?? 60_000;
+  const controller = new AbortController();
+  const requestId = `gptplusch-${crypto.randomUUID()}`;
+  let ticket = "";
+  let direct = /^CS-/i.test(cdk);
+  let number = "";
+  let attempt = null;
+  let started = false;
+  let finished = false;
+  let retryAt = 0;
+
+  async function request(action) {
+    if (retryAt > Date.now()) await delay(retryAt - Date.now());
+    let response;
+    let data;
+    try {
+      response = await fetchImpl(new URL(action, base), {
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(options.timeoutMs ?? 35_000),
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(action === "redeem" ? { code: cdk } : { ticket }),
+      });
+    } catch {
+      throw new GptpluschSmsError(action === "status"
+        ? "查询短信连接中断，请稍后查询"
+        : "本次取号或释放结果未确认，请到平台核对，勿重复提交 CDK", { terminal: false });
+    }
+    try { data = await response.json(); }
+    catch {
+      if (response.ok) throw new GptpluschSmsError("接口返回格式无效，请到平台核对本次操作", { terminal: false });
+      data = {};
+    }
+    if (response.status === 429) {
+      const header = response.headers.get("retry-after");
+      const seconds = Number(header || data?.retryAfter);
+      const wait = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : Date.parse(header || "") - Date.now();
+      const retryAfterMs = Math.max(interval, Number.isFinite(wait) && wait > 0 ? wait : 30_000);
+      retryAt = Date.now() + retryAfterMs;
+      throw new GptpluschSmsError("请求频繁，请按平台等待时间后重试", {
+        terminal: false, retryAfterMs,
+      });
+    }
+    if (!response.ok) {
+      throw new GptpluschSmsError(ERRORS[data?.code] || `接口返回 HTTP ${response.status}，请到平台核对接码状态`, {
+        terminal: response.status < 500 && data?.code !== "SMS_RESULT_UNKNOWN",
+      });
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw new GptpluschSmsError("接口返回格式无效，请到平台核对");
+    return data;
+  }
+
+  function check(state) {
+    if (!state || state.queryFailed || state.status === "UNKNOWN") {
+      throw new GptpluschSmsError("号码状态尚未确认，请稍后查询", { terminal: false });
+    }
+    if (ENDED.has(state.status) || state.status === "CANCEL_PENDING") {
+      throw new GptpluschSmsError(`本轮接码已结束或正在释放（${state.status}），请到平台核对后使用新的 CDK`);
+    }
+    if (!["READY", "WAITING_SMS", "CODE_RECEIVED"].includes(state.status)) throw new GptpluschSmsError("号码状态无效，请到平台核对");
+    if (number && (state.phone !== number || (direct && state.attempt !== attempt))) {
+      throw new GptpluschSmsError("号码或接码轮次已变化，已停止提交，请到平台核对原号码");
+    }
+  }
+
+  async function readUntil(deadline) {
+    while (Date.now() < deadline) {
+      controller.signal.throwIfAborted();
+      try {
+        const state = await request("status");
+        controller.signal.throwIfAborted();
+        check(state);
+        return state;
+      } catch (error) {
+        if (error.terminal) throw error;
+        const wait = Math.max(interval, error.retryAfterMs || 0);
+        if (Date.now() + wait >= deadline) throw error;
+        await delay(wait, undefined, { signal: controller.signal });
+      }
+    }
+    throw new GptpluschSmsError("等待号码超时，请到平台核对本次取号");
+  }
+
+  async function release(id) {
+    if (id !== requestId) throw new GptpluschSmsError("本次接码编号不匹配");
+    if (!ticket || finished) return true;
+    const state = await request("status");
+    if (state.queryFailed || state.status === "UNKNOWN") throw new GptpluschSmsError("号码释放未确认，请到平台核对");
+    if (state.code || state.status === "CODE_RECEIVED" || ENDED.has(state.status) || state.status === "READY") return true;
+    if (direct) throw new GptpluschSmsError("本地接码已停止；CS 卡不支持单独释放，请到平台查看号码状态");
+    if (number && state.phone !== number) throw new GptpluschSmsError("号码已变化，已停止释放，请到平台核对");
+    if (state.status !== "WAITING_SMS") throw new GptpluschSmsError("号码释放未确认，请到平台核对");
+    // Submit cancellation once. A pending response does not mean it was released.
+    const result = await request("cancel");
+    if (!result.queryFailed && (result.status === "CANCELLED" || result.status === "CODE_RECEIVED")) return true;
+    throw new GptpluschSmsError("号码释放尚未确认，请到平台查看处理结果");
+  }
+
+  return {
+    cancel: () => controller.abort(),
+    release,
+    complete: async () => { finished = true; return true; },
+    async getNumber() {
+      if (started) throw new GptpluschSmsError("此 CDK 已提交过，请核对本次取号结果");
+      started = true;
+      try {
+        controller.signal.throwIfAborted();
+        await options.claim?.(cdk);
+        controller.signal.throwIfAborted();
+        const redeemed = await request("redeem");
+        if (typeof redeemed.ticket !== "string" || !redeemed.ticket || redeemed.ticket.length > 16384) {
+          throw new GptpluschSmsError("兑换结果未确认，请到平台核对，勿重复提交 CDK");
+        }
+        ticket = redeemed.ticket;
+        direct = direct || redeemed.mode === "direct";
+        controller.signal.throwIfAborted();
+        if (redeemed.business !== "OpenAI") throw new GptpluschSmsError("此 CDK 不是 OpenAI 业务，请更换 OpenAI 短效接码 CDK");
+        const deadline = Date.now() + phoneTimeout;
+        let state = await readUntil(deadline);
+        controller.signal.throwIfAborted();
+        if (!direct && state.status === "READY") {
+          try { state = await request("start"); }
+          catch (error) {
+            if (error.terminal) throw error;
+            if (error.retryAfterMs) await delay(error.retryAfterMs, undefined, { signal: controller.signal });
+            // Do not repeat start after an uncertain response.
+            state = await readUntil(deadline);
+          }
+        }
+        controller.signal.throwIfAborted();
+        check(state);
+        if (state.code || state.status === "CODE_RECEIVED") throw new GptpluschSmsError("该号码已有验证码，请到平台核对，或使用新的 CDK");
+        if (state.status !== "WAITING_SMS" || !/^\+[1-9]\d{6,14}$/.test(state.phone)) {
+          throw new GptpluschSmsError("手机号尚未就绪或格式无效，请到平台核对本次取号");
+        }
+        number = state.phone;
+        attempt = state.attempt ?? null;
+        if (direct && (!Number.isSafeInteger(attempt) || attempt < 1)) throw new GptpluschSmsError("接码轮次无效，请到平台核对");
+        return { requestId, number };
+      } catch (error) {
+        let cleanup = "";
+        if (ticket) {
+          try { await release(requestId); }
+          catch (releaseError) { cleanup = `；${releaseError.message}`; }
+        }
+        throw new GptpluschSmsError((error instanceof GptpluschSmsError ? error.message.replace(/^gptplusch：/, "") : "自动取号已停止，请到平台核对") + cleanup);
+      }
+    },
+    async getSms(id) {
+      if (id !== requestId || !ticket || !number) throw new GptpluschSmsError("本次接码编号不匹配");
+      controller.signal.throwIfAborted();
+      const state = await request("status");
+      controller.signal.throwIfAborted();
+      check(state);
+      if (state.status === "WAITING_SMS" && !state.code) return { status: "waiting" };
+      if (state.status !== "CODE_RECEIVED" || !/^\d{6}$/.test(state.code)) throw new GptpluschSmsError("验证码状态或格式无效，请到平台核对");
+      return { status: "received", code: state.code };
+    },
+  };
+}
