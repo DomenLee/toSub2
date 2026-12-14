@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronDown, LayoutGrid, List, RefreshCw, Search } from "lucide-react";
+import { Check, ChevronDown, Copy, LayoutGrid, List, RefreshCw, Search, Trash2 } from "lucide-react";
 
 export const pages = { overview: "账号概览", tasks: "授权任务", usage: "分组额度", pool: "邮箱池", smsPool: "接码 CDK 池" };
 
@@ -296,30 +296,125 @@ export function PoolList({ pool, selected, setSelected, busy, remove, pickup, us
 
 export const cardStates = { available: "可用", assigned: "占用中", used: "已使用", review: "待核对" };
 
-export function SmsPoolList({ pool, busy, error, notice, refresh }) {
+export function SmsPoolList({ pool, busy, error, notice, refresh, onDelete }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
+  const [selected, setSelected] = useState([]);
+  const [confirming, setConfirming] = useState(false);
+  const [copiedId, setCopiedId] = useState("");
   const search = query.trim().toLowerCase();
   const filtered = (pool?.items || []).filter(item => (!status || item.status === status)
-    && [item.tail, item.email].some(value => (value || "").toLowerCase().includes(search)));
+    && [item.cdk, item.tail, item.email].some(value => (value || "").toLowerCase().includes(search)));
+  const deletable = filtered.filter(item => item.status !== "assigned");
+  const deletableIds = new Set(deletable.map(item => item.id));
+  const selectedIds = selected.filter(id => deletableIds.has(id));
+  const allSelected = deletable.length > 0 && selectedIds.length === deletable.length;
+
+  useEffect(() => {
+    setSelected(previous => previous.filter(id => (pool?.items || []).some(item => item.id === id && item.status !== "assigned")));
+    setConfirming(false);
+  }, [pool]);
+
+  function toggleOne(id) {
+    setConfirming(false);
+    setSelected(previous => (previous.includes(id) ? previous.filter(item => item !== id) : [...previous, id]));
+  }
+
+  function toggleAll() {
+    setConfirming(false);
+    setSelected(allSelected ? [] : deletable.map(item => item.id));
+  }
+
+  async function copyCdk(item) {
+    if (!item.cdk) return;
+    try {
+      await navigator.clipboard?.writeText(item.cdk);
+      setCopiedId(item.id);
+      window.setTimeout(() => setCopiedId(current => (current === item.id ? "" : current)), 1500);
+    } catch {}
+  }
+
+  async function confirmDelete() {
+    if (!onDelete || !selectedIds.length || busy) return;
+    const ok = await onDelete(selectedIds);
+    if (ok) {
+      setSelected([]);
+      setConfirming(false);
+    }
+  }
+
   return <section className="pool-page sms-pool-page" aria-label="接码 CDK 池列表">
     <div className="journal-tools">
-      <SearchField name="sms-pool-filter" label="搜索 CDK 尾号或绑定账号" value={query} onChange={setQuery} />
+      <SearchField name="sms-pool-filter" label="搜索 CDK 或绑定账号" value={query} onChange={setQuery} />
       <Filter label="卡池状态" value={status} options={[["", "全部状态"], ...Object.entries(cardStates)]} onChange={setStatus} />
       <button className="secondary-button" type="button" onClick={refresh} disabled={busy}>
         <RefreshCw size={14} className={busy ? "spin" : undefined} />刷新卡池
       </button>
+      {onDelete && selectedIds.length > 0 && (
+        confirming ? (
+          <>
+            <button className="danger-button" type="button" onClick={confirmDelete} disabled={busy}>
+              <Trash2 size={14} />确认删除 ({selectedIds.length})
+            </button>
+            <button className="secondary-button" type="button" onClick={() => setConfirming(false)} disabled={busy}>
+              取消
+            </button>
+          </>
+        ) : (
+          <button className="danger-button" type="button" onClick={() => setConfirming(true)} disabled={busy}>
+            <Trash2 size={14} />批量删除 ({selectedIds.length})
+          </button>
+        )
+      )}
     </div>
     {error && <p className="dialog-error" role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
-    <table aria-label="接码 CDK 记录" aria-busy={busy}><thead><tr>{["卡密尾号", "状态", "绑定账号", "更新时间"].map(title => <th key={title}>{title}</th>)}</tr></thead><tbody>
-      {filtered.map(item => <tr key={item.id}>
-        <td data-label="卡密"><strong>••••{item.tail || "—"}</strong></td>
-        <td data-label="状态"><span className={`pool-status ${item.status}`}>{cardStates[item.status] || "待核对"}</span></td>
-        <td data-label="绑定账号">{item.email || "—"}</td>
-        <td data-label="更新时间">{journalTime(item.updatedAt, "未记录")}</td>
-      </tr>)}
-    </tbody></table>
+    <table aria-label="接码 CDK 记录" aria-busy={busy}>
+      <thead>
+        <tr>
+          <th className="pool-select-col">
+            <input
+              type="checkbox"
+              aria-label="全选当前可删除 CDK"
+              checked={allSelected}
+              disabled={!deletable.length || busy}
+              onChange={toggleAll}
+            />
+          </th>
+          {["卡密", "状态", "绑定账号", "更新时间"].map(title => <th key={title}>{title}</th>)}
+        </tr>
+      </thead>
+      <tbody>
+        {filtered.map(item => {
+          const locked = item.status === "assigned";
+          const checked = selectedIds.includes(item.id);
+          return <tr key={item.id}>
+            <td className="pool-select-col" data-label="选择">
+              <input
+                type="checkbox"
+                aria-label={`选择 CDK ${item.cdk || item.tail || item.id}`}
+                checked={checked}
+                disabled={locked || busy}
+                onChange={() => toggleOne(item.id)}
+              />
+            </td>
+            <td data-label="卡密">
+              <div className="sms-cdk-cell">
+                <code className="sms-cdk-code">{item.cdk || `••••${item.tail || "—"}`}</code>
+                {item.cdk && (
+                  <button type="button" className="copy-account" aria-label={`复制 CDK ${item.cdk}`} onClick={() => void copyCdk(item)}>
+                    {copiedId === item.id ? <Check size={13} /> : <Copy size={13} />}
+                  </button>
+                )}
+              </div>
+            </td>
+            <td data-label="状态"><span className={`pool-status ${item.status}`}>{cardStates[item.status] || "待核对"}</span></td>
+            <td data-label="绑定账号">{item.email || "—"}</td>
+            <td data-label="更新时间">{journalTime(item.updatedAt, "未记录")}</td>
+          </tr>;
+        })}
+      </tbody>
+    </table>
     {!filtered.length && !error && <p className="journal-empty" role="status">
       {!pool ? "正在读取卡池…" : search || status ? "没有符合筛选条件的 CDK" : "暂无接码 CDK 记录"}
     </p>}

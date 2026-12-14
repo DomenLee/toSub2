@@ -26,15 +26,24 @@ try {
   await createSmsPool(options).recover();
   const state = await pool.summary();
   assert.deepEqual(state.items.map(i => i.status), ["used", "review", "review"]);
+  assert.deepEqual(state.items.map(i => i.cdk), ["CS-ONE", "CS-TWO", "CS-OLD"]);
   await pool.importText("cs-one\nCS-TWO");
   assert.equal((await pool.summary()).available, 0);
-  for (const text of [JSON.stringify(state), await fs.readFile(options.filePath, "utf8")]) {
-    for (const card of ["CS-ONE", "CS-TWO", "CS-OLD"]) assert.ok(!text.includes(card));
-  }
+  const diskText = await fs.readFile(options.filePath, "utf8");
+  for (const card of ["CS-ONE", "CS-TWO", "CS-OLD"]) assert.ok(!diskText.includes(card), "pool file on disk must remain encrypted");
   assert.equal((await fs.stat(options.filePath)).mode & 0o777, 0o600);
-  const saved = await fs.readFile(options.filePath);
+  await pool.importText("CS-THREE\nCS-FOUR");
+  const claimedThree = await pool.claim("job-active", "active@example.invalid");
+  const beforeDelete = await pool.summary();
+  const deleteIds = beforeDelete.items.filter(item => ["CS-ONE", "CS-THREE", "CS-FOUR"].includes(item.cdk)).map(item => item.id);
+  const removed = await pool.remove(deleteIds);
+  assert.equal(removed.deleted, 2);
+  assert.equal(removed.skippedAssigned, 1);
+  assert.ok(removed.items.some(item => item.id === claimedThree.id && item.status === "assigned"));
+  assert.ok(!removed.items.some(item => ["CS-ONE", "CS-FOUR"].includes(item.cdk)));
+  const saved = await fs.readFile(options.filePath, "utf8");
   await fs.writeFile(options.keyFile, crypto.randomBytes(32).toString("hex"));
   await assert.rejects(() => pool.importText("CS-NEW"), /核对加密密钥/);
-  assert.deepEqual(await fs.readFile(options.filePath), saved);
-  console.log("PASS: encrypted CDK pool, redaction, deduplication, exclusive concurrent claims, owner checks and restart quarantine");
+  assert.equal(await fs.readFile(options.filePath, "utf8"), saved);
+  console.log("PASS: encrypted CDK pool, unmasked list view, batch delete with assigned guard, deduplication, exclusive concurrent claims, owner checks and restart quarantine");
 } finally { await fs.rm(root, { recursive: true, force: true }); }

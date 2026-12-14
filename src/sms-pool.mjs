@@ -14,7 +14,7 @@ export function createSmsPool({ filePath, keyFile = process.env.CREDENTIAL_KEY_F
   const digest = code => crypto.createHash("sha256").update(code).digest("hex");
   const publicState = items => ({
     available: items.filter(item => item.status === "available").length,
-    items: items.map(({ id, tail, status, email, updatedAt }) => ({ id, tail, status, email, updatedAt })),
+    items: items.map(({ id, cdk, tail, status, email, updatedAt }) => ({ id, cdk, tail, status, email, updatedAt })),
   });
   async function key() {
     const value = (await fs.readFile(keyFile, "utf8")).trim();
@@ -104,6 +104,29 @@ export function createSmsPool({ filePath, keyFile = process.env.CREDENTIAL_KEY_F
       if (!items.some(item => item.status === "assigned")) return;
       for (const item of items) if (item.status === "assigned") item.status = "review";
       await save(items);
+    }),
+    remove: ids => run(async () => {
+      if (!Array.isArray(ids) || !ids.length || ids.length > 10000) throw new Error("请选择要删除的 CDK");
+      const targetIds = new Set(ids.map(value => String(value || "").trim()).filter(Boolean));
+      if (!targetIds.size) throw new Error("请选择要删除的 CDK");
+      const items = await read();
+      const next = [];
+      let deleted = 0;
+      let skippedAssigned = 0;
+      for (const item of items) {
+        if (!targetIds.has(item.id)) {
+          next.push(item);
+          continue;
+        }
+        if (item.status === "assigned") {
+          skippedAssigned++;
+          next.push(item);
+          continue;
+        }
+        deleted++;
+      }
+      if (deleted > 0) await save(next);
+      return { ...publicState(next), deleted, skippedAssigned };
     }),
   };
 }

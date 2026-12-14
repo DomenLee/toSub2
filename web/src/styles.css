@@ -488,6 +488,15 @@ tbody tr:last-child td { border-bottom: 0; }
 }
 .sms-hint { color: #5b6762; font-size: 11px; line-height: 1.4; }
 .sms-hint.error { color: var(--danger); }
+.pool-select-col { width: 34px; text-align: center; }
+.sms-cdk-cell { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.sms-cdk-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  word-break: break-all;
+}
 @media (prefers-reduced-motion: reduce) {
   .sms-live-dot::after,
   .spin { animation: none; }

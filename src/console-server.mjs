@@ -268,6 +268,16 @@ async function handleApi(req, res, requestUrl) {
     sendJson(res, 200, result);
     return;
   }
+  if (GPTPLUSCH_SMS_AUTO && req.method === "POST" && requestUrl.pathname === "/api/sms-pool/delete") {
+    const body = await readJson(req);
+    try {
+      const result = await smsPool.remove(body.ids);
+      sendJson(res, 200, result);
+    } catch (error) {
+      throw httpError(400, error.message);
+    }
+    return;
+  }
   if (req.method === "GET" && requestUrl.pathname === "/api/email-pool") {
     sendJson(res, 200, await emailPool.summary());
     return;
@@ -658,9 +668,17 @@ async function handleApi(req, res, requestUrl) {
   }
   if (req.method === "POST" && ["sms-number", "luban-number"].includes(action)) {
     if (GPTPLUSCH_SMS_AUTO) {
-      requireStage(job, "phone");
-      if (job.smsClient || ["requesting", "waiting_stock", "retrying", "pool_checking", "switching"].includes(job.smsStatus)) throw httpError(409, "原 CDK 会话仍在处理中，请勿重复取卡或提交");
       const body = await readJson(req);
+      if (body.replace === true) {
+        if (!["phone", "phone_otp"].includes(job.status) || !job.child) throw httpError(409, "当前任务不在手机号验证步骤，无法更换 CDK");
+        if (job.smsReplacing) throw httpError(409, "正在更换 CDK，请稍候");
+        let cdk;
+        try { cdk = body.pool === true ? null : normalizeGptpluschCdk(body.cdk); }
+        catch (error) { throw httpError(400, error.message); }
+        void replaceSmsCdk(job, cdk);
+        sendJson(res, 202, { job: publicJob(job) });
+        return;
+      }
       requireStage(job, "phone");
       if (job.smsClient || ["requesting", "waiting_stock", "retrying", "pool_checking", "switching"].includes(job.smsStatus)) throw httpError(409, "原 CDK 会话仍在处理中，请勿重复取卡或提交");
       let cdk;
@@ -2183,7 +2201,9 @@ function consumeOutput(job, rawText) {
             ? "正在通过 SMS688 自动获取并填写手机号"
             : "请输入需要绑定的手机号",
     );
-    if (GPTPLUSCH_SMS_AUTO && hasRestoredSession && !job.smsSwitchToken && !["requesting", "waiting_stock", "switching"].includes(job.smsStatus)) {
+    if (job.smsReplacing) {
+      // replaceSmsCdk is actively driving the transition back to phone stage.
+    } else if (GPTPLUSCH_SMS_AUTO && hasRestoredSession && !job.smsSwitchToken && !["requesting", "waiting_stock", "switching"].includes(job.smsStatus)) {
       void switchSmsNumber(job);
     } else if (GPTPLUSCH_SMS_AUTO && job.smsStatus === "idle") {
       void acquirePoolNumber(job);
@@ -2637,6 +2657,44 @@ async function restoreGptpluschSmsSession(job) {
   appendJobLog(job, "[sms] 服务重启后已从本地加密会话恢复原 CDK 会话，继续授权时将直接复用。\n");
 }
 
+async function replaceSmsCdk(job, cdk = null) {
+  if (job.smsReplacing || !job.child || !["phone", "phone_otp"].includes(job.status)) return;
+  job.smsReplacing = true;
+  const runId = job.runId;
+  const wasOtp = job.status === "phone_otp";
+  job.smsSwitchToken = null;
+  job.smsSwitchFrom = null;
+  job.smsPoolToken = null;
+  releaseSmsNumber(job, "requesting", null);
+  job.smsError = null;
+  job.phoneError = null;
+  appendJobLog(job, `[sms] 正在更换${cdk ? "新 CDK" : " CDK 池新卡"}并继续手机号验证。\n`);
+  touch(job);
+  try {
+    if (wasOtp) {
+      await submitJobInput(job, { action: "change_phone" }, { source: "sms-provider" });
+      const deadline = Date.now() + 10_000;
+      while (job.runId === runId && job.child && !shuttingDown && job.status === "working" && Date.now() < deadline) {
+        await delay(50);
+      }
+      if (job.runId !== runId || !job.child || shuttingDown) return;
+      if (job.status !== "phone") throw new Error("授权会话未返回手机号步骤，请稍后重试或取消任务");
+    }
+    job.smsStatus = "idle";
+    job.smsReplacing = false;
+    await acquirePoolNumber(job, cdk);
+  } catch (error) {
+    job.smsReplacing = false;
+    if (job.runId === runId && job.child && ["phone", "phone_otp"].includes(job.status)) {
+      job.smsStatus = "error";
+      job.smsError = safeSmsProviderError(error);
+      touch(job);
+    }
+  } finally {
+    job.smsReplacing = false;
+  }
+}
+
 async function switchSmsNumber(job, options = {}) {
   if (!job.smsClient || !job.smsOrderId || job.smsSwitchToken || !["phone", "phone_otp"].includes(job.status)) return;
   const client = job.smsClient;
@@ -2970,6 +3028,7 @@ function newSmsState() {
     smsCanSwitch: false,
     smsRecoverSwitch: false,
     smsNextRetryAt: null,
+    smsReplacing: false,
   };
 }
 

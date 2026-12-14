@@ -1841,6 +1841,8 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
   const terminal = ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
   const [value, setValue] = useState("");
   const [smsCdk, setSmsCdk] = useState("");
+  const [replacingCdk, setReplacingCdk] = useState(false);
+  const [replaceCdkValue, setReplaceCdkValue] = useState("");
   const [inputError, setInputError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [mobileCollapsed, setMobileCollapsed] = useState(terminal);
@@ -1858,7 +1860,13 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
   const menu = useRowMenu(actionsOpen, setActionsOpen);
 
   useEffect(() => { setValue(""); setInputError(""); }, [job.status]);
-  useEffect(() => { if (job.status !== "phone") setSmsCdk(""); }, [job.status]);
+  useEffect(() => {
+    if (job.status !== "phone") setSmsCdk("");
+    if (!["phone", "phone_otp"].includes(job.status)) {
+      setReplacingCdk(false);
+      setReplaceCdkValue("");
+    }
+  }, [job.status]);
   useEffect(() => {
     if (!terminal) setMobileCollapsed(false);
   }, [terminal]);
@@ -2073,6 +2081,27 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
     } finally { setSubmitting(false); }
   }
 
+  async function replaceSmsCdk({ usePool = false } = {}) {
+    if (submitting) return;
+    if (!usePool && !replaceCdkValue.trim()) return;
+    setSubmitting(true);
+    try {
+      await apiFetch(token, `/api/jobs/${job.id}/sms-number`, {
+        method: "POST",
+        body: JSON.stringify(usePool ? { pool: true, replace: true } : { cdk: replaceCdkValue.trim(), replace: true }),
+      });
+      setReplaceCdkValue("");
+      setReplacingCdk(false);
+      setInputError("");
+      onError("");
+    } catch (requestError) {
+      setInputError(`${job.email}：${requestError.message}`);
+      onError(requestError.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function download() {
     try {
       const response = await fetch(`/api/jobs/${job.id}/download`, {
@@ -2179,13 +2208,22 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
           </div>
         )}
         {automaticPhone && gptpluschSmsAutomatic && (
-          <form className="inline-entry" aria-label="短效 CDK 自动手机号验证" autoComplete="off" onSubmit={event => { event.preventDefault(); if (job.status === "phone") void requestSmsNumber(); }}>
+          <form
+            className="inline-entry"
+            aria-label="短效 CDK 自动手机号验证"
+            autoComplete="off"
+            onSubmit={event => {
+              event.preventDefault();
+              if (replacingCdk) void replaceSmsCdk();
+              else if (job.status === "phone") void requestSmsNumber();
+            }}
+          >
             {job.status === "phone" && job.smsStatus === "pool_empty" ? (
               <>
                 <div className="compact-input">
                   <Smartphone size={15} />
                   <input
-                    type="password"
+                    type="text"
                     name="sms-cdk"
                     data-lpignore="true"
                     data-1p-ignore="true"
@@ -2194,6 +2232,7 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
                     placeholder="输入 OpenAI 短效接码 CDK"
                     aria-label={`${job.email} 的接码 CDK`}
                     autoComplete="off"
+                    spellCheck={false}
                     maxLength={128}
                     disabled={submitting}
                   />
@@ -2204,11 +2243,49 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
                 <span className="sms-hint">CDK 池暂无可用卡；输入 CDK 后自动取号并绑定当前账号。</span>
               </>
             ) : (
-              job.smsStatus === "error" && (
-                <span className="sms-hint error">
-                  {job.smsSessionRetained ? "原 CDK 会话已保留，请按上方提示核对状态。" : "自动验证已暂停，请按上方提示处理或取消任务。"}
-                </span>
-              )
+              <>
+                {job.smsStatus === "error" && (
+                  <span className="sms-hint error">
+                    {job.smsSessionRetained ? "原 CDK 会话已保留，请按上方提示核对状态。" : "自动验证已暂停，请按上方提示处理或取消任务。"}
+                  </span>
+                )}
+                {replacingCdk ? (
+                  <>
+                    <div className="compact-input">
+                      <Smartphone size={15} />
+                      <input
+                        type="text"
+                        name="replace-sms-cdk"
+                        data-lpignore="true"
+                        data-1p-ignore="true"
+                        value={replaceCdkValue}
+                        onChange={(event) => setReplaceCdkValue(event.target.value)}
+                        placeholder="输入新的短效接码 CDK"
+                        aria-label={`${job.email} 的替换 CDK`}
+                        autoComplete="off"
+                        spellCheck={false}
+                        maxLength={128}
+                        disabled={submitting}
+                      />
+                    </div>
+                    <button type="submit" className="platform-number-button" disabled={submitting || !replaceCdkValue.trim()}>
+                      {submitting ? <LoaderCircle className="spin" size={15} /> : <PhoneIncoming size={15} />}确认更换
+                    </button>
+                    <button type="button" className="text-action" disabled={submitting} onClick={() => void replaceSmsCdk({ usePool: true })}>
+                      从卡池换新卡
+                    </button>
+                    <button type="button" className="text-action" disabled={submitting} onClick={() => { setReplacingCdk(false); setReplaceCdkValue(""); }}>
+                      取消
+                    </button>
+                  </>
+                ) : (
+                  ["phone", "phone_otp"].includes(job.status) && (
+                    <button type="button" className="text-action" disabled={submitting} onClick={() => setReplacingCdk(true)}>
+                      <RotateCcw size={13} />更换 CDK
+                    </button>
+                  )
+                )}
+              </>
             )}
             {job.smsStatus === "error" && job.status === "phone" && !job.smsSessionRetained && <button type="button" className="platform-number-button" disabled={submitting} onClick={() => smsAction("sms-number")}>重试从 CDK 池取卡</button>}
             {job.smsStatus === "error" && (job.smsCanSwitch || job.smsRecoverSwitch) && <button type="button" className="platform-number-button" disabled={submitting} onClick={() => smsAction("sms-switch")}>{job.smsRecoverSwitch ? "查询换号结果" : "换号继续（原 CDK）"}</button>}
@@ -2991,6 +3068,25 @@ function SmsPool({ token }) {
     }
   }
 
+  async function deleteCards(ids) {
+    if (saving || !ids?.length) return false;
+    setSaving(true);
+    setReadError("");
+    setNotice("");
+    try {
+      const data = await apiFetch(token, "/api/sms-pool/delete", { method: "POST", body: JSON.stringify({ ids }) });
+      setPool(data);
+      const skipped = data.skippedAssigned ? `，跳过 ${data.skippedAssigned} 张占用中的卡` : "";
+      setNotice(`已删除 ${data.deleted} 张 CDK${skipped}`);
+      return true;
+    } catch (error) {
+      setReadError(`批量删除 CDK 失败：${error.message}。请刷新卡池后重试。`);
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
   const summary = useMemo(() => pool && Object.entries(cardStates)
     .map(([state, label]) => `${label} ${pool.items.filter(item => item.status === state).length}`).join(" · "), [pool]);
   return <>
@@ -3004,7 +3100,7 @@ function SmsPool({ token }) {
         <Plus size={16} />导入 CDK
       </button>
     </div>
-    <SmsPoolList pool={pool} busy={loading || saving} refresh={refresh} notice={open ? "" : notice}
+    <SmsPoolList pool={pool} busy={loading || saving} refresh={refresh} onDelete={deleteCards} notice={open ? "" : notice}
       error={readError && (pool ? `${readError} 当前显示上次读取的记录。` : readError)} />
     {open && (
       <Dialog title="导入 CDK" subtitle={summary} busy={saving} initialFocus="#sms-pool-import" onClose={close} onSubmit={submit}>

@@ -32,13 +32,17 @@ export async function testGptpluschSmsUI(directory) {
     else if (endpoint === "/api/sms-pool") {
       if (failPoolRead) return new Response(JSON.stringify({ error: "HTTP 502" }), { status: 502 });
       data = { available: 1, items: [
-        { id: "fixture", tail: "ABCD", status: "available" },
-        { id: "pending", tail: "1234", status: "review", email: "sample@example.invalid", updatedAt: "2026-12-14T03:29:00Z" },
+        { id: "fixture", cdk: "CS-FULL-ABCD", tail: "ABCD", status: "available" },
+        { id: "pending", cdk: "CS-FULL-1234", tail: "1234", status: "review", email: "sample@example.invalid", updatedAt: "2026-12-14T03:29:00Z" },
       ] };
     }
     else if (endpoint === "/api/sms-pool/import") {
       poolImports.push(JSON.parse(options.body));
-      data = { available: 1, added: 1, duplicate: 0, errors: [{ line: 2, error: "卡密格式无效，请检查该行" }], items: [{ id: "fixture", tail: "ABCD", status: "available" }] };
+      data = { available: 1, added: 1, duplicate: 0, errors: [{ line: 2, error: "卡密格式无效，请检查该行" }], items: [{ id: "fixture", cdk: "CS-PRIVATE-ABCD", tail: "ABCD", status: "available" }] };
+    }
+    else if (endpoint === "/api/sms-pool/delete") {
+      const { ids } = JSON.parse(options.body);
+      data = { available: 0, deleted: ids.length, skippedAssigned: 0, items: [] };
     }
     else if (String(endpoint).endsWith("/sms-switch")) {
       switches++;
@@ -71,7 +75,7 @@ export async function testGptpluschSmsUI(directory) {
   try {
     dom.window.eval(await fs.readFile(path.join(assets, bundle), "utf8"));
     await until(input);
-    assert.equal(input().type, "password");
+    assert.equal(input().type, "text");
     assert.equal(button().disabled, true);
     assert.equal(document.querySelectorAll(".inline-entry input").length, 1, "only CDK input, no manual phone field");
     const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set;
@@ -186,10 +190,11 @@ export async function testGptpluschSmsUI(directory) {
     findButton("查询换号结果").click();
     await until(() => switches === 2);
     assert.equal(submissions.length, 2, "switch must not submit a new CDK");
+    assert.ok(findButton("更换 CDK"), "active phone task exposes replace-CDK action");
     const entry = findButton("接码 CDK 池");
     assert.ok(entry.closest("nav"));
     entry.click();
-    await until(() => document.body.textContent.includes("••••ABCD"));
+    await until(() => document.body.textContent.includes("CS-FULL-ABCD"));
     assert.equal(entry.getAttribute("aria-current"), "page");
     assert.equal(document.querySelector('[role="dialog"]'), null);
     const list = document.querySelector(".sms-pool-page");
@@ -226,9 +231,17 @@ export async function testGptpluschSmsUI(directory) {
     findButton("确认导入").click();
     await until(() => poolImports.length === 1 && area.value === "");
     assert.match(document.querySelector('[role="dialog"]').textContent, /第 2 行.*检查/);
-    assert.ok(!document.body.textContent.includes("CS-PRIVATE"));
     [...document.querySelector('[role="dialog"]').querySelectorAll("button")].find(button => button.textContent === "关闭").click();
     await until(() => !document.querySelector("#sms-pool-import"));
+    assert.ok(list.textContent.includes("CS-FULL-1234"), "unmasked CDK is visible in pool list");
+    const checkboxes = [...list.querySelectorAll('tbody input[type="checkbox"]')];
+    assert.ok(checkboxes.length >= 1, "pool rows expose batch selection checkboxes");
+    checkboxes[0].click();
+    await until(() => findButton("批量删除 (1)"));
+    findButton("批量删除 (1)").click();
+    await until(() => findButton("确认删除 (1)"));
+    findButton("确认删除 (1)").click();
+    await until(() => list.textContent.includes("已删除 1 张 CDK"));
     assert.ok(document.body.contains(list));
     assert.equal(entry.getAttribute("aria-current"), "page");
     assert.equal(poolImports.length, 1);
