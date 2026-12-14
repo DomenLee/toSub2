@@ -163,3 +163,4 @@ console.log("PASS: gptplusch CDK redemption, direct/normal cards, number/code bi
 
 await import("./sms-recovery.mjs");
 await import("./sms-pool.mjs");
+await import("./sms-session.mjs");

@@ -347,6 +347,18 @@
 .pool-status { font-size:12px; padding:2px 7px; border-radius:5px; background:#f3f4f6; }
 .pool-status.available { color:#157750; background:#ebf7f1; }
 .pool-status.reserved { color:#936116; background:#fff6df; }
+.sms-pool-page th:first-child { width:19%; }
+.sms-pool-heading h1 { letter-spacing:0; }
+.sms-pool-heading .primary-button { flex:none; }
+.journal-nav button[data-screen="smsPool"] { min-width:106px; }
+.sms-pool-page .pool-status.assigned { color:#255495; background:#edf4ff; }
+.sms-pool-page .pool-status.review { color:#865508; background:#fff4d9; }
+.sms-pool-page td:first-child,.sms-pool-page td:last-child { font-variant-numeric:tabular-nums; }
+.sms-pool-page .journal-filter > button { min-width:108px; justify-content:space-between; }
+@media (max-width:975px) {
+  .app-shell .topbar:has(.journal-nav button:nth-child(5)) { grid-template-columns:minmax(0,1fr) auto; gap:6px; }
+  .journal-nav:has(button:nth-child(5)) { grid-area:2 / 1 / 3 / -1; min-width:0; }
+}
 .journal-empty { padding:24px; text-align:center; color:var(--muted); }
 .journal-footer { padding:15px 0; margin-top:20px; border-top:1px solid var(--line); }
 .batch-dialog { width:min(596px,100%); border-radius:16px; }
@@ -375,6 +387,15 @@
  .journal-profile > span { display:none; }
  .journal-nav { grid-area:2 / 1 / 3 / -1; }
  .journal-nav button { min-width:0; padding-inline:4px; }
+ .journal-nav:has(button:nth-child(5)) button { flex:auto; font-size:12px; padding-inline:2px; }
+ .sms-pool-page.pool-page tr { grid-template-columns:minmax(0,1fr) auto; }
+ .sms-pool-page td { min-height:0; min-width:0; }
+ .sms-pool-page td:nth-child(2) { justify-self:end; }
+ .sms-pool-page td:last-child { color:var(--muted); font-size:12px; }
+ .journal-nav button[data-screen="smsPool"] { min-width:0; }
+ .sms-pool-page td:nth-child(3) { grid-column:1/-1; }
+ .sms-pool-page td:nth-child(3)::before { content:attr(data-label); margin-right:8px; font-size:11px; color:var(--muted); }
+ .sms-pool-page .secondary-button { margin-left:auto; min-height:44px; }
  .app-shell .workspace { width:auto; margin:0 12px; padding:14px 0 24px; }
  .app-shell .section-heading { display:flex; align-items:start; flex-direction:column; }
  .section-heading h1 { font-size:26px; }

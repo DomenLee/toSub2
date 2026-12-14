@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronDown, LayoutGrid, List, Search } from "lucide-react";
+import { Check, ChevronDown, LayoutGrid, List, RefreshCw, Search } from "lucide-react";
 
-export const pages = { overview: "账号概览", tasks: "授权任务", usage: "分组额度", pool: "邮箱池" };
+export const pages = { overview: "账号概览", tasks: "授权任务", usage: "分组额度", pool: "邮箱池", smsPool: "接码 CDK 池" };
 
 const inactive = new Set(["queued", "completed", "failed", "reauth_required", "resume_available", "canceled"]);
 
@@ -291,5 +291,37 @@ export function PoolList({ pool, selected, setSelected, busy, remove, pickup, us
       <td data-label="导入时间">{journalTime(item.createdAt, "未记录")}</td><td data-label="使用时间">{journalTime(item.usedAt, item.status==="used"?"未记录":"—")}</td>
       <td data-label="换绑账号">{item.manualUsed ? "手动使用" : item.usedFor || item.reservedFor || "—"}</td></tr>)}</tbody></table>
     {!filtered.length && !error && <p className="journal-empty">{query ? "没有匹配的邮箱或换绑账号" : "暂无邮箱记录"}</p>}
+  </section>;
+}
+
+export const cardStates = { available: "可用", assigned: "占用中", used: "已使用", review: "待核对" };
+
+export function SmsPoolList({ pool, busy, error, notice, refresh }) {
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("");
+  const search = query.trim().toLowerCase();
+  const filtered = (pool?.items || []).filter(item => (!status || item.status === status)
+    && [item.tail, item.email].some(value => (value || "").toLowerCase().includes(search)));
+  return <section className="pool-page sms-pool-page" aria-label="接码 CDK 池列表">
+    <div className="journal-tools">
+      <SearchField name="sms-pool-filter" label="搜索 CDK 尾号或绑定账号" value={query} onChange={setQuery} />
+      <Filter label="卡池状态" value={status} options={[["", "全部状态"], ...Object.entries(cardStates)]} onChange={setStatus} />
+      <button className="secondary-button" type="button" onClick={refresh} disabled={busy}>
+        <RefreshCw size={14} className={busy ? "spin" : undefined} />刷新卡池
+      </button>
+    </div>
+    {error && <p className="dialog-error" role="alert">{error}</p>}
+    {notice && <p role="status">{notice}</p>}
+    <table aria-label="接码 CDK 记录" aria-busy={busy}><thead><tr>{["卡密尾号", "状态", "绑定账号", "更新时间"].map(title => <th key={title}>{title}</th>)}</tr></thead><tbody>
+      {filtered.map(item => <tr key={item.id}>
+        <td data-label="卡密"><strong>••••{item.tail || "—"}</strong></td>
+        <td data-label="状态"><span className={`pool-status ${item.status}`}>{cardStates[item.status] || "待核对"}</span></td>
+        <td data-label="绑定账号">{item.email || "—"}</td>
+        <td data-label="更新时间">{journalTime(item.updatedAt, "未记录")}</td>
+      </tr>)}
+    </tbody></table>
+    {!filtered.length && !error && <p className="journal-empty" role="status">
+      {!pool ? "正在读取卡池…" : search || status ? "没有符合筛选条件的 CDK" : "暂无接码 CDK 记录"}
+    </p>}
   </section>;
 }

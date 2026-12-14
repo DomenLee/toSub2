@@ -19,6 +19,7 @@ export async function testGptpluschSmsUI(directory) {
   const submissions = [];
   let switches = 0;
   const poolImports = [];
+  let failPoolRead = false;
   let refreshes = 0;
   let succeed = false;
   dom.window.fetch = async (endpoint, options = {}) => {
@@ -28,7 +29,13 @@ export async function testGptpluschSmsUI(directory) {
     else if (endpoint === "/api/jobs/query" || String(endpoint).startsWith("/api/jobs?")) { refreshes++; data = {
       jobs: [job], stats: { active: 1, waiting: 1 }, pagination: { page: 1, totalPages: 1, total: 1 },
     }; }
-    else if (endpoint === "/api/sms-pool") data = { available: 1, items: [{ id: "fixture", tail: "ABCD", status: "available" }] };
+    else if (endpoint === "/api/sms-pool") {
+      if (failPoolRead) return new Response(JSON.stringify({ error: "HTTP 502" }), { status: 502 });
+      data = { available: 1, items: [
+        { id: "fixture", tail: "ABCD", status: "available" },
+        { id: "pending", tail: "1234", status: "review", email: "sample@example.invalid", updatedAt: "2026-12-14T03:29:00Z" },
+      ] };
+    }
     else if (endpoint === "/api/sms-pool/import") {
       poolImports.push(JSON.parse(options.body));
       data = { available: 1, added: 1, duplicate: 0, errors: [{ line: 2, error: "卡密格式无效，请检查该行" }], items: [{ id: "fixture", tail: "ABCD", status: "available" }] };
@@ -129,6 +136,17 @@ export async function testGptpluschSmsUI(directory) {
     }
     await until(() => !input());
     assert.equal(button(), null, "no duplicate submit while acquiring number");
+    job.smsStatus = "retrying";
+    job.smsSessionRetained = true;
+    job.smsNextRetryAt = Date.now() + 30000;
+    await until(() => document.querySelector(".sms-status")?.textContent.includes("原 CDK 会话已保留"));
+    assert.equal(input(), null, "transient failure keeps card ownership and hides new CDK input");
+    assert.ok(!document.body.textContent.includes("重试从 CDK 池取卡"));
+    job.smsStatus = "error";
+    job.smsError = "平台状态待核对";
+    await until(() => document.body.textContent.includes("请按当前账号提示核对平台状态"));
+    assert.ok(!document.body.textContent.includes("重试从 CDK 池取卡"));
+    job.smsError = null;
     job.smsStatus = "waiting_stock";
     job.smsNextRetryAt = Date.now() + 30000;
     await until(() => document.querySelector(".sms-status")?.textContent.includes("秒后自动重试"));
@@ -168,19 +186,53 @@ export async function testGptpluschSmsUI(directory) {
     findButton("查询换号结果").click();
     await until(() => switches === 2);
     assert.equal(submissions.length, 2, "switch must not submit a new CDK");
-    findButton("接码 CDK 池").click();
-    await until(() => document.querySelector("#sms-pool-import"));
+    const entry = findButton("接码 CDK 池");
+    assert.ok(entry.closest("nav"));
+    entry.click();
     await until(() => document.body.textContent.includes("••••ABCD"));
+    assert.equal(entry.getAttribute("aria-current"), "page");
+    assert.equal(document.querySelector('[role="dialog"]'), null);
+    const list = document.querySelector(".sms-pool-page");
+    assert.match(list.textContent, /待核对.*sample@example.invalid.*2026-12-14 11:29/);
+    const searchCard = list.querySelector('input[type="search"]');
+    fill(searchCard, "admin");
+    assert.equal(searchCard.value, "");
+    fill(searchCard, "abcd", "insertText");
+    await until(() => list.querySelectorAll("tbody tr").length === 1);
+    assert.match(list.textContent, /ABCD/);
+    fill(searchCard, "sample", "insertText");
+    await until(() => !list.textContent.includes("ABCD"));
+    assert.match(list.textContent, /1234/);
+    fill(searchCard, "");
+    list.querySelector('[role="combobox"]').click();
+    await until(() => list.querySelector('[role="option"]'));
+    [...list.querySelectorAll('[role="option"]')].find(option => option.textContent === "待核对").click();
+    await until(() => list.querySelectorAll("tbody tr").length === 1);
+    assert.match(list.querySelector("tbody").textContent, /1234.*待核对/);
+    failPoolRead = true;
+    findButton("刷新卡池").click();
+    await until(() => list.querySelector('[role="alert"]'));
+    assert.match(list.textContent, /502.*上次读取/);
+    assert.match(list.querySelector("tbody").textContent, /1234.*待核对/);
+    failPoolRead = false;
+    findButton("刷新卡池").click();
+    await until(() => !list.querySelector('[role="alert"]') && !findButton("导入 CDK").disabled);
+    findButton("导入 CDK").click();
+    await until(() => document.querySelector("#sms-pool-import"));
     const area = document.querySelector("#sms-pool-import");
     Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value").set.call(area, "CS-PRIVATE-ABCD\nbad card");
     area.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    await until(() => !findButton("导入 CDK").disabled);
-    findButton("导入 CDK").click();
+    await until(() => !findButton("确认导入").disabled);
+    findButton("确认导入").click();
     await until(() => poolImports.length === 1 && area.value === "");
     assert.match(document.querySelector('[role="dialog"]').textContent, /第 2 行.*检查/);
     assert.ok(!document.body.textContent.includes("CS-PRIVATE"));
     [...document.querySelector('[role="dialog"]').querySelectorAll("button")].find(button => button.textContent === "关闭").click();
     await until(() => !document.querySelector("#sms-pool-import"));
+    assert.ok(document.body.contains(list));
+    assert.equal(entry.getAttribute("aria-current"), "page");
+    assert.equal(poolImports.length, 1);
+    console.log("PASS: CDK pool navigation, masked search, review filter, stale data on 502, import dialog and return to list");
     [...document.querySelectorAll("nav button")].find(button => button.textContent.trim() === "邮箱池").click();
     const poolSearch = () => document.querySelector('[aria-label="搜索邮箱或换绑账号"]');
     await until(poolSearch);

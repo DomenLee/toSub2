@@ -50,6 +50,11 @@ const sms = http.createServer(async (req, res) => {
   assert.ok(card, "all follow-up calls must use the same redeemed ticket");
   if (action === "start") {
     assert.equal(card.direct, false, "CS must not start separately");
+    if (card.status === "CANCELLED") {
+      card.attempt++;
+      card.phone = "+60199999999";
+      card.reads = 0;
+    }
     card.status = "WAITING_SMS";
   } else if (action === "switch") {
     assert.equal(body.expectedPhone, card.phone);
@@ -64,11 +69,17 @@ const sms = http.createServer(async (req, res) => {
     card.status = "CANCELLED";
   } else {
     assert.equal(action, "status");
+    if (/outage/.test(card.cdk) && !card.outage) {
+      card.outage = true;
+      res.statusCode = 502;
+      res.end(JSON.stringify({ code: "SMS_RESULT_UNKNOWN" }));
+      return;
+    }
     if (card.status === "WAITING_SMS") {
       card.reads++;
       if (/SWITCH/.test(card.cdk) && card.attempt === 1 && card.reads >= 2) card.status = "FAILED";
       else if (/expired/i.test(card.cdk) && card.reads >= 2) card.status = "EXPIRED";
-      else if (!/cancel|expired/i.test(card.cdk) && card.reads >= 2) card.status = "CODE_RECEIVED";
+      else if (!/cancel|expired/i.test(card.cdk) && !(/timeout|send-failure/.test(card.cdk) && card.attempt === 1) && card.reads >= 2) card.status = "CODE_RECEIVED";
     }
   }
   res.end(JSON.stringify({ ...waiting, phone: card.phone, status: card.status, code: card.status === "CODE_RECEIVED" ? "654321" : "", ...(card.direct ? { mode: "direct", attempt: card.attempt, canSwitch: card.status === "FAILED", remainingSwitches: 2 } : {}) }));
@@ -183,9 +194,8 @@ try {
 
   const uncertain = await create("uncertain");
   await submit(uncertain, "fixture-unknown");
-  await job(uncertain, value => value.smsStatus === "error");
-  await submit(uncertain, "fixture-unknown");
-  await job(uncertain, value => value.smsStatus === "error" && /已提交过/.test(value.smsError));
+  await job(uncertain, value => value.smsStatus === "retrying" && value.smsSessionRetained);
+  assert.equal((await post(`/api/jobs/${uncertain}/sms-number`, { cdk: "fixture-unknown" })).status, 409);
   assert.equal(calls.filter(call => call.body.code === "fixture-unknown").length, 1, "unknown redemption must not be repeated");
   await post(`/api/jobs/${uncertain}/cancel`);
 
@@ -206,13 +216,28 @@ try {
 
   const switchJob = await create("switch");
   await submit(switchJob, "CS-FIXTURE-SWITCH");
-  await job(switchJob, value => value.smsCanSwitch === true);
-  assert.equal((await post(`/api/jobs/${switchJob}/sms-switch`)).status, 202);
-  assert.equal((await post(`/api/jobs/${switchJob}/sms-switch`)).status, 409);
   const changed = await job(switchJob, value => value.status === "completed");
   assert.equal(changed.currentPhone, "+60199999999");
   assert.equal(calls.filter(call => call.body.code === "CS-FIXTURE-SWITCH").length, 1);
   assert.equal(calls.filter(call => call.action === "switch").length, 1);
+
+  for (const name of ["timeout", "send-failure", "outage"]) {
+    const id = await create(name);
+    const cdk = `openai-fixture-${name}`;
+    await submit(id, cdk);
+    if (name === "outage") {
+      const retry = await job(id, value => value.smsStatus === "retrying");
+      assert.equal(retry.smsSessionRetained, true);
+      assert.ok(retry.smsNextRetryAt > Date.now() + 25000);
+      assert.equal((await post(`/api/jobs/${id}/sms-number`, { cdk: "new-card" })).status, 409);
+    }
+    const result = await job(id, value => value.status === "completed");
+    assert.equal(result.currentPhone, name === "outage" ? waiting.phone : "+60199999999");
+    assert.equal(calls.filter(call => call.body.code === cdk).length, 1);
+    const ticket = [...cards.values()].find(card => card.cdk === cdk).ticket;
+    const actions = calls.filter(call => call.body.ticket === ticket).map(call => call.action);
+    assert.equal(actions.filter(action => action === "cancel").length, name === "outage" ? 0 : 1);
+  }
 
   const poolJob = await create("pool");
   assert.equal((await fetch(base + "/api/sms-pool")).status, 403);

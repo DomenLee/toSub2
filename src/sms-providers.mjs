@@ -58,6 +58,9 @@ export function createSmsProvider(providerIdValue, configValue = {}, options = {
       cdk: config.cdk, apiBase: options.gptpluschSmsApiBase, fetchImpl: options.fetchImpl,
       claim: options.claimGptpluschCdk,
       onStockWait: options.onStockWait,
+      keepSession: true,
+      onRetry: options.onRetry,
+      onReceived: options.onReceived,
     });
     return {
       ...client, id: "gptplusch", name: "gptplusch", serviceLabel: "短效 CDK 自动验证",

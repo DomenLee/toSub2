@@ -652,10 +652,10 @@ async function handleApi(req, res, requestUrl) {
   if (req.method === "POST" && ["sms-number", "luban-number"].includes(action)) {
     if (GPTPLUSCH_SMS_AUTO) {
       requireStage(job, "phone");
-      if (["requesting", "waiting_stock", "pool_checking", "switching"].includes(job.smsStatus)) throw httpError(409, "gptplusch 正在取号或等待库存，请勿重复提交");
+      if (job.smsClient || ["requesting", "waiting_stock", "retrying", "pool_checking", "switching"].includes(job.smsStatus)) throw httpError(409, "原 CDK 会话仍在处理中，请勿重复取卡或提交");
       const body = await readJson(req);
       requireStage(job, "phone");
-      if (["requesting", "waiting_stock", "pool_checking", "switching"].includes(job.smsStatus)) throw httpError(409, "gptplusch 正在取号或等待库存，请勿重复提交");
+      if (job.smsClient || ["requesting", "waiting_stock", "retrying", "pool_checking", "switching"].includes(job.smsStatus)) throw httpError(409, "原 CDK 会话仍在处理中，请勿重复取卡或提交");
       let cdk;
       try { cdk = body.pool === true ? null : normalizeGptpluschCdk(body.cdk); }
       catch (error) { throw httpError(400, error.message); }
@@ -2179,12 +2179,17 @@ function consumeOutput(job, rawText) {
   const sendFailures = [...scan.matchAll(/\[warn\] Could not send SMS to (\+\d+):\s*([^\r\n]+)/g)];
   if (sendFailures.length) {
     const latest = sendFailures.at(-1);
+    const retained = job.smsClient?.retainsSession && job.smsNumber === latest[1];
     job.currentPhone = latest[1];
     job.phoneError = friendlyPhoneError(latest[2]);
-    if (job.smsOrderId && job.smsNumber === job.currentPhone) {
+    if (!retained && job.smsOrderId && job.smsNumber === job.currentPhone) {
       releaseSmsNumber(job, "error", SMS_AUTO ? `${SMS_AUTO_NAME} 号码未通过验证，请先核对账号和平台接码状态后再重试` : "该平台手机号无法接收验证码，请重新取号或手动输入其他手机号");
     }
     setStage(job, "phone", `手机号 ${job.currentPhone} 无法接收验证码，请更换手机号`);
+    if (retained && !job.smsSwitchToken && job.smsSwitchFrom !== latest[1]) {
+      job.smsSwitchFrom = latest[1];
+      void switchSmsNumber(job);
+    }
   }
 
   const validationFailures = [...scan.matchAll(/\[warn\] Phone OTP validation failed:\s*([^\r\n]+)/g)];
@@ -2512,7 +2517,7 @@ function acquireCustomSmsEntry(entries) {
 }
 
 async function acquirePoolNumber(job, manualCdk = null) {
-  if (!GPTPLUSCH_SMS_AUTO || job.status !== "phone" || !job.child || !["idle", "pool_empty", "error"].includes(job.smsStatus)) return;
+  if (!GPTPLUSCH_SMS_AUTO || job.smsClient || job.status !== "phone" || !job.child || !["idle", "pool_empty", "error"].includes(job.smsStatus)) return;
   const token = crypto.randomUUID();
   job.smsPoolToken = token;
   job.smsStatus = "pool_checking";
@@ -2532,7 +2537,7 @@ async function acquirePoolNumber(job, manualCdk = null) {
     }
     await acquireSmsNumber(job, "gptplusch", { cdk: card?.cdk || manualCdk, poolId: card?.id });
   } catch (error) {
-    if (card) await smsPool.settle(card.id, job.id, "review").catch(() => {});
+    if (card && !job.smsClient?.retainsSession) await smsPool.settle(card.id, job.id, "review").catch(() => {});
     if (job.smsPoolToken === token && job.status === "phone") {
       job.smsStatus = "error";
       job.smsError = safeSmsProviderError(error);
@@ -2551,6 +2556,7 @@ function settleSmsPool(job, status) {
 }
 
 async function switchSmsNumber(job) {
+  if (!job.smsClient || !job.smsOrderId || job.smsSwitchToken || !["phone", "phone_otp"].includes(job.status)) return;
   const client = job.smsClient;
   const token = crypto.randomUUID();
   const orderId = job.smsOrderId;
@@ -2564,20 +2570,28 @@ async function switchSmsNumber(job) {
   const current = () => job.smsSwitchToken === token && job.smsClient === client && job.child && !shuttingDown;
   try {
     const order = await client.switchNumber(orderId);
-    if (!current() || job.status !== "phone_otp") return;
+    if (!current() || !["phone", "phone_otp"].includes(job.status)) return;
     if (order.received) {
+      if (job.status !== "phone_otp") {
+        job.smsStatus = "error";
+        job.smsError = "原卡已收到短信，发送失败的号码不再自动替换，请核对原接码记录";
+        return;
+      }
       job.smsStatus = "number_acquired";
       void beginSmsPolling(job);
       return;
     }
-    await submitJobInput(job, { action: "change_phone" }, { source: "sms-provider", preserveSms: true });
+    if (job.status === "phone_otp") await submitJobInput(job, { action: "change_phone" }, { source: "sms-provider", preserveSms: true });
     const deadline = Date.now() + 10_000;
     while (current() && job.status === "working" && Date.now() < deadline) await delay(50);
     if (!current()) return;
     if (job.status !== "phone") throw new Error("授权会话未返回手机号步骤，请取消后重新授权");
     job.smsNumber = order.number;
+    job.smsSwitchFrom = null;
     job.smsLastSubmittedCode = null;
     job.smsStatus = "number_acquired";
+    job.smsNextRetryAt = null;
+    job.smsError = null;
     await saveJobMetadata(job);
     if (!current() || job.status !== "phone") return;
     await submitJobInput(job, { action: "phone", value: order.number }, { source: "sms-provider" });
@@ -2603,6 +2617,17 @@ async function acquireSmsNumber(job, providerId, config) {
       sms688ApiBase: process.env.SMS688_API_BASE,
       gptpluschSmsApiBase: process.env.GPTPLUSCH_SMS_API_BASE,
       claimGptpluschCdk: (cdk) => claimGptpluschCdk(path.join(OUTPUT_ROOT, "sms-cards"), cdk),
+      onReceived: () => {
+        if (job.smsClient === smsClient) settleSmsPool(job, "used");
+      },
+      onRetry: ({ nextRetryAt, reason }) => {
+        if (job.smsClient !== smsClient || !job.child) return;
+        job.smsNextRetryAt = nextRetryAt;
+        job.smsError = null;
+        job.smsStatus = nextRetryAt ? (reason === "stock" ? "waiting_stock" : "retrying")
+          : job.smsSwitchToken ? "switching" : job.smsOrderId ? "waiting_sms" : "requesting";
+        touch(job);
+      },
       onStockWait: (nextRetryAt) => {
         if (job.smsClient !== smsClient || job.status !== "phone" || !job.child) return;
         job.smsStatus = nextRetryAt ? "waiting_stock" : "requesting";
@@ -2651,6 +2676,13 @@ async function acquireSmsNumber(job, providerId, config) {
     await submitJobInput(job, { action: "phone", value: order.number }, { source: "sms-provider" });
   } catch (error) {
     const currentClient = job.smsClient === smsClient;
+    if (smsClient.retainsSession && currentClient) {
+      job.smsStatus = "error";
+      job.smsError = `${safeSmsProviderError(error)}；原 CDK 会话已保留，未自动释放或领取新卡`;
+      job.smsNextRetryAt = null;
+      touch(job);
+      return;
+    }
     if (order?.requestId && job.smsOrderId === order.requestId) releaseSmsNumber(job, "error");
     if (["sms688", "gptplusch"].includes(smsClient.id) && /释放|本地接码已停止/.test(error?.message || "")) {
       job.smsError = safeSmsProviderError(error, smsClient.apiKey);
@@ -2724,6 +2756,10 @@ async function beginSmsPolling(job) {
       } catch (error) {
         if (job.smsPollToken !== pollToken) return;
         if (error?.terminal) {
+          if (smsClient.retainsSession && error.canSwitch) {
+            void switchSmsNumber(job);
+            return;
+          }
           job.smsStatus = "error";
           job.smsCanSwitch = error.canSwitch === true;
           job.smsError = error.canSwitch ? safeSmsProviderError(error) : `${safeSmsProviderError(error)}，${SMS_AUTO ? `请在 ${SMS_AUTO_NAME} 核对接码状态后取消并重新授权` : "可以手动输入验证码或更换手机号"}`;
@@ -2740,6 +2776,10 @@ async function beginSmsPolling(job) {
     }
 
     if (job.smsPollToken === pollToken && job.status === "phone_otp") {
+      if (smsClient.retainsSession) {
+        void switchSmsNumber(job);
+        return;
+      }
       job.smsStatus = "error";
       job.smsError = job.smsCanSwitch ? "等待短信超时，可使用原 CDK 换号继续" : SMS_AUTO ? `等待 ${SMS_AUTO_NAME} 短信超时，请在平台核对接码状态后取消并重新授权` : "等待平台短信超时，可以手动输入验证码或更换手机号";
       touch(job);
@@ -2760,6 +2800,7 @@ function releaseSmsNumber(job, nextStatus = "idle", errorMessage = null) {
   settleSmsPool(job, "review");
   job.smsPoolToken = null;
   job.smsSwitchToken = null;
+  job.smsSwitchFrom = null;
   job.smsCanSwitch = false;
   job.smsRecoverSwitch = false;
   job.smsNextRetryAt = null;
@@ -2833,6 +2874,7 @@ function newSmsState() {
     smsPoolId: null,
     smsPoolToken: null,
     smsSwitchToken: null,
+    smsSwitchFrom: null,
     smsCanSwitch: false,
     smsRecoverSwitch: false,
     smsNextRetryAt: null,
@@ -3784,6 +3826,7 @@ function publicJob(job) {
     smsCanSwitch: job.smsStatus === "error" && job.status === "phone_otp" && Boolean(job.smsClient && job.smsCanSwitch),
     smsRecoverSwitch: job.smsStatus === "error" && job.status === "phone_otp" && Boolean(job.smsClient && job.smsRecoverSwitch),
     smsNextRetryAt: job.smsNextRetryAt || null,
+    smsSessionRetained: Boolean(job.smsClient?.retainsSession),
     securityCheckRequired: Boolean(job.securityCheckRequired),
     canRetry: ["failed", "canceled", "reauth_required", "resume_available"].includes(job.status),
     canResume: job.status === "resume_available",
