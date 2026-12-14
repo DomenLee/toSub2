@@ -50,6 +50,10 @@ await replace("src/console-server.mjs", '  if (req.method === "GET" && requestUr
     sendJson(res, 200, { items: accountSync.status(), repair: accountRepair.status() });
     return;
   }
+  if (req.method === "GET" && requestUrl.pathname === "/api/auto-sync/groups") {
+    sendJson(res, 200, { items: await accountSync.poolGroups() });
+    return;
+  }
   if (req.method === "POST" && requestUrl.pathname === "/api/auto-sync/retry") {
     const body = await readJson(req);
     const job = jobs.get(body.id);
@@ -62,6 +66,7 @@ await replace("src/console-server.mjs", '  if (req.method === "GET" && requestUr
     throw httpError(403, "已使用服务端自动同步，无需手动配置推送或开启号池监控");
   }
   if (req.method === "GET" && requestUrl.pathname === "/api/jobs") {`);
+await replace("src/console-server.mjs", "  return { poolGroupIds: [...new Set(poolGroupIds)], forcePriority };", "  return { poolGroupIds: await accountSync.resolvePoolGroups(poolGroupIds), forcePriority };");
 await replace("src/console-server.mjs", "        sub2apiUpload: true,", "        sub2apiUpload: false,");
 await replace("src/console-server.mjs", "        sub2apiMonitor: true,", "        sub2apiMonitor: false,");
 await replace("src/console-server.mjs", "    await finishSub2ApiAutoRepairSuccess(job);", "    await accountSync.sync(job);\n    await finishSub2ApiAutoRepairSuccess(job);");
@@ -158,7 +163,7 @@ await replace("src/console-server.mjs", '  if (req.method === "POST" && requestU
     return;
   }
   if (req.method === "POST" && requestUrl.pathname === "/api/linked-accounts") {`);
-await replace("src/console-server.mjs", "        linkedAccounts: true,", "        linkedAccounts: true,\n        usageInsights: true,");
+await replace("src/console-server.mjs", "        linkedAccounts: true,", "        linkedAccounts: true,\n        usageInsights: true,\n        poolOptions: true,");
 await replace("src/console-server.mjs", `async function publishEmailChange(job, oldEmail) {
   return { updated: false, unbound: true, oldEmail, email: job.email };
 }`, `async function publishEmailChange(job, oldEmail) {

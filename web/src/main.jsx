@@ -58,6 +58,63 @@ const REGION_NAMES = typeof Intl.DisplayNames === "function"
   ? new Intl.DisplayNames(["zh-CN"], { type: "region" })
   : null;
 
+function PoolOptions({ token, value, onChange, busy }) {
+  const [groups, setGroups] = useState(null);
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setError("");
+    setGroups(null);
+    apiFetch(token, "/api/auto-sync/groups", { signal }).then(data => {
+      if (signal.aborted) return;
+      if (!Array.isArray(data.items)) throw new Error("分组数据格式异常");
+      setGroups(data.items);
+    }).catch(err => {
+      if (!signal.aborted) setError(`号池分组读取失败：${err.message}。请刷新分组后重试。`);
+    });
+    return () => controller.abort();
+  }, [token, revision]);
+
+  const custom = value.poolGroupIds !== undefined;
+  const selected = value.poolGroupIds ?? groups?.filter(group => group.defaultSelected).map(group => group.id) ?? [];
+  const missing = groups && selected.filter(id => !groups.some(group => group.id === id));
+  function toggle(id, checked) {
+    const poolGroupIds = checked ? [...selected, id] : selected.filter(item => item !== id);
+    onChange({ ...value, poolGroupIds });
+  }
+
+  return (
+    <fieldset className="pool-options" disabled={busy}>
+      <legend>号池设置 · 仅用于本批新建账号</legend>
+      <div className="pool-group-header">
+        <strong>{custom ? "自选分组" : "默认分组"}{groups && ` · 已选 ${selected.length} 个`}</strong>
+        {custom && <button type="button" onClick={() => onChange({ ...value, poolGroupIds: undefined })}>恢复默认</button>}
+        <button type="button" disabled={!groups && !error} onClick={() => setRevision(current => current + 1)}>刷新分组</button>
+      </div>
+      <small>默认在入池时选择倍率 ≥ 1.8 的分组及所有专属分组。手动勾选后只加入所选分组。</small>
+      {error ? <div role="alert" className="dialog-error">{error}</div> : !groups ? <small role="status">正在读取号池分组…</small> : (
+        <div className="pool-groups">
+          {groups.map(group => (
+            <label key={group.id}>
+              <input type="checkbox" checked={selected.includes(group.id)} onChange={event => toggle(group.id, event.target.checked)} />
+              <span>{group.name} #{group.id} · {group.rate}×{group.exclusive && " · 专属"}</span>
+            </label>
+          ))}
+        </div>
+      )}
+      {missing?.length > 0 && <div role="alert" className="dialog-error">分组 #{missing.join("、#")} 已不可用，请恢复默认后重新选择。</div>}
+      {groups && !selected.length && <div role="alert" className="dialog-error">{groups.length ? "请至少选择一个分组，或在 Sub2API 配置默认分组后刷新。" : "暂无可用的 OpenAI 实体分组，请在 Sub2API 启用后刷新。"}</div>}
+      <label className="pool-priority">
+        <input type="checkbox" checked={value.forcePriority === true} onChange={event => onChange({ ...value, forcePriority: event.target.checked })} />
+        <strong>开启强制优先</strong>
+      </label>
+      <small>优先使用本批新账号，不可用或并发已满时回退到组内其他账号。已有任务和账号保持原设置。</small>
+    </fieldset>
+  );
+}
+
 function App() {
   const [screen, setScreen] = useState("tasks");
   const [showAllIssues, setShowAllIssues] = useState(false);
@@ -91,8 +148,15 @@ function App() {
   const [batchText, setBatchText] = useState("");
   const [batchSkipPool, setBatchSkipPool] = useState(false);
   const [batchSessionOnly, setBatchSessionOnly] = useState(false);
+  const [batchPool, setBatchPool] = useState({});
+  const showPool = features.poolOptions && !batchSkipPool && !batchSessionOnly;
+  const emptyGroups = showPool && batchPool.poolGroupIds?.length === 0;
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchError, setBatchError] = useState("");
+  const batchAlert = useRef(null);
+  useEffect(() => {
+    if (batchError) batchAlert.current?.scrollIntoView?.({ block: "center" });
+  }, [batchError]);
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterText, setFilterText] = useState("");
   const [filterError, setFilterError] = useState("");
@@ -656,12 +720,19 @@ function App() {
 
   async function createBatch(event) {
     event.preventDefault();
-    if (!batchText.trim() || batchBusy) return;
+    if (!batchText.trim() || batchBusy || emptyGroups) return;
+    setBatchError("");
     setBatchBusy(true);
     try {
       const data = await apiFetch(token, "/api/jobs/batch", {
         method: "POST",
-        body: JSON.stringify({ text: batchText, proxyUrl: accountProxyUrl.trim(), skipPool: batchSkipPool, sessionOnly: batchSessionOnly }),
+        body: JSON.stringify({
+          text: batchText,
+          proxyUrl: accountProxyUrl.trim(),
+          skipPool: batchSkipPool,
+          sessionOnly: batchSessionOnly,
+          ...(showPool ? batchPool : {}),
+        }),
       });
       setPage(1);
       setJobs((current) => mergeJobs(data.jobs, current));
@@ -670,6 +741,7 @@ function App() {
       setBatchText("");
       setBatchSkipPool(false);
       setBatchSessionOnly(false);
+      setBatchPool({});
       setBatchError("");
       setBatchOpen(false);
       setError("");
@@ -1688,10 +1760,11 @@ function App() {
               }} />
               <span><strong>仅获取 Session</strong><small>仅通过网页授权获取最新 Session JSON，保存后可复制；不执行 Codex 授权，也不导入号池。</small></span>
             </label>
-            {batchError && <div className="dialog-error" role="alert"><CircleAlert size={15} />{batchError}</div>}
+            {showPool && <PoolOptions token={token} value={batchPool} onChange={setBatchPool} busy={batchBusy} />}
+            {batchError && <div className="dialog-error" role="alert" ref={batchAlert}><CircleAlert size={15} />{batchError}</div>}
             <div className="dialog-footer">
               <button type="button" className="cancel-button" onClick={() => setBatchOpen(false)} disabled={batchBusy}>取消</button>
-              <button type="submit" className="primary-button" disabled={!batchText.trim() || batchBusy || countBatchLines(batchText) > 500}>
+              <button type="submit" className="primary-button" disabled={!batchText.trim() || batchBusy || emptyGroups || countBatchLines(batchText) > 500}>
                 {batchBusy ? <LoaderCircle className="spin" size={17} /> : <ListPlus size={17} />}
                 {batchBusy ? "正在创建…" : countBatchLines(batchText) ? `创建 ${countBatchLines(batchText)} 条任务` : "创建任务"}
               </button>

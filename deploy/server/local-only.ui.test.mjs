@@ -12,13 +12,22 @@ export async function testLocalOnlyUI(directory) {
   dom.window.Response = Response;
   const job = { id: "11111111-1111-4111-8111-111111111111", email: "local@example.invalid", status: "completed", skipPool: true, canDownload: true, createdAt: new Date().toISOString(), attempt: 1 };
   const submissions = [];
+  let groupReads = 0;
   const exports = [];
   dom.window.fetch = async (endpoint, options = {}) => {
     let result = {};
     if (endpoint === "/api/auth/session") result = { username: "admin", token: "FIXTURE", expiresIn: 1800000 };
-    else if (endpoint === "/api/bootstrap") result = { token: "FIXTURE", features: { bulkActions: true, sourceExport: true } };
+    else if (endpoint === "/api/bootstrap") result = { token: "FIXTURE", features: { bulkActions: true, sourceExport: true, poolOptions: true } };
     else if (endpoint === "/api/jobs/query" || String(endpoint).startsWith("/api/jobs?")) result = { jobs: [job], selection: [job], stats: { active: 0, queued: 0, completed: 1 }, pagination: { page: 1, totalPages: 1, total: 1 } };
     else if (endpoint === "/api/auto-sync") result = { items: [], repair: { enabled: false } };
+    else if (endpoint === "/api/auto-sync/groups") {
+      if (++groupReads === 1) return new Response(JSON.stringify({ error: "模拟分组请求失败" }), { status: 503 });
+      result = { items: [
+        { id: 1, name: "标准", rate: 1.8, defaultSelected: true },
+        { id: 2, name: "低倍率", rate: 1, defaultSelected: false },
+        { id: 3, name: "专属", rate: 1, exclusive: true, defaultSelected: true },
+      ] };
+    }
     else if (endpoint === "/api/jobs/batch") {
       submissions.push(JSON.parse(options.body));
       if (submissions.length === 1) return new Response(JSON.stringify({ error: "local@example.invalid 已有任务的号池设置不同，请从本批移除此邮箱" }), { status: 409 });
@@ -42,7 +51,15 @@ export async function testLocalOnlyUI(directory) {
     await until(() => document.querySelector(".batch-pool-option input"));
     const checkbox = document.querySelector(".batch-pool-option input");
     assert.equal(checkbox.checked, false);
+    await until(() => document.querySelector(".pool-options [role=alert]"));
+    document.querySelector(".pool-group-header button").click();
+    const boxes = () => [...document.querySelectorAll(".pool-groups input")];
+    await until(() => boxes().length === 3);
+    assert.deepEqual(boxes().map(box => box.checked), [true, false, true]);
+    boxes()[1].click();
+    document.querySelector(".pool-priority input").click();
     checkbox.click();
+    await until(() => !document.querySelector(".pool-options"));
     const textarea = document.querySelector("#batch-input");
     Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value").set.call(textarea, "local@example.invalid");
     textarea.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
@@ -50,6 +67,8 @@ export async function testLocalOnlyUI(directory) {
     document.querySelector('form[role="dialog"] button[type="submit"]').click();
     await until(() => document.querySelector('.dialog-error[role="alert"]'));
     assert.equal(submissions[0].skipPool, true);
+    assert.equal(submissions[0].forcePriority, undefined);
+    assert.equal(submissions[0].poolGroupIds, undefined);
     assert.match(document.querySelector('.dialog-error[role="alert"]').textContent, /local@example.invalid.*移除/);
     assert.equal(checkbox.checked, true);
     assert.equal(textarea.value, "local@example.invalid");
@@ -75,6 +94,30 @@ export async function testLocalOnlyUI(directory) {
     await until(() => !document.querySelector("#batch-input"));
     assert.equal(submissions[2].sessionOnly, true);
     assert.equal(submissions[2].skipPool, false);
+    assert.equal(submissions[2].poolGroupIds, undefined);
+    document.querySelector(".batch-add-button").click();
+    await until(() => boxes().length === 3);
+    assert.equal(document.querySelector(".pool-priority input").checked, false);
+    const batch = document.querySelector("#batch-input");
+    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value").set.call(batch, "pool@example.invalid");
+    batch.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    const submit = document.querySelector('form[role="dialog"] button[type="submit"]');
+    await until(() => !submit.disabled);
+    boxes()[0].click();
+    boxes()[2].click();
+    await until(() => submit.disabled);
+    assert.match(document.querySelector(".pool-options [role=alert]").textContent, /至少选择/);
+    document.querySelector(".pool-group-header button").click();
+    await until(() => !submit.disabled);
+    assert.deepEqual(boxes().map(box => box.checked), [true, false, true]);
+    boxes()[2].click();
+    boxes()[1].click();
+    document.querySelector(".pool-priority input").click();
+    submit.click();
+    await until(() => !document.querySelector("#batch-input"));
+    assert.deepEqual(submissions[3].poolGroupIds, [1, 2]);
+    assert.equal(submissions[3].forcePriority, true);
+    console.log("PASS: compiled pool groups, retry, reset, opt-out, empty selection and force priority");
     document.querySelector('.select-cell input').click();
     await until(() => [...document.querySelectorAll("button")].some(button => button.textContent.includes("导出账密")));
     const button = text => [...document.querySelectorAll("button")].find(item => item.textContent.includes(text));

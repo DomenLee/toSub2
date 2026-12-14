@@ -27,6 +27,38 @@ export async function createSync({ jobs, request, stateFile = "/data/sync-state.
     groups: JSON.stringify(account.group_ids || account.groups || []),
   });
 
+  async function poolGroups() {
+    const groups = await request("/api/v1/admin/groups/all?platform=openai");
+    if (!Array.isArray(groups)) throw new Error("号池分组响应异常，请检查 Sub2API 后重试");
+    const available = new Map();
+    for (const group of groups) {
+      if (!Number.isSafeInteger(group?.id) || group.id <= 0 || group.platform !== "openai" || group.status !== "active" || group.auto_route_enabled) continue;
+      if (!Number.isFinite(group.rate_multiplier) || group.rate_multiplier < 0) continue;
+      available.set(group.id, {
+        id: group.id,
+        name: typeof group.name === "string" ? group.name.trim() : "",
+        rate: group.rate_multiplier,
+        exclusive: group.is_exclusive === true,
+        defaultSelected: group.rate_multiplier >= 1.8 || group.is_exclusive === true,
+      });
+    }
+    return [...available.values()].sort((left, right) => left.id - right.id);
+  }
+
+  async function resolvePoolGroups(ids) {
+    const groups = await poolGroups();
+    if (ids === undefined) {
+      const defaults = groups.filter(group => group.defaultSelected).map(group => group.id);
+      if (!defaults.length) throw new Error("没有可用的 1.8 倍及以上或专属 OpenAI 分组，请配置分组后重试同步");
+      return defaults;
+    }
+    if (!Array.isArray(ids) || !ids.length) throw Object.assign(new Error("请至少选择一个号池分组"), { status: 400 });
+    const available = new Set(groups.map(group => group.id));
+    const missing = ids.filter(id => !available.has(id));
+    if (missing.length) throw Object.assign(new Error(`号池分组 ${missing.map(id => "#" + id).join("、")} 不可用，请重新选择或恢复分组后重试`), { status: 409 });
+    return [...new Set(ids)].sort((left, right) => left - right);
+  }
+
   async function verifyBinding(job, original, workspaceID, previous) {
     const accountID = previous.accountID;
     if (!Number.isSafeInteger(accountID) || accountID <= 0) throw new Error("历史同步记录缺少有效账号编号，请核对原账号后重新授权，禁止自动新增");
@@ -123,15 +155,13 @@ export async function createSync({ jobs, request, stateFile = "/data/sync-state.
           await request(`/api/v1/admin/accounts/${accountID}/schedulable`, { method: "POST", body: { schedulable: true } });
         }
       } else {
-        const groups = await request("/api/v1/admin/groups/all?platform=openai");
-        if (!Array.isArray(groups)) throw new Error("分组查询响应格式异常，请检查 Sub2API 分组后重试同步");
-        const groupIDs = [...new Set(groups.filter(group => group && Number.isSafeInteger(group.id) && group.id > 0 && group.platform === "openai" && group.status === "active" && !group.auto_route_enabled && Number.isFinite(group.rate_multiplier) && (group.rate_multiplier >= 1.8 || group.is_exclusive === true)).map(group => group.id))].sort((left, right) => left - right);
-        if (!groupIDs.length) throw new Error("没有可用的 1.8 倍及以上或专属 OpenAI 分组，请配置分组后重试同步");
+        const groupIDs = await resolvePoolGroups(job.poolGroupIds);
         const { proxy_key, ...defaults } = source;
         const { openai_first_serve, ...extra } = source.extra;
         const body = {
           ...defaults,
           priority: 1,
+          force_priority: job.forcePriority === true,
           concurrency: 10,
           group_ids: groupIDs,
           proxy_id: null,
@@ -165,6 +195,8 @@ export async function createSync({ jobs, request, stateFile = "/data/sync-state.
   return {
     sync,
     run,
+    poolGroups,
+    resolvePoolGroups,
     isDeleting(id) { return Boolean(state[id]?.deleting); },
     async markDeleting(job) {
       state[job.id] = { ...state[job.id], email: job.email, deleting: true, status: "deleting", error: "删除尚未完成，自动同步已暂停；请在删除弹窗核对该账号并重试", updatedAt: new Date().toISOString() };

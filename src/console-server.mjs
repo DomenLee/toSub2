@@ -367,7 +367,7 @@ async function handleApi(req, res, requestUrl) {
         else if (hasProxyUpdate) await updateJobProxy(existing, proxyUrl);
         return { job: existing, created: false, updated: hasCredentialUpdate || hasProxyUpdate };
       }
-      return { job: await startJob(email, credentials, proxyUrl), created: true, updated: false };
+      return { job: await startJob(email, credentials, proxyUrl, await readPoolOptions(body)), created: true, updated: false };
     });
     sendJson(res, result.created ? 201 : 200, { ...result, job: publicJob(result.job) });
     return;
@@ -386,6 +386,7 @@ async function handleApi(req, res, requestUrl) {
       if (existing && (Boolean(existing.skipPool) !== skipPool || Boolean(existing.sessionOnly) !== sessionOnly)) throw httpError(409, `${existing.email} 已有任务的授权模式不同，请从本批移除此邮箱，或使用与原任务相同的选项`);
     };
     entries.forEach((entry) => checkMode(findJobByEmail(entry.email)));
+    const poolOptions = await readPoolOptions(body);
     const results = await Promise.all(entries.map((entry) => withEmailJobLock(entry.email, async () => {
       const existing = findJobByEmail(entry.email);
       checkMode(existing);
@@ -393,7 +394,7 @@ async function handleApi(req, res, requestUrl) {
         await updateJobCredentials(existing, entry, { proxyUrl, hasProxyUpdate: true });
         return { job: existing, updated: true };
       }
-      return { job: await startJob(entry.email, entry, proxyUrl, { skipPool, sessionOnly }), updated: false };
+      return { job: await startJob(entry.email, entry, proxyUrl, { skipPool, sessionOnly, ...poolOptions }), updated: false };
     })));
     sendJson(res, 201, {
       jobs: results.map((item) => publicJob(item.job)),
@@ -793,6 +794,19 @@ function normalizeEmailFilter(value) {
   return [...unique];
 }
 
+async function readPoolOptions(body) {
+  const { poolGroupIds, forcePriority = false } = body;
+  if (typeof forcePriority !== "boolean") throw httpError(400, "强制优先选项必须为布尔值");
+  if ((body.skipPool || body.sessionOnly) && (poolGroupIds !== undefined || forcePriority)) {
+    throw httpError(400, "当前模式不导入号池，请取消分组和强制优先设置");
+  }
+  if (poolGroupIds === undefined) return { forcePriority };
+  if (!Array.isArray(poolGroupIds) || !poolGroupIds.length || poolGroupIds.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+    throw httpError(400, "请至少选择一个有效的号池分组");
+  }
+  return { poolGroupIds: [...new Set(poolGroupIds)], forcePriority };
+}
+
 async function startJob(email, credentials = {}, proxyUrl = null, options = {}) {
   const { loginMode, mailApiUrl, mailRequestBody, password, totpSecret } = normalizeLoginCredentials(credentials);
   await saveStoredLoginCredentials(email, { password, totpSecret, proxyUrl });
@@ -818,6 +832,8 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     lastOperationType: options.sessionOnly ? "session_only" : "initial_authorization",
     skipPool: options.skipPool === true || options.sessionOnly === true,
     sessionOnly: options.sessionOnly === true,
+    poolGroupIds: options.poolGroupIds,
+    forcePriority: options.forcePriority === true,
     sessionReady: false,
     completedAt: null,
     outputPath,
@@ -3939,6 +3955,8 @@ function publicJob(job) {
     id: job.id,
     email: job.email,
     skipPool: Boolean(job.skipPool),
+    poolGroupIds: job.poolGroupIds,
+    forcePriority: job.forcePriority === true,
     status: job.status,
     prompt: job.status === "queued"
       ? `排队中，前方还有 ${Math.max(0, getQueuePosition(job) - 1)} 条任务`
@@ -4415,6 +4433,8 @@ async function syncCompletedOutputs(force = false) {
           totpSecret: storedCredentials.totpSecret,
           ...restoredCredentialFlags(metadata, storedCredentials),
           skipPool: metadata.skip_pool === true,
+          poolGroupIds: metadata.pool_group_ids,
+          forcePriority: metadata.force_priority === true,
           mailApiUrl,
           mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
           proxyUrl: storedCredentials.proxyUrl,
@@ -4523,6 +4543,8 @@ async function syncCompletedOutputs(force = false) {
           totpSecret: storedCredentials.totpSecret,
           ...restoredCredentialFlags(metadata, storedCredentials),
           skipPool: metadata.skip_pool === true || metadata.session_only === true,
+          poolGroupIds: metadata.pool_group_ids,
+          forcePriority: metadata.force_priority === true,
           mailApiUrl,
           mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
           proxyUrl: storedCredentials.proxyUrl,
@@ -4624,6 +4646,8 @@ async function syncCompletedOutputs(force = false) {
           totpSecret: storedCredentials.totpSecret,
           ...restoredCredentialFlags(metadata, storedCredentials),
           skipPool: metadata.skip_pool === true || metadata.session_only === true,
+          poolGroupIds: metadata.pool_group_ids,
+          forcePriority: metadata.force_priority === true,
           mailApiUrl,
           mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
           proxyUrl: storedCredentials.proxyUrl,
@@ -5463,6 +5487,8 @@ async function saveJobMetadata(job) {
         last_error: job.lastError || null,
         result_saved: Boolean(job.resultSaved),
         skip_pool: Boolean(job.skipPool),
+        pool_group_ids: job.poolGroupIds,
+        force_priority: job.forcePriority === true,
         session_only: Boolean(job.sessionOnly),
         session_ready: Boolean(job.sessionReady),
         completed_at: job.completedAt || null,

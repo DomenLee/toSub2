@@ -17,10 +17,10 @@ const groups = [
   { id: 7, platform: "openai", status: "active", rate_multiplier: 3 },
   { id: 8, platform: "openai", status: "active", rate_multiplier: "invalid" },
 ];
-async function scenario({ renamed = false, previous = true, remote = "old", workspace = "workspace-a", groupResponse = groups, stale = false } = {}) {
+async function scenario({ renamed = false, previous = true, remote = "old", workspace = "workspace-a", groupResponse = groups, stale = false, poolGroupIds, forcePriority } = {}) {
   const directory = await fs.mkdtemp(path.join(root, "case-"));
-  const job = { id: crypto.randomUUID(), email: "new@example.invalid", emailRenamedFrom: renamed ? "old@example.invalid" : null, status: "completed", resultSaved: true, outputPath: path.join(directory, "oauth.json") };
-  const source = { name: job.email, platform: "openai", type: "oauth", credentials: { email: stale ? "old@example.invalid" : job.email, access_token: token(workspace), refresh_token: "FAKE_REFRESH" }, priority: 99, concurrency: 99, group_ids: [999], proxy_key: "ignored", proxy_id: 999, proxy_group_id: 999, extra: { openai_first_serve: { proxy_mode: "all" }, openai_oauth_responses_websockets_v2_mode: "first_serve", openai_oauth_responses_websockets_v2_enabled: true, responses_websockets_v2_enabled: true, openai_ws_enabled: true, codex_fingerprint_mode: "off", custom: "keep" } };
+  const job = { poolGroupIds, forcePriority, id: crypto.randomUUID(), email: "new@example.invalid", emailRenamedFrom: renamed ? "old@example.invalid" : null, status: "completed", resultSaved: true, outputPath: path.join(directory, "oauth.json") };
+  const source = { name: job.email, platform: "openai", type: "oauth", credentials: { email: stale ? "old@example.invalid" : job.email, access_token: token(workspace), refresh_token: "FAKE_REFRESH" }, priority: 99, force_priority: true, concurrency: 99, group_ids: [999], proxy_key: "ignored", proxy_id: 999, proxy_group_id: 999, extra: { openai_first_serve: { proxy_mode: "all" }, openai_oauth_responses_websockets_v2_mode: "first_serve", openai_oauth_responses_websockets_v2_enabled: true, responses_websockets_v2_enabled: true, openai_ws_enabled: true, codex_fingerprint_mode: "off", custom: "keep" } };
   await fs.writeFile(job.outputPath, JSON.stringify({ type: "sub2api-data", accounts: [source] }));
   const stateFile = path.join(directory, "state.json");
   if (previous) await fs.writeFile(stateFile, JSON.stringify({ [job.id]: { email: job.email, accountID: 42, workspaceID: "workspace-a", digest: "old-digest", status: "failed" } }));
@@ -45,6 +45,7 @@ async function scenario({ renamed = false, previous = true, remote = "old", work
 }
 function assertDefaults(account) {
   assert.equal(account.priority, 1);
+  assert.equal(account.force_priority, false);
   assert.equal(account.concurrency, 10);
   assert.deepEqual(account.group_ids, [1, 2, 7]);
   assert.equal(account.proxy_id, null);
@@ -72,10 +73,27 @@ try {
   await restored.sync(renamed.job, true);
   assert.equal(restored.status()[0].accountID, 77);
   assert.equal(renamed.calls.filter(call => call.endpoint === "/api/v1/admin/accounts").length, 1);
-  const existing = await scenario({ renamed: true, remote: "new" });
+  const options = await fresh.sync.poolGroups();
+  assert.deepEqual(options.map(group => group.id), [1, 2, 3, 7]);
+  assert.deepEqual(options.filter(group => group.defaultSelected).map(group => group.id), [1, 2, 7]);
+  const custom = await scenario({ previous: false, remote: "none", poolGroupIds: [3, 1, 3], forcePriority: true });
+  assert.deepEqual(custom.accounts[0].group_ids, [1, 3]);
+  assert.equal(custom.accounts[0].force_priority, true);
+  assert.equal(custom.accounts[0].priority, 1);
+  const priorityOnly = await scenario({ previous: false, remote: "none", forcePriority: true });
+  assert.equal(priorityOnly.accounts[0].force_priority, true);
+  assert.deepEqual(priorityOnly.accounts[0].group_ids, [1, 2, 7]);
+  for (const ids of [[], [1, 4], [5], [6], [8], [999]]) {
+    const invalid = await scenario({ previous: false, remote: "none", poolGroupIds: ids });
+    assert.equal(invalid.sync.status()[0].status, "failed");
+    assert.equal(invalid.accounts.length, 0, "invalid selection must not fall back to defaults");
+    if (ids.length) assert.ok(invalid.sync.status()[0].error.includes("#" + ids.at(-1)));
+  }
+  console.log("PASS: custom groups, force_priority, automatic defaults and stale selection rejection");
+  const existing = await scenario({ renamed: true, remote: "new", poolGroupIds: [3], forcePriority: true });
   assert.equal(existing.sync.status()[0].status, "synced");
   assert.equal(existing.accounts.length, 1);
-  for (const key of ["priority", "concurrency", "group_ids", "proxy_id", "extra"]) assert.deepEqual(existing.accounts[0][key], existing.before[key]);
+  for (const key of ["priority", "force_priority", "concurrency", "group_ids", "proxy_id", "extra"]) assert.deepEqual(existing.accounts[0][key], existing.before[key]);
   assert.equal(existing.calls.some(call => call.endpoint.includes("groups/all")), false);
   for (const options of [
     {},
