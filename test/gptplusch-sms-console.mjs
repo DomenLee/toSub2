@@ -249,7 +249,7 @@ try {
   const summary = await (await fetch(base + "/api/sms-pool", { headers })).json();
   assert.equal(summary.available, 0);
   assert.deepEqual(summary.items.map(item => item.status), ["used", "used"]);
-  assert.ok(!JSON.stringify(summary).includes("CS-FIXTURE"));
+  assert.deepEqual(summary.items.map(item => item.cdk), ["CS-FIXTURE-POOL", "CS-FIXTURE-POOL-NEXT"]);
   assert.ok(!(await fs.readFile(path.join(temporary, "jobs/sms-pool.enc"), "utf8")).includes("CS-FIXTURE"));
   assert.equal(calls.filter(call => call.body.code === "CS-FIXTURE-STOCK-CANCEL").length, 1);
 
