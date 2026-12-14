@@ -12,6 +12,7 @@ import { createServer as createViteServer } from "vite";
 import { emailChangeStatusText } from "./change-email.mjs";
 import { createCredentialStore } from "./credential-store.mjs";
 import { createEmailPool } from "./email-pool.mjs";
+import { createSmsPool } from "./sms-pool.mjs";
 import {
   fetchMailboxOtpCandidates,
   filterMailboxOtpCandidatesByRequestTime,
@@ -78,6 +79,7 @@ const OUTPUT_ROOT = path.resolve(
 const SUB2API_MONITOR_PATH = path.join(OUTPUT_ROOT, SUB2API_MONITOR_FILENAME);
 const credentialStore = createCredentialStore();
 const emailPool = createEmailPool({ filePath: path.join(OUTPUT_ROOT, "email-pool.json") });
+const smsPool = createSmsPool({ filePath: path.join(OUTPUT_ROOT, "sms-pool.enc"), claimsDirectory: path.join(OUTPUT_ROOT, "sms-cards") });
 const consoleToken = crypto.randomBytes(24).toString("base64url");
 const jobs = new Map();
 const deletedJobIds = new Set();
@@ -132,6 +134,7 @@ if (!Number.isInteger(requestedPort) || requestedPort < 1 || requestedPort > 655
 
 await fs.mkdir(OUTPUT_ROOT, { recursive: true });
 await loadSub2ApiMonitorConfiguration();
+if (GPTPLUSCH_SMS_AUTO) await smsPool.recover();
 await syncCompletedOutputs(true);
 scheduleQueuedJobs();
 scheduleSub2ApiMonitor();
@@ -224,6 +227,7 @@ async function handleApi(req, res, requestUrl) {
         smsProviders: publicSmsProviderDefinitions(),
         sms688Automatic: SMS688_AUTO,
         gptpluschSmsAutomatic: GPTPLUSCH_SMS_AUTO,
+        smsCdkPool: GPTPLUSCH_SMS_AUTO,
         queue: true,
         sourceExport: true,
         cancelAll: true,
@@ -244,6 +248,19 @@ async function handleApi(req, res, requestUrl) {
     return;
   }
 
+  if (GPTPLUSCH_SMS_AUTO && req.method === "GET" && requestUrl.pathname === "/api/sms-pool") {
+    sendJson(res, 200, await smsPool.summary());
+    return;
+  }
+  if (GPTPLUSCH_SMS_AUTO && req.method === "POST" && requestUrl.pathname === "/api/sms-pool/import") {
+    const body = await readJson(req);
+    const result = await smsPool.importText(body.text);
+    for (const job of jobs.values()) {
+      if (job.status === "phone" && ["idle", "pool_empty"].includes(job.smsStatus)) void acquirePoolNumber(job);
+    }
+    sendJson(res, 200, result);
+    return;
+  }
   if (req.method === "GET" && requestUrl.pathname === "/api/email-pool") {
     sendJson(res, 200, await emailPool.summary());
     return;
@@ -604,7 +621,7 @@ async function handleApi(req, res, requestUrl) {
     return;
   }
 
-  const match = /^\/api\/jobs\/([a-f0-9-]+)(?:\/(input|cancel|retry|regenerate|relogin|setup-2fa|add-password|change-email|logs|download|sms-number|luban-number))?$/.exec(requestUrl.pathname);
+  const match = /^\/api\/jobs\/([a-f0-9-]+)(?:\/(input|cancel|retry|regenerate|relogin|setup-2fa|add-password|change-email|logs|download|sms-number|sms-switch|luban-number))?$/.exec(requestUrl.pathname);
   if (!match) {
     sendJson(res, 404, { error: "Not found" });
     return;
@@ -625,17 +642,24 @@ async function handleApi(req, res, requestUrl) {
     await downloadResult(res, job);
     return;
   }
+  if (req.method === "POST" && action === "sms-switch") {
+    if (!GPTPLUSCH_SMS_AUTO || job.status !== "phone_otp" || job.smsStatus !== "error"
+      || !job.smsClient || (!job.smsCanSwitch && !job.smsRecoverSwitch)) throw httpError(409, "当前未等待换号，请刷新该账号状态");
+    void switchSmsNumber(job);
+    sendJson(res, 202, { job: publicJob(job) });
+    return;
+  }
   if (req.method === "POST" && ["sms-number", "luban-number"].includes(action)) {
     if (GPTPLUSCH_SMS_AUTO) {
       requireStage(job, "phone");
-      if (job.smsStatus === "requesting") throw httpError(409, "gptplusch 正在取号，请等待当前请求完成");
+      if (["requesting", "waiting_stock", "pool_checking", "switching"].includes(job.smsStatus)) throw httpError(409, "gptplusch 正在取号或等待库存，请勿重复提交");
       const body = await readJson(req);
       requireStage(job, "phone");
-      if (job.smsStatus === "requesting") throw httpError(409, "gptplusch 正在取号，请等待当前请求完成");
+      if (["requesting", "waiting_stock", "pool_checking", "switching"].includes(job.smsStatus)) throw httpError(409, "gptplusch 正在取号或等待库存，请勿重复提交");
       let cdk;
-      try { cdk = normalizeGptpluschCdk(body.cdk); }
+      try { cdk = body.pool === true ? null : normalizeGptpluschCdk(body.cdk); }
       catch (error) { throw httpError(400, error.message); }
-      void acquireSmsNumber(job, "gptplusch", { cdk }).catch(() => {});
+      void acquirePoolNumber(job, cdk);
       sendJson(res, 202, { job: publicJob(job) });
       return;
     }
@@ -2141,6 +2165,7 @@ function consumeOutput(job, rawText) {
   if (phoneNumberPromptIndex > phoneOtpPromptIndex) {
     stopMailPolling(job);
     setStage(job, "phone", GPTPLUSCH_SMS_AUTO ? "请输入 gptplusch 短效 CDK，自动获取手机号并绑定接码" : SMS688_AUTO ? "正在通过 SMS688 自动获取并填写手机号" : "请输入需要绑定的手机号");
+    if (GPTPLUSCH_SMS_AUTO && job.smsStatus === "idle") void acquirePoolNumber(job);
   } else if (phoneOtpPromptIndex > phoneNumberPromptIndex) {
     if (job.smsStatus !== "error") job.phoneError = null;
     setStage(
@@ -2486,9 +2511,88 @@ function acquireCustomSmsEntry(entries) {
   return entries[nextIndex];
 }
 
+async function acquirePoolNumber(job, manualCdk = null) {
+  if (!GPTPLUSCH_SMS_AUTO || job.status !== "phone" || !job.child || !["idle", "pool_empty", "error"].includes(job.smsStatus)) return;
+  const token = crypto.randomUUID();
+  job.smsPoolToken = token;
+  job.smsStatus = "pool_checking";
+  job.smsError = null;
+  touch(job);
+  let card;
+  try {
+    card = await smsPool.claim(job.id, job.email);
+    if (job.smsPoolToken !== token || job.status !== "phone" || !job.child) {
+      if (card) await smsPool.settle(card.id, job.id, "review");
+      return;
+    }
+    if (!card && !manualCdk) {
+      job.smsStatus = "pool_empty";
+      job.prompt = "CDK 池暂无可用卡，请输入 CDK 或向卡池导入";
+      return;
+    }
+    await acquireSmsNumber(job, "gptplusch", { cdk: card?.cdk || manualCdk, poolId: card?.id });
+  } catch (error) {
+    if (card) await smsPool.settle(card.id, job.id, "review").catch(() => {});
+    if (job.smsPoolToken === token && job.status === "phone") {
+      job.smsStatus = "error";
+      job.smsError = safeSmsProviderError(error);
+    }
+  } finally { if (job.smsPoolToken === token) job.smsPoolToken = null; touch(job); }
+}
+
+function settleSmsPool(job, status) {
+  const id = job.smsPoolId;
+  job.smsPoolId = null;
+  if (!id) return;
+  void smsPool.settle(id, job.id, status).catch(() => {
+    job.smsError = "CDK 池状态保存失败，该卡仍保留占用，请管理员核对卡池后重试";
+    touch(job);
+  });
+}
+
+async function switchSmsNumber(job) {
+  const client = job.smsClient;
+  const token = crypto.randomUUID();
+  const orderId = job.smsOrderId;
+  job.smsSwitchToken = token;
+  job.smsStatus = "switching";
+  job.smsCanSwitch = false;
+  job.smsRecoverSwitch = false;
+  job.smsError = null;
+  stopSmsPolling(job);
+  touch(job);
+  const current = () => job.smsSwitchToken === token && job.smsClient === client && job.child && !shuttingDown;
+  try {
+    const order = await client.switchNumber(orderId);
+    if (!current() || job.status !== "phone_otp") return;
+    if (order.received) {
+      job.smsStatus = "number_acquired";
+      void beginSmsPolling(job);
+      return;
+    }
+    await submitJobInput(job, { action: "change_phone" }, { source: "sms-provider", preserveSms: true });
+    const deadline = Date.now() + 10_000;
+    while (current() && job.status === "working" && Date.now() < deadline) await delay(50);
+    if (!current()) return;
+    if (job.status !== "phone") throw new Error("授权会话未返回手机号步骤，请取消后重新授权");
+    job.smsNumber = order.number;
+    job.smsLastSubmittedCode = null;
+    job.smsStatus = "number_acquired";
+    await saveJobMetadata(job);
+    if (!current() || job.status !== "phone") return;
+    await submitJobInput(job, { action: "phone", value: order.number }, { source: "sms-provider" });
+  } catch (error) {
+    if (!current()) return;
+    job.smsStatus = "error";
+    job.smsCanSwitch = error.canSwitch === true;
+    job.smsRecoverSwitch = error.recoverSwitch === true;
+    job.smsError = safeSmsProviderError(error);
+  } finally { if (job.smsSwitchToken === token) job.smsSwitchToken = null; touch(job); }
+}
+
 async function acquireSmsNumber(job, providerId, config) {
   requireStage(job, "phone");
-  if (job.smsStatus === "requesting") throw httpError(409, "正在获取手机号，请不要重复提交");
+  if (["requesting", "waiting_stock", "switching"].includes(job.smsStatus)) throw httpError(409, "正在获取手机号，请不要重复提交");
 
   let smsClient;
   try {
@@ -2499,6 +2603,13 @@ async function acquireSmsNumber(job, providerId, config) {
       sms688ApiBase: process.env.SMS688_API_BASE,
       gptpluschSmsApiBase: process.env.GPTPLUSCH_SMS_API_BASE,
       claimGptpluschCdk: (cdk) => claimGptpluschCdk(path.join(OUTPUT_ROOT, "sms-cards"), cdk),
+      onStockWait: (nextRetryAt) => {
+        if (job.smsClient !== smsClient || job.status !== "phone" || !job.child) return;
+        job.smsStatus = nextRetryAt ? "waiting_stock" : "requesting";
+        job.smsNextRetryAt = nextRetryAt;
+        job.smsError = null;
+        touch(job);
+      },
     });
   } catch (error) {
     if (["sms688", "gptplusch"].includes(providerId)) {
@@ -2515,6 +2626,7 @@ async function acquireSmsNumber(job, providerId, config) {
 
   releaseSmsNumber(job, "idle");
   job.smsClient = smsClient;
+  job.smsPoolId = config?.poolId || null;
   job.smsProviderId = smsClient.id;
   job.smsProviderName = smsClient.name;
   job.smsServiceLabel = smsClient.serviceLabel;
@@ -2534,6 +2646,7 @@ async function acquireSmsNumber(job, providerId, config) {
     job.smsStatus = "number_acquired";
     job.smsError = null;
     await saveJobMetadata(job);
+    if (job.status !== "phone" || !job.child || job.smsClient !== smsClient) return;
     appendJobLog(job, `[sms] 已从 ${smsClient.name} 获取手机号并提交，等待短信发送结果。\n`);
     await submitJobInput(job, { action: "phone", value: order.number }, { source: "sms-provider" });
   } catch (error) {
@@ -2547,6 +2660,8 @@ async function acquireSmsNumber(job, providerId, config) {
       job.smsStatus = "error";
       job.smsError = safeSmsProviderError(error, smsClient.apiKey);
       if (!order) job.smsClient = null;
+      job.smsNextRetryAt = null;
+      settleSmsPool(job, "review");
       touch(job);
     }
     if (error?.status) throw error;
@@ -2604,12 +2719,14 @@ async function beginSmsPolling(job) {
           return;
         }
         job.smsStatus = "waiting_sms";
+        job.smsCanSwitch = result.canSwitch === true;
         job.smsError = null;
       } catch (error) {
         if (job.smsPollToken !== pollToken) return;
         if (error?.terminal) {
           job.smsStatus = "error";
-          job.smsError = `${safeSmsProviderError(error)}，${SMS_AUTO ? `请在 ${SMS_AUTO_NAME} 核对接码状态后取消并重新授权` : "可以手动输入验证码或更换手机号"}`;
+          job.smsCanSwitch = error.canSwitch === true;
+          job.smsError = error.canSwitch ? safeSmsProviderError(error) : `${safeSmsProviderError(error)}，${SMS_AUTO ? `请在 ${SMS_AUTO_NAME} 核对接码状态后取消并重新授权` : "可以手动输入验证码或更换手机号"}`;
           touch(job);
           return;
         }
@@ -2624,7 +2741,7 @@ async function beginSmsPolling(job) {
 
     if (job.smsPollToken === pollToken && job.status === "phone_otp") {
       job.smsStatus = "error";
-      job.smsError = SMS_AUTO ? `等待 ${SMS_AUTO_NAME} 短信超时，请在平台核对接码状态后取消并重新授权` : "等待平台短信超时，可以手动输入验证码或更换手机号";
+      job.smsError = job.smsCanSwitch ? "等待短信超时，可使用原 CDK 换号继续" : SMS_AUTO ? `等待 ${SMS_AUTO_NAME} 短信超时，请在平台核对接码状态后取消并重新授权` : "等待平台短信超时，可以手动输入验证码或更换手机号";
       touch(job);
     }
   } finally {
@@ -2640,6 +2757,12 @@ function stopSmsPolling(job) {
 }
 
 function releaseSmsNumber(job, nextStatus = "idle", errorMessage = null) {
+  settleSmsPool(job, "review");
+  job.smsPoolToken = null;
+  job.smsSwitchToken = null;
+  job.smsCanSwitch = false;
+  job.smsRecoverSwitch = false;
+  job.smsNextRetryAt = null;
   const requestId = job.smsOrderId;
   const smsClient = job.smsClient;
   const providerName = job.smsProviderName || smsClient?.name || "接码平台";
@@ -2672,6 +2795,9 @@ function completeSmsNumber(job) {
   const requestId = job.smsOrderId;
   const smsClient = job.smsClient;
   if (!requestId || !smsClient) return;
+  settleSmsPool(job, "used");
+  job.smsCanSwitch = false;
+  job.smsRecoverSwitch = false;
   stopSmsPolling(job);
   job.smsOrderId = null;
   job.smsClient = null;
@@ -2704,6 +2830,12 @@ function newSmsState() {
     smsError: null,
     smsPollToken: null,
     smsLastSubmittedCode: null,
+    smsPoolId: null,
+    smsPoolToken: null,
+    smsSwitchToken: null,
+    smsCanSwitch: false,
+    smsRecoverSwitch: false,
+    smsNextRetryAt: null,
   };
 }
 
@@ -2712,6 +2844,7 @@ function restoredSmsState(metadata = {}) {
   const number = metadata.sms_number || metadata.luban_number;
   if (!orderId || !number) return newSmsState();
   return {
+    ...newSmsState(),
     smsProviderId: metadata.sms_provider_id || "luban",
     smsProviderName: metadata.sms_provider_name || (metadata.sms_provider_id === "smsbower" ? "SMSBower" : "LubanSMS"),
     smsServiceLabel: metadata.sms_service_label || metadata.luban_service_id || null,
@@ -2826,7 +2959,7 @@ async function submitJobInput(job, body, options = {}) {
   } else if (action === "change_phone") {
     requireStage(job, "phone_otp");
     const preservedPhoneError = options.preservePhoneError ? job.phoneError : null;
-    releaseSmsNumber(
+    if (!options.preserveSms) releaseSmsNumber(
       job,
       options.preservePhoneError ? "error" : "idle",
       options.preservePhoneError ? preservedPhoneError : null,
@@ -3648,6 +3781,9 @@ function publicJob(job) {
     smsServiceLabel: job.smsServiceLabel,
     smsStatus: job.smsStatus,
     smsError: job.smsError,
+    smsCanSwitch: job.smsStatus === "error" && job.status === "phone_otp" && Boolean(job.smsClient && job.smsCanSwitch),
+    smsRecoverSwitch: job.smsStatus === "error" && job.status === "phone_otp" && Boolean(job.smsClient && job.smsRecoverSwitch),
+    smsNextRetryAt: job.smsNextRetryAt || null,
     securityCheckRequired: Boolean(job.securityCheckRequired),
     canRetry: ["failed", "canceled", "reauth_required", "resume_available"].includes(job.status),
     canResume: job.status === "resume_available",

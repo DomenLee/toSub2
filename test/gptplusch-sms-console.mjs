@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
@@ -10,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "tosub2-gptplusch-"));
+await fs.writeFile(path.join(temporary, "key"), crypto.randomBytes(32).toString("hex"), { mode: 0o600 });
 const calls = [];
 const cards = new Map();
 const secrets = [];
@@ -30,9 +32,14 @@ const sms = http.createServer(async (req, res) => {
   res.setHeader("content-type", "application/json");
   if (action === "redeem") {
     if (body.code === "fixture-unknown") { req.socket.destroy(); return; }
+    if (/STOCK/.test(body.code) && (body.code.includes("CANCEL") || calls.filter(call => call.body.code === body.code).length === 1)) {
+      res.statusCode = 503;
+      res.end(JSON.stringify({ code: "SMS_NO_AVAILABLE_NUMBERS" }));
+      return;
+    }
     const ticket = `private-ticket-${cards.size + 1}`;
     const direct = body.code.startsWith("CS-");
-    const card = { ticket, cdk: body.code, direct, reads: 0, status: direct ? "WAITING_SMS" : "READY" };
+    const card = { ticket, cdk: body.code, direct, attempt: 1, phone: waiting.phone, reads: 0, status: direct ? "WAITING_SMS" : "READY" };
     cards.set(ticket, card);
     secrets.push(body.code, ticket);
     if (body.code === "fixture-cancel-pending") await new Promise(resolve => { releaseRedeem = resolve; });
@@ -44,6 +51,14 @@ const sms = http.createServer(async (req, res) => {
   if (action === "start") {
     assert.equal(card.direct, false, "CS must not start separately");
     card.status = "WAITING_SMS";
+  } else if (action === "switch") {
+    assert.equal(body.expectedPhone, card.phone);
+    assert.equal(body.expectedAttempt, card.attempt);
+    assert.match(card.cdk, /SWITCH/);
+    card.attempt++;
+    card.phone = "+60199999999";
+    card.reads = 0;
+    card.status = "WAITING_SMS";
   } else if (action === "cancel") {
     assert.equal(card.direct, false, "CS has no cancel API");
     card.status = "CANCELLED";
@@ -51,16 +66,17 @@ const sms = http.createServer(async (req, res) => {
     assert.equal(action, "status");
     if (card.status === "WAITING_SMS") {
       card.reads++;
-      if (/expired/i.test(card.cdk) && card.reads >= 2) card.status = "EXPIRED";
+      if (/SWITCH/.test(card.cdk) && card.attempt === 1 && card.reads >= 2) card.status = "FAILED";
+      else if (/expired/i.test(card.cdk) && card.reads >= 2) card.status = "EXPIRED";
       else if (!/cancel|expired/i.test(card.cdk) && card.reads >= 2) card.status = "CODE_RECEIVED";
     }
   }
-  res.end(JSON.stringify({ ...waiting, status: card.status, code: card.status === "CODE_RECEIVED" ? "654321" : "", ...(card.direct ? { mode: "direct", attempt: 1 } : {}) }));
+  res.end(JSON.stringify({ ...waiting, phone: card.phone, status: card.status, code: card.status === "CODE_RECEIVED" ? "654321" : "", ...(card.direct ? { mode: "direct", attempt: card.attempt, canSwitch: card.status === "FAILED", remainingSwitches: 2 } : {}) }));
 });
 await new Promise(resolve => sms.listen(0, "127.0.0.1", resolve));
 
 async function until(check, detail = () => "") {
-  const deadline = Date.now() + 20000;
+  const deadline = Date.now() + 50000;
   while (Date.now() < deadline) {
     if (await check()) return;
     await delay(25);
@@ -77,6 +93,7 @@ async function start(legacyAutomatic = "") {
     cwd: root, env: {
       ...process.env, TOSUB2_SMS_PROVIDER: "", TOSUB2_SMS688_AUTO: legacyAutomatic,
       ONBOARDING_OUTPUT_ROOT: path.join(temporary, "jobs"),
+      CREDENTIAL_KEY_FILE: path.join(temporary, "key"),
       TOSUB2_MAC_CREDENTIAL_ROOT: path.join(temporary, "credentials"),
       ONBOARDING_PROTOCOL_SCRIPT: path.join(root, "test/mock-gptplusch-protocol.mjs"),
       GPTPLUSCH_SMS_API_BASE: `http://127.0.0.1:${sms.address().port}/`,
@@ -112,11 +129,11 @@ async function job(id, check) {
   }, () => JSON.stringify(last));
   return last;
 }
-async function create(name) {
+async function create(name, automatic = false) {
   const response = await post("/api/jobs", { email: `${name}@example.invalid` });
   assert.equal(response.status, 201, await response.clone().text());
   const id = (await response.json()).job.id;
-  await job(id, value => value.status === "phone");
+  await job(id, value => automatic || (value.status === "phone" && value.smsStatus === "pool_empty"));
   return id;
 }
 async function submit(id, cdk) {
@@ -172,6 +189,45 @@ try {
   assert.equal(calls.filter(call => call.body.code === "fixture-unknown").length, 1, "unknown redemption must not be repeated");
   await post(`/api/jobs/${uncertain}/cancel`);
 
+  const stock = await create("stock");
+  await submit(stock, "CS-FIXTURE-STOCK");
+  const stockWait = await job(stock, value => value.smsStatus === "waiting_stock");
+  assert.ok(stockWait.smsNextRetryAt > Date.now());
+  assert.equal((await post(`/api/jobs/${stock}/sms-number`, { cdk: "CS-OTHER" })).status, 409);
+  await job(stock, value => value.status === "completed");
+  const stockCalls = calls.filter(call => call.body.code === "CS-FIXTURE-STOCK");
+  assert.equal(stockCalls.length, 2);
+  assert.ok(stockCalls[1].at - stockCalls[0].at >= 29900);
+
+  const stockCancel = await create("stock-cancel");
+  await submit(stockCancel, "CS-FIXTURE-STOCK-CANCEL");
+  await job(stockCancel, value => value.smsStatus === "waiting_stock");
+  await post(`/api/jobs/${stockCancel}/cancel`);
+
+  const switchJob = await create("switch");
+  await submit(switchJob, "CS-FIXTURE-SWITCH");
+  await job(switchJob, value => value.smsCanSwitch === true);
+  assert.equal((await post(`/api/jobs/${switchJob}/sms-switch`)).status, 202);
+  assert.equal((await post(`/api/jobs/${switchJob}/sms-switch`)).status, 409);
+  const changed = await job(switchJob, value => value.status === "completed");
+  assert.equal(changed.currentPhone, "+60199999999");
+  assert.equal(calls.filter(call => call.body.code === "CS-FIXTURE-SWITCH").length, 1);
+  assert.equal(calls.filter(call => call.action === "switch").length, 1);
+
+  const poolJob = await create("pool");
+  assert.equal((await fetch(base + "/api/sms-pool")).status, 403);
+  const imported = await post("/api/sms-pool/import", { text: "CS-FIXTURE-POOL\nCS-FIXTURE-POOL-NEXT" });
+  assert.equal(imported.status, 200);
+  await job(poolJob, value => value.status === "completed");
+  const nextPoolJob = await create("pool-next", true);
+  await job(nextPoolJob, value => value.status === "completed");
+  const summary = await (await fetch(base + "/api/sms-pool", { headers })).json();
+  assert.equal(summary.available, 0);
+  assert.deepEqual(summary.items.map(item => item.status), ["used", "used"]);
+  assert.ok(!JSON.stringify(summary).includes("CS-FIXTURE"));
+  assert.ok(!(await fs.readFile(path.join(temporary, "jobs/sms-pool.enc"), "utf8")).includes("CS-FIXTURE"));
+  assert.equal(calls.filter(call => call.body.code === "CS-FIXTURE-STOCK-CANCEL").length, 1);
+
   await stop();
   await start("true");
   const duplicate = await create("duplicate");
@@ -185,7 +241,7 @@ try {
     secrets.forEach(secret => assert.ok(!text.includes(secret), `secret leaked to ${file}`));
   }
   secrets.forEach(secret => assert.ok(!logs.includes(secret)));
-  console.log("PASS: gptplusch default, authenticated CDK input, automatic binding, CS compatibility, cancellation, terminal errors, redaction and restart duplicate protection");
+  console.log("PASS: pool auto claim/import wake-up, 30s stock retry/cancel, same-ticket switch, gptplusch default, authenticated CDK input, automatic binding, CS compatibility, cancellation, terminal errors, redaction and restart duplicate protection");
 } finally {
   await stop();
   await new Promise(resolve => sms.close(resolve));

@@ -14,18 +14,34 @@ export async function testGptpluschSmsUI(directory) {
   const document = dom.window.document;
   const job = {
     id: "11111111-1111-4111-8111-111111111111", email: "cdk@example.invalid",
-    status: "phone", smsStatus: "idle", createdAt: new Date().toISOString(), attempt: 1,
+    status: "phone", smsStatus: "pool_empty", createdAt: new Date().toISOString(), attempt: 1,
   };
   const submissions = [];
+  let switches = 0;
+  const poolImports = [];
   let refreshes = 0;
   let succeed = false;
   dom.window.fetch = async (endpoint, options = {}) => {
     let data = {};
     if (endpoint === "/api/auth/session") data = { username: "admin", token: "FIXTURE", expiresIn: 1800000 };
-    else if (endpoint === "/api/bootstrap") data = { token: "FIXTURE", features: { gptpluschSmsAutomatic: true, emailChange: true } };
+    else if (endpoint === "/api/bootstrap") data = { token: "FIXTURE", features: { gptpluschSmsAutomatic: true, smsCdkPool: true, emailChange: true } };
     else if (endpoint === "/api/jobs/query" || String(endpoint).startsWith("/api/jobs?")) { refreshes++; data = {
       jobs: [job], stats: { active: 1, waiting: 1 }, pagination: { page: 1, totalPages: 1, total: 1 },
     }; }
+    else if (endpoint === "/api/sms-pool") data = { available: 1, items: [{ id: "fixture", tail: "ABCD", status: "available" }] };
+    else if (endpoint === "/api/sms-pool/import") {
+      poolImports.push(JSON.parse(options.body));
+      data = { available: 1, added: 1, duplicate: 0, errors: [{ line: 2, error: "卡密格式无效，请检查该行" }], items: [{ id: "fixture", tail: "ABCD", status: "available" }] };
+    }
+    else if (String(endpoint).endsWith("/sms-switch")) {
+      switches++;
+      assert.deepEqual(JSON.parse(options.body), { pool: true });
+      job.smsStatus = "switching";
+      job.smsCanSwitch = false;
+      job.smsRecoverSwitch = false;
+      job.smsError = null;
+      data = { job };
+    }
     else if (endpoint === "/api/email-pool") data = { items: [{ email: "pool@example.invalid", status: "available" }], available: 1 };
     else if (endpoint === "/api/auto-sync") data = { items: [], repair: { enabled: false } };
     else if (String(endpoint).endsWith("/sms-number")) {
@@ -113,6 +129,14 @@ export async function testGptpluschSmsUI(directory) {
     }
     await until(() => !input());
     assert.equal(button(), null, "no duplicate submit while acquiring number");
+    job.smsStatus = "waiting_stock";
+    job.smsNextRetryAt = Date.now() + 30000;
+    await until(() => document.querySelector(".sms-status")?.textContent.includes("秒后自动重试"));
+    assert.equal(input(), null, "shortage keeps the existing card and hides manual input");
+    assert.ok([...document.querySelectorAll("button")].some(button => /取消/.test(button.textContent) || /取消/.test(button.title)));
+    job.smsStatus = "pool_checking";
+    await until(() => document.querySelector(".sms-status")?.textContent.includes("领取可用卡"));
+    assert.equal(input(), null);
     job.status = "phone_otp";
     job.smsStatus = "waiting_sms";
     job.smsProviderName = "gptplusch";
@@ -131,6 +155,32 @@ export async function testGptpluschSmsUI(directory) {
       assert.equal(text.split("gptplusch：").length - 1, 1, "provider appears once, including restored legacy errors");
       assert.ok(text.includes(job.email), "error identifies the affected account");
     }
+    job.smsCanSwitch = true;
+    job.smsError = "等待短信超时，可使用原 CDK 换号继续";
+    const findButton = label => [...document.querySelectorAll("button")].find(button => button.textContent === label);
+    await until(() => findButton("换号继续（原 CDK）"));
+    findButton("换号继续（原 CDK）").click();
+    await until(() => switches === 1 && document.querySelector(".sms-status")?.textContent.includes("正在使用原 CDK"));
+    assert.equal(input(), null);
+    job.smsStatus = "error";
+    job.smsRecoverSwitch = true;
+    await until(() => findButton("查询换号结果"));
+    findButton("查询换号结果").click();
+    await until(() => switches === 2);
+    assert.equal(submissions.length, 2, "switch must not submit a new CDK");
+    findButton("接码 CDK 池").click();
+    await until(() => document.querySelector("#sms-pool-import"));
+    await until(() => document.body.textContent.includes("••••ABCD"));
+    const area = document.querySelector("#sms-pool-import");
+    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value").set.call(area, "CS-PRIVATE-ABCD\nbad card");
+    area.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await until(() => !findButton("导入 CDK").disabled);
+    findButton("导入 CDK").click();
+    await until(() => poolImports.length === 1 && area.value === "");
+    assert.match(document.querySelector('[role="dialog"]').textContent, /第 2 行.*检查/);
+    assert.ok(!document.body.textContent.includes("CS-PRIVATE"));
+    [...document.querySelector('[role="dialog"]').querySelectorAll("button")].find(button => button.textContent === "关闭").click();
+    await until(() => !document.querySelector("#sms-pool-import"));
     [...document.querySelectorAll("nav button")].find(button => button.textContent.trim() === "邮箱池").click();
     const poolSearch = () => document.querySelector('[aria-label="搜索邮箱或换绑账号"]');
     await until(poolSearch);
@@ -142,6 +192,6 @@ export async function testGptpluschSmsUI(directory) {
     await until(() => !document.body.textContent.includes("pool@example.invalid"));
     fill(poolSearch(), "");
     await until(() => document.body.textContent.includes("pool@example.invalid"));
-    console.log("PASS: autofill rejected across polling, intentional typing/paste/IME/clear preserved, task/pool search and CDK forms isolated, SMS binding and error display preserved");
+    console.log("PASS: autofill rejected across polling, intentional typing/paste/IME/clear preserved, task/pool search and CDK forms isolated, SMS binding/error display, shortage countdown, same-card switch and encrypted pool import controls");
   } finally { dom.window.close(); }
 }

@@ -116,6 +116,7 @@ function App() {
   const [stats, setStats] = useState({ active: 0, queued: 0, completed: 0 });
   const [smsSettings, setSmsSettings] = useState(readSmsProviderSettings);
   const [smsSettingsOpen, setSmsSettingsOpen] = useState(false);
+  const [smsPoolOpen, setSmsPoolOpen] = useState(false);
   const [smsSettingsDraft, setSmsSettingsDraft] = useState(readSmsProviderSettings);
   const [smsSettingsError, setSmsSettingsError] = useState("");
   const [smsNumberOptions, setSmsNumberOptions] = useState([]);
@@ -942,6 +943,7 @@ function App() {
             setScreen(key);
             if (key === "pool") refreshEmailPool();
           }}>{title}</button>)}</nav>
+        {features.smsCdkPool && <button type="button" className="cancel-button" disabled={!token} onClick={() => setSmsPoolOpen(true)}>接码 CDK 池</button>}
         <Profile />
       </header>
 
@@ -1597,6 +1599,7 @@ function App() {
           </form>
         </div>
       )}
+      {smsPoolOpen && <SmsPool token={token} onClose={() => setSmsPoolOpen(false)} />}
       {emailPoolOpen && (
         <Dialog
           title="导入邮箱"
@@ -2059,6 +2062,17 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
     }
   }
 
+  async function smsAction(action) {
+    if (submitting) return;
+    setSubmitting(true);
+    setInputError("");
+    try {
+      await apiFetch(token, `/api/jobs/${job.id}/${action}`, { method: "POST", body: JSON.stringify({ pool: true }) });
+    } catch (error) {
+      setInputError(`${job.email}：${error.message}，请刷新当前账号状态后重试`);
+    } finally { setSubmitting(false); }
+  }
+
   async function download() {
     try {
       const response = await fetch(`/api/jobs/${job.id}/download`, {
@@ -2073,7 +2087,7 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
 
   const operationAt = job.lastOperationAt || job.createdAt;
   const operationTime = journalTime(operationAt);
-  const automaticPhone = (sms688Automatic || gptpluschSmsAutomatic) && ["phone", "phone_otp"].includes(job.status);
+  const automaticPhone = (sms688Automatic || gptpluschSmsAutomatic) && (["phone", "phone_otp"].includes(job.status) || job.smsStatus === "switching");
   const inputConfig = automaticPhone ? null : getInputConfig(job.status, job.currentPhone);
 
   return (
@@ -2150,7 +2164,7 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
         )}
         {automaticPhone && gptpluschSmsAutomatic && (
           <form className="inline-entry" aria-label="gptplusch 自动手机号验证" autoComplete="off" onSubmit={event => { event.preventDefault(); if (job.status === "phone") void requestSmsNumber(); }}>
-            {job.status === "phone" && job.smsStatus !== "requesting" ? (
+            {job.status === "phone" && job.smsStatus === "pool_empty" ? (
               <>
                 <div className="compact-input">
                   <Smartphone size={15} />
@@ -2171,9 +2185,11 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
                 <button type="submit" className="platform-number-button" disabled={submitting || !smsCdk.trim()}>
                   {submitting ? <LoaderCircle className="spin" size={15} /> : <PhoneIncoming size={15} />}取号并绑定
                 </button>
-                <span>提交 CDK 后自动取号、查收验证码并绑定当前账号。</span>
+                <span>CDK 池暂无可用卡；输入 CDK 后自动取号并绑定当前账号。</span>
               </>
             ) : <span>{job.smsStatus === "error" ? "自动验证已暂停，请按当前账号提示处理或取消任务。" : "gptplusch 正在自动取号、查收验证码并提交验证。"}</span>}
+            {job.smsStatus === "error" && job.status === "phone" && <button type="button" className="platform-number-button" disabled={submitting} onClick={() => smsAction("sms-number")}>重试从 CDK 池取卡</button>}
+            {job.smsStatus === "error" && (job.smsCanSwitch || job.smsRecoverSwitch) && <button type="button" className="platform-number-button" disabled={submitting} onClick={() => smsAction("sms-switch")}>{job.smsRecoverSwitch ? "查询换号结果" : "换号继续（原 CDK）"}</button>}
           </form>
         )}
         {automaticPhone && !gptpluschSmsAutomatic && (
@@ -2496,6 +2512,10 @@ function smsStatusText(job) {
     return `${prefix}${message}`;
   }
   return {
+    pool_checking: "正在从 CDK 池领取可用卡",
+    pool_empty: "CDK 池暂无可用卡，请输入 CDK 或向卡池导入",
+    waiting_stock: `${providerName}：暂无可用号码，${Math.max(0, Math.ceil((Number(job.smsNextRetryAt) - Date.now()) / 1000))} 秒后自动重试，可取消任务停止`,
+    switching: `${providerName}：正在使用原 CDK 换号并继续验证`,
     requesting: `${providerName}：正在获取手机号`,
     number_acquired: `${providerName}：已获取手机号，正在发送验证码`,
     waiting_sms: `${providerName}：验证码已发送，正在等待短信`,
@@ -2880,3 +2900,51 @@ function mergeJobs(...groups) {
 const appRoot = globalThis.__chatgptOnboardingRoot || createRoot(document.getElementById("root"));
 globalThis.__chatgptOnboardingRoot = appRoot;
 appRoot.render(<App />);
+
+
+function SmsPool({ token, onClose }) {
+  const [pool, setPool] = useState(null);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    apiFetch(token, "/api/sms-pool", { signal: controller.signal }).then(data => { if (!controller.signal.aborted) setPool(data); }).catch(error => {
+      if (!controller.signal.aborted) setError(`CDK 池读取失败：${error.message}，请重新打开卡池重试`);
+    });
+    return () => controller.abort();
+  }, [token]);
+  async function submit(event) {
+    event.preventDefault();
+    if (busy || !text.trim()) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const data = await apiFetch(token, "/api/sms-pool/import", { method: "POST", body: JSON.stringify({ text }) });
+      setPool(data);
+      setText("");
+      setNotice(`已导入 ${data.added} 张，重复 ${data.duplicate} 张`);
+      setError((data.errors || []).map(item => `第 ${item.line} 行：${item.error}`).join("；"));
+    } catch (error) { setError(`CDK 导入失败：${error.message}，请检查后重新提交`); }
+    finally { setBusy(false); }
+  }
+  async function refresh() {
+    if (busy) return;
+    setBusy(true);
+    try { setPool(await apiFetch(token, "/api/sms-pool")); }
+    catch (error) { setError(`CDK 池刷新失败：${error.message}，请重试`); }
+    finally { setBusy(false); }
+  }
+  const labels = { available: "可用", assigned: "占用中", used: "已使用", review: "待核对" };
+  return <Dialog title="接码 CDK 池" subtitle={pool ? Object.entries(labels).map(([state, label]) => `${label} ${pool.items.filter(item => item.status === state).length}`).join(" · ") : "正在读取卡池"} busy={busy} onClose={onClose} onSubmit={submit} initialFocus="#sms-pool-import">
+    <label htmlFor="sms-pool-import">批量导入 CDK（每行一张）</label>
+    <textarea id="sms-pool-import" rows={5} value={text} onChange={event => setText(event.target.value)} autoComplete="off" spellCheck={false} data-lpignore="true" data-1p-ignore="true" disabled={busy} />
+    <p className="dialog-hint">任务需要手机号时自动领取一张可用卡，无可用卡时才需手动输入。缺货重试和换号沿用原卡。待核对卡请到平台确认，不自动重复分配。</p>
+    {error && <p className="row-error" role="alert">{error}</p>}
+    {notice && <p role="status">{notice}</p>}
+    {pool && <div style={{ maxHeight: "240px", overflow: "auto" }}><table><thead><tr><th>卡密尾号</th><th>状态</th><th>绑定账号</th></tr></thead><tbody>{pool.items.map(item => <tr key={item.id}><td>••••{item.tail}</td><td>{labels[item.status]}</td><td>{item.email || "—"}</td></tr>)}</tbody></table></div>}
+    <div className="dialog-actions"><button type="button" className="cancel-button" disabled={busy} onClick={refresh}>刷新卡池</button><button type="submit" className="primary-button" disabled={busy || !text.trim()}>{busy ? "导入中…" : "导入 CDK"}</button></div>
+  </Dialog>;
+}
