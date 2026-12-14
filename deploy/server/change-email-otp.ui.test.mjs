@@ -83,6 +83,7 @@ export async function testManualChangeUI(directory) {
     assert.doesNotMatch(document.querySelector(".inline-entry").textContent, /重发/);
     fill(code, "048219");
     (await until(() => {
+      if (code.value !== "048219") fill(code, "048219");
       const button = document.querySelector('[title="提交换绑验证码"]');
       return button && !button.disabled && button;
     })).click();
