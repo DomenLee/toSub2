@@ -15,6 +15,7 @@ services:
     environment:
       TOSUB2_SMS_PROVIDER: "${TOSUB2_SMS_PROVIDER:-gptplusch}"
       TOSUB2_AUTO_REAUTH: "${TOSUB2_AUTO_REAUTH:-false}"
+      TOSUB2_MAX_ACTIVE_JOBS: "${TOSUB2_MAX_ACTIVE_JOBS:-4}"
     ports:
       - "127.0.0.1:4399:4399"
     tmpfs:

@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const API_BASE = "https://api.gptplusch.store/api/sms/";
+const SESSION_AAD = Buffer.from("tosub2.gptplusch-sms-session.v1");
 const ENDED = new Set(["CANCELLED", "EXPIRED", "FAILED"]);
 const ERRORS = {
   REDEEM_CODE_NOT_FOUND: "CDK 不存在，请检查输入",
@@ -24,7 +25,7 @@ const ERRORS = {
 
 export class GptpluschSmsError extends Error {
   constructor(message, options = {}) {
-    super(`gptplusch：${message}`);
+    super(message);
     this.name = "GptpluschSmsError";
     this.terminal = options.terminal ?? true;
     this.retryAfterMs = options.retryAfterMs || 0;
@@ -55,8 +56,100 @@ export async function claimGptpluschCdk(directory, code) {
   }
 }
 
+async function resolveSessionEncryptionKey(rootDirectory, createIfMissing = false) {
+  const keyPath = process.env.CREDENTIAL_KEY_FILE || "/run/secrets/credential-key";
+  try {
+    const key = Buffer.from((await fs.readFile(keyPath, "utf8")).trim(), "hex");
+    if (key.length === 32) return key;
+  } catch {}
+  if (!rootDirectory) return null;
+  const fallbackKeyPath = path.join(rootDirectory, ".sms-session.key");
+  try {
+    const key = Buffer.from((await fs.readFile(fallbackKeyPath, "utf8")).trim(), "hex");
+    if (key.length === 32) return key;
+  } catch (error) {
+    if (!createIfMissing || error?.code !== "ENOENT") return null;
+  }
+  if (!createIfMissing) return null;
+  await fs.mkdir(rootDirectory, { recursive: true, mode: 0o700 });
+  const generated = crypto.randomBytes(32);
+  try {
+    await fs.writeFile(fallbackKeyPath, `${generated.toString("hex")}\n`, { flag: "wx", mode: 0o600 });
+    return generated;
+  } catch (error) {
+    if (error?.code === "EEXIST") {
+      const key = Buffer.from((await fs.readFile(fallbackKeyPath, "utf8")).trim(), "hex");
+      return key.length === 32 ? key : null;
+    }
+    return null;
+  }
+}
+
+export async function saveGptpluschSession(filePath, rootDirectory, session) {
+  if (!filePath || !session?.ticket) return;
+  const key = await resolveSessionEncryptionKey(rootDirectory, true);
+  if (!key) return;
+  const payload = JSON.stringify({
+    version: 1,
+    ticket: String(session.ticket),
+    direct: Boolean(session.direct),
+    number: typeof session.number === "string" ? session.number : "",
+    attempt: Number.isSafeInteger(session.attempt) ? session.attempt : null,
+    received: Boolean(session.received),
+    updatedAt: new Date().toISOString(),
+  });
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(SESSION_AAD);
+  const data = Buffer.concat([cipher.update(payload, "utf8"), cipher.final()]);
+  await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const temporary = `${filePath}.${crypto.randomUUID()}`;
+  await fs.writeFile(temporary, JSON.stringify({
+    version: 1,
+    iv: iv.toString("hex"),
+    tag: cipher.getAuthTag().toString("hex"),
+    data: data.toString("base64"),
+  }), { mode: 0o600 });
+  await fs.rename(temporary, filePath);
+}
+
+export async function loadGptpluschSession(filePath, rootDirectory) {
+  if (!filePath) return null;
+  let encrypted;
+  try { encrypted = JSON.parse(await fs.readFile(filePath, "utf8")); }
+  catch { return null; }
+  if (encrypted?.version !== 1 || !encrypted.iv || !encrypted.tag || !encrypted.data) return null;
+  const key = await resolveSessionEncryptionKey(rootDirectory, false);
+  if (!key) return null;
+  try {
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(encrypted.iv, "hex"));
+    decipher.setAAD(SESSION_AAD);
+    decipher.setAuthTag(Buffer.from(encrypted.tag, "hex"));
+    const parsed = JSON.parse(Buffer.concat([
+      decipher.update(Buffer.from(encrypted.data, "base64")),
+      decipher.final(),
+    ]).toString("utf8"));
+    if (parsed?.version !== 1 || typeof parsed.ticket !== "string" || !parsed.ticket || parsed.ticket.length > 16384) return null;
+    return {
+      ticket: parsed.ticket,
+      direct: Boolean(parsed.direct),
+      number: typeof parsed.number === "string" ? parsed.number : "",
+      attempt: Number.isSafeInteger(parsed.attempt) ? parsed.attempt : null,
+      received: Boolean(parsed.received),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteGptpluschSession(filePath) {
+  if (!filePath) return;
+  await fs.rm(filePath, { force: true }).catch(() => {});
+}
+
 export function createGptpluschSmsClient(options = {}) {
-  const cdk = normalizeGptpluschCdk(options.cdk);
+  const restored = options.restoredSession?.ticket ? options.restoredSession : null;
+  const cdk = restored ? "" : normalizeGptpluschCdk(options.cdk);
   const base = new URL(options.apiBase || API_BASE);
   if (!/^https?:$/.test(base.protocol)) throw new GptpluschSmsError("API 地址必须使用 HTTP 或 HTTPS");
   if (!base.pathname.endsWith("/")) base.pathname += "/";
@@ -65,18 +158,27 @@ export function createGptpluschSmsClient(options = {}) {
   const phoneTimeout = options.phoneTimeoutMs ?? 60_000;
   const controller = new AbortController();
   const requestId = `gptplusch-${crypto.randomUUID()}`;
-  let ticket = "";
-  let direct = /^CS-/i.test(cdk);
-  let number = "";
-  let attempt = null;
-  let started = false;
+  let ticket = restored ? String(restored.ticket) : "";
+  let direct = restored ? Boolean(restored.direct) : /^CS-/i.test(cdk);
+  let number = restored && typeof restored.number === "string" ? restored.number : "";
+  let attempt = restored && Number.isSafeInteger(restored.attempt) ? restored.attempt : null;
+  let started = Boolean(restored);
   let finished = false;
   let retryAt = 0;
   let switchPending = null;
   let switching = false;
   const stockInterval = options.stockIntervalMs ?? 30_000;
   const pause = options.sleep || ((ms) => delay(ms, undefined, { signal: controller.signal }));
-  let received = false;
+  let received = restored ? Boolean(restored.received) : false;
+
+  async function persistSession() {
+    if (!ticket || finished) return;
+    await options.onSessionChange?.({ ticket, direct, number, attempt, received });
+  }
+
+  async function clearPersistedSession() {
+    await options.onSessionClear?.();
+  }
   const retryable = error => error instanceof GptpluschSmsError && (!error.terminal
     || ["SMS_NO_AVAILABLE_NUMBERS", "SMS_BUSY", "REDEEM_CODE_LOCKED", "REDEEM_RATE_LIMITED", "SMS_RESULT_UNKNOWN"].includes(error.code));
 
@@ -114,7 +216,7 @@ export function createGptpluschSmsClient(options = {}) {
     }
   }
 
-  function useNumber(state, previous = "") {
+  async function useNumber(state, previous = "") {
     markReceived(state);
     if (received) throw new GptpluschSmsError("该卡已收到短信，请核对验证码，原会话已保留");
     if (state.status !== "WAITING_SMS" || !/^\+[1-9]\d{6,14}$/.test(state.phone)) {
@@ -124,16 +226,19 @@ export function createGptpluschSmsClient(options = {}) {
     if (direct && (!Number.isSafeInteger(state.attempt) || state.attempt < 1)) throw new GptpluschSmsError("接码轮次无效，请核对平台状态");
     number = state.phone;
     attempt = state.attempt ?? null;
+    await persistSession();
     return { requestId, number };
   }
 
   // Ordinary-card start is guarded by a fresh status in the API adapter. After an
   // uncertain response, reconcile the same ticket before deciding to start again.
-  async function allocateSession(previous = "") {
+  async function allocateSession(previous = "", allowStartFromAny = false) {
     for (;;) {
       let state = await readSession();
       if (state.status === "CANCEL_PENDING") { await retryWait(); continue; }
-      if (!direct && !state.code && ["READY", "CANCELLED"].includes(state.status)) {
+      const canStart = ["READY", "CANCELLED"].includes(state.status)
+        || (allowStartFromAny && ["EXPIRED", "FAILED", "CODE_RECEIVED"].includes(state.status));
+      if (!direct && (!state.code || allowStartFromAny) && canStart) {
         try { state = await request("start"); }
         catch (error) {
           if (!retryable(error)) throw error;
@@ -143,7 +248,7 @@ export function createGptpluschSmsClient(options = {}) {
       }
       controller.signal.throwIfAborted();
       if (state.queryFailed || ["UNKNOWN", "READY", "CANCELLED", "CANCEL_PENDING"].includes(state.status)) { await retryWait(); continue; }
-      try { return useNumber(state, previous); }
+      try { return await useNumber(state, previous); }
       catch (error) { if (!retryable(error)) throw error; await retryWait(error); }
     }
   }
@@ -169,36 +274,43 @@ export function createGptpluschSmsClient(options = {}) {
       direct = direct || redeemed.mode === "direct";
       controller.signal.throwIfAborted();
       if (redeemed.business !== "OpenAI") throw new GptpluschSmsError("此 CDK 不是 OpenAI 业务，请核对原卡");
+      await persistSession();
     }
     return allocateSession();
   }
 
-  async function switchOrdinary(id) {
-    if (id !== requestId || !ticket || !number || finished || switching) throw new GptpluschSmsError("当前正在换号或未取得号码");
+  async function switchOrdinary(id, switchOptions = {}) {
+    if (id !== requestId || !ticket || finished || switching) throw new GptpluschSmsError("当前正在换号或未取得号码");
     switching = true;
     const previous = number;
+    const ignoreReceived = Boolean(switchOptions.ignoreReceived);
+    if (ignoreReceived) received = false;
     try {
       for (;;) {
         const state = await readSession();
-        if (state.phone && state.phone !== previous) throw new GptpluschSmsError("平台号码已变化，原会话已保留，请核对");
-        if (received) {
+        if (state.phone && previous && state.phone !== previous && !ignoreReceived) throw new GptpluschSmsError("平台号码已变化，原会话已保留，请核对");
+        if (received && !ignoreReceived) {
           if (state.phone === previous && state.status === "CODE_RECEIVED" && /^\d{6}$/.test(state.code)) return { requestId, number, received: true, code: state.code };
           throw new GptpluschSmsError("该卡已收到短信，请核对原号码和验证码");
         }
-        if (["READY", "CANCELLED"].includes(state.status)) return await allocateSession(previous);
+        if (["READY", "CANCELLED"].includes(state.status) || (ignoreReceived && ["EXPIRED", "FAILED", "CODE_RECEIVED"].includes(state.status))) {
+          if (ignoreReceived) received = false;
+          return await allocateSession(previous, ignoreReceived);
+        }
         if (state.status === "CANCEL_PENDING") { await retryWait(); continue; }
         if (state.status !== "WAITING_SMS") throw new GptpluschSmsError(`平台状态为 ${state.status}，原会话已保留，请核对是否允许继续取号`);
         try {
           const canceled = await request("cancel");
-          markReceived(canceled);
+          if (!ignoreReceived) markReceived(canceled);
         } catch (error) { if (!retryable(error)) throw error; }
         // Confirm release before getting another number with the SAME ticket.
         const current = await readSession();
-        if (["CANCELLED", "READY", "CODE_RECEIVED"].includes(current.status)) {
-          if (current.status === "CODE_RECEIVED") {
+        if (["CANCELLED", "READY", "EXPIRED", "FAILED", "CODE_RECEIVED"].includes(current.status)) {
+          if (current.status === "CODE_RECEIVED" && !ignoreReceived) {
             if (current.phone !== previous || !/^\d{6}$/.test(current.code)) throw new GptpluschSmsError("收到短信但号码或验证码不匹配，请核对原卡");
             return { requestId, number, received: true, code: current.code };
           }
+          if (ignoreReceived) received = false;
           return await allocateSession(previous);
         }
         await retryWait();
@@ -333,9 +445,12 @@ export function createGptpluschSmsClient(options = {}) {
     retainsSession: options.keepSession === true,
     cancel: () => controller.abort(),
     release,
-    complete: async () => { finished = true; return true; },
-    async switchNumber(id) {
+    complete: async () => { finished = true; await clearPersistedSession(); return true; },
+    getOrderId: () => requestId,
+    hasTicket: () => Boolean(ticket && !finished && !controller.signal.aborted),
+    async switchNumber(id, switchOptions = {}) {
       if (id !== requestId || !ticket || !number || !direct || finished || switching) throw new GptpluschSmsError("当前不支持换号或正在换号，请刷新状态");
+      const ignoreReceived = Boolean(switchOptions.ignoreReceived);
       switching = true;
       try {
         controller.signal.throwIfAborted();
@@ -345,11 +460,11 @@ export function createGptpluschSmsClient(options = {}) {
             throw new GptpluschSmsError("换号前状态待确认，原会话已保留", { terminal: false });
           }
           if (current.phone !== number || current.attempt !== attempt) throw new GptpluschSmsError("号码或接码轮次已变化，请到平台核对");
-          if (!current.queryFailed && current.status === "CODE_RECEIVED" && /^\d{6}$/.test(current.code)) {
+          if (!ignoreReceived && !current.queryFailed && current.status === "CODE_RECEIVED" && /^\d{6}$/.test(current.code)) {
             markReceived(current);
             return { requestId, number, received: true, code: current.code };
           }
-          if (!switchable(current)) {
+          if (!ignoreReceived && !switchable(current)) {
             const pending = options.keepSession && !current.code && ["WAITING_SMS", "FAILED", "UNKNOWN"].includes(current.status)
               && (current.queryFailed || (Number.isSafeInteger(current.remainingSwitches) && current.remainingSwitches > 0));
             throw new GptpluschSmsError("当前尚不能换号，原会话已保留", { terminal: !pending });
@@ -373,6 +488,7 @@ export function createGptpluschSmsClient(options = {}) {
         number = state.phone;
         attempt = state.attempt;
         switchPending = null;
+        await persistSession();
         return { requestId, number };
       } catch (error) {
         throw new GptpluschSmsError(error instanceof GptpluschSmsError ? error.message.replace(/^gptplusch：/, "") : "换号已停止，请到平台核对", {
@@ -454,10 +570,11 @@ export function createGptpluschSmsClient(options = {}) {
         catch (error) { if (!retryable(error)) throw error; await retryWait(error); }
       }
     };
-    client.switchNumber = async id => {
-      if (!direct) return switchOrdinary(id);
+    client.switchNumber = async (id, switchOptions = {}) => {
+      if (!direct) return switchOrdinary(id, switchOptions);
+      if (switchOptions.ignoreReceived) received = false;
       for (;;) {
-        try { return await switchDirect(id); }
+        try { return await switchDirect(id, switchOptions); }
         catch (error) {
           if (!error.recoverSwitch && !error.canSwitch && !retryable(error)) throw error;
           await retryWait(error);

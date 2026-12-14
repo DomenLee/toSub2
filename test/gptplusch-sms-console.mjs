@@ -159,7 +159,7 @@ try {
   assert.equal((await fetch(`${base}/api/jobs/${normal}/sms-number`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cdk: "fixture-normal" }) })).status, 403);
   await submit(normal, "fixture-normal");
   const complete = await job(normal, value => value.status === "completed");
-  assert.equal(complete.smsProviderName, "gptplusch");
+  assert.equal(complete.smsProviderName, "自动接码");
   assert.equal(complete.currentPhone, waiting.phone);
   assert.equal(complete.smsStatus, "completed");
   const normalPolls = calls.filter(call => call.action === "status");

@@ -2055,7 +2055,7 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
       setInputError("");
       onError("");
     } catch (requestError) {
-      setInputError(`${job.email}：${requestError.message}，请核对 ${gptpluschSmsAutomatic ? "gptplusch CDK 与平台接码状态" : sms688Automatic ? "SMS688 配置" : `${smsProvider.name} 配置`} 后重试`);
+      setInputError(`${job.email}：${requestError.message}，请核对 ${gptpluschSmsAutomatic ? "短效接码 CDK 与接码状态" : sms688Automatic ? "SMS688 配置" : `${smsProvider.name} 配置`} 后重试`);
       onError(requestError.message);
     } finally {
       setSubmitting(false);
@@ -2147,12 +2147,28 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
           <div className="phone-target"><Smartphone size={13} />当前手机号：<strong>{job.currentPhone}</strong></div>
         )}
         {job.phoneError && <div className="phone-error"><CircleAlert size={13} />{job.phoneError}</div>}
-        {(job.smsError || (job.smsStatus && !["idle", "unavailable"].includes(job.smsStatus))) && (
-          <div className={`sms-status ${job.smsError || job.smsStatus === "error" ? "error" : ""}`} role={job.smsError || job.smsStatus === "error" ? "alert" : "status"}>
-            {job.smsStatus === "error" ? <CircleAlert size={13} /> : <PhoneIncoming size={13} />}
-            <span>{job.smsError || job.smsStatus === "error" ? `${job.email}：` : ""}{smsStatusText(job)}</span>
-          </div>
-        )}
+        {(job.smsError || (job.smsStatus && !["idle", "unavailable"].includes(job.smsStatus))) && (() => {
+          const isError = job.smsStatus === "error" || Boolean(job.smsError);
+          const isSpinning = !isError && ["pool_checking", "requesting", "switching", "submitting"].includes(job.smsStatus);
+          const isWaiting = !isError && ["number_acquired", "waiting_sms", "waiting_stock", "retrying"].includes(job.smsStatus);
+          const isActive = isSpinning || isWaiting;
+          const isSwitching = !isError && ["switching", "waiting_stock", "retrying"].includes(job.smsStatus);
+          return (
+            <div
+              className={`sms-status${isError ? " error" : ""}${isActive ? " active" : ""}${isSwitching ? " switching" : ""}`}
+              role={isError ? "alert" : "status"}
+            >
+              {isError
+                ? <CircleAlert size={13} />
+                : isSpinning
+                  ? <LoaderCircle size={13} className="spin" />
+                  : isWaiting
+                    ? <span className="sms-live-dot" aria-hidden="true" />
+                    : <PhoneIncoming size={13} />}
+              <span>{isError ? `${job.email}：` : ""}{smsStatusText(job, gptpluschSmsAutomatic)}</span>
+            </div>
+          );
+        })()}
         {job.status === "totp_setup_otp" && job.totpSetupSecret && (
           <div className="totp-setup-secret">
             <span>2FA 密钥</span>
@@ -2163,7 +2179,7 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
           </div>
         )}
         {automaticPhone && gptpluschSmsAutomatic && (
-          <form className="inline-entry" aria-label="gptplusch 自动手机号验证" autoComplete="off" onSubmit={event => { event.preventDefault(); if (job.status === "phone") void requestSmsNumber(); }}>
+          <form className="inline-entry" aria-label="短效 CDK 自动手机号验证" autoComplete="off" onSubmit={event => { event.preventDefault(); if (job.status === "phone") void requestSmsNumber(); }}>
             {job.status === "phone" && job.smsStatus === "pool_empty" ? (
               <>
                 <div className="compact-input">
@@ -2176,7 +2192,7 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
                     value={smsCdk}
                     onChange={(event) => setSmsCdk(event.target.value)}
                     placeholder="输入 OpenAI 短效接码 CDK"
-                    aria-label={`${job.email} 的 gptplusch CDK`}
+                    aria-label={`${job.email} 的接码 CDK`}
                     autoComplete="off"
                     maxLength={128}
                     disabled={submitting}
@@ -2185,9 +2201,15 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
                 <button type="submit" className="platform-number-button" disabled={submitting || !smsCdk.trim()}>
                   {submitting ? <LoaderCircle className="spin" size={15} /> : <PhoneIncoming size={15} />}取号并绑定
                 </button>
-                <span>CDK 池暂无可用卡；输入 CDK 后自动取号并绑定当前账号。</span>
+                <span className="sms-hint">CDK 池暂无可用卡；输入 CDK 后自动取号并绑定当前账号。</span>
               </>
-            ) : <span>{job.smsStatus === "error" ? (job.smsSessionRetained ? "原 CDK 会话已保留，请按当前账号提示核对平台状态。" : "自动验证已暂停，请按当前账号提示处理或取消任务。") : "gptplusch 正在自动取号、查收验证码并提交验证。"}</span>}
+            ) : (
+              job.smsStatus === "error" && (
+                <span className="sms-hint error">
+                  {job.smsSessionRetained ? "原 CDK 会话已保留，请按上方提示核对状态。" : "自动验证已暂停，请按上方提示处理或取消任务。"}
+                </span>
+              )
+            )}
             {job.smsStatus === "error" && job.status === "phone" && !job.smsSessionRetained && <button type="button" className="platform-number-button" disabled={submitting} onClick={() => smsAction("sms-number")}>重试从 CDK 池取卡</button>}
             {job.smsStatus === "error" && (job.smsCanSwitch || job.smsRecoverSwitch) && <button type="button" className="platform-number-button" disabled={submitting} onClick={() => smsAction("sms-switch")}>{job.smsRecoverSwitch ? "查询换号结果" : "换号继续（原 CDK）"}</button>}
           </form>
@@ -2503,28 +2525,31 @@ function getInputConfig(status, currentPhone) {
   return null;
 }
 
-function smsStatusText(job) {
+function smsStatusText(job, hideProviderPrefix = false) {
+  const omitPrefix = hideProviderPrefix || job.smsProviderId === "gptplusch" || job.smsProviderName === "gptplusch" || job.smsProviderName === "自动接码";
   const providerName = job.smsProviderName || "接码平台";
+  const prefix = omitPrefix ? "" : `${providerName}：`;
   if (job.smsError) {
-    const prefix = `${providerName}：`;
-    let message = String(job.smsError);
-    while (message.startsWith(prefix)) message = message.slice(prefix.length);
+    let message = String(job.smsError).replace(/^(?:gptplusch[:：]\s*)+/i, "");
+    if (!omitPrefix) {
+      while (message.startsWith(prefix)) message = message.slice(prefix.length);
+    }
     return `${prefix}${message}`;
   }
   return {
     pool_checking: "正在从 CDK 池领取可用卡",
     pool_empty: "CDK 池暂无可用卡，请输入 CDK 或向卡池导入",
-    waiting_stock: `${providerName}：暂无可用号码，${Math.max(0, Math.ceil((Number(job.smsNextRetryAt) - Date.now()) / 1000))} 秒后自动重试，可取消任务停止`,
-    retrying: `${providerName}：原 CDK 会话已保留，${Math.max(0, Math.ceil((Number(job.smsNextRetryAt) - Date.now()) / 1000))} 秒后自动重试`,
-    switching: `${providerName}：正在使用原 CDK 换号并继续验证`,
-    requesting: `${providerName}：正在获取手机号`,
-    number_acquired: `${providerName}：已获取手机号，正在发送验证码`,
-    waiting_sms: `${providerName}：验证码已发送，正在等待短信`,
-    submitting: `${providerName}：已收到验证码，正在自动提交`,
-    submitted: `${providerName}：验证码已自动提交`,
-    manual_submitted: `${providerName}：已停止自动读取，正在验证手动输入的验证码`,
-    completed: `${providerName}：手机验证已通过，订单已完成`,
-  }[job.smsStatus] || `${providerName}：处理中`;
+    waiting_stock: `${prefix}暂无可用号码，${Math.max(0, Math.ceil((Number(job.smsNextRetryAt) - Date.now()) / 1000))} 秒后自动重试`,
+    retrying: `${prefix}原 CDK 会话已保留，${Math.max(0, Math.ceil((Number(job.smsNextRetryAt) - Date.now()) / 1000))} 秒后自动重试`,
+    switching: `${prefix}原 CDK 会话已保留，正在自动换号`,
+    requesting: `${prefix}正在获取手机号`,
+    number_acquired: `${prefix}已获取手机号，正在发送验证码`,
+    waiting_sms: `${prefix}验证码已发送，正在等待短信`,
+    submitting: `${prefix}已收到验证码，正在自动提交`,
+    submitted: `${prefix}验证码已自动提交`,
+    manual_submitted: `${prefix}已停止自动读取，正在验证手动输入的验证码`,
+    completed: `${prefix}手机验证已通过`,
+  }[job.smsStatus] || `${prefix}处理中`;
 }
 
 async function saveDownloadResponse(response, fallbackName) {

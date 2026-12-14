@@ -66,7 +66,7 @@ export async function testGptpluschSmsUI(directory) {
     }
     throw new Error(`gptplusch UI timed out: ${document.body.textContent}`);
   }
-  const input = () => document.querySelector('[aria-label="cdk@example.invalid 的 gptplusch CDK"]');
+  const input = () => document.querySelector('[aria-label="cdk@example.invalid 的接码 CDK"]');
   const button = () => document.querySelector(".platform-number-button");
   try {
     dom.window.eval(await fs.readFile(path.join(assets, bundle), "utf8"));
@@ -144,7 +144,7 @@ export async function testGptpluschSmsUI(directory) {
     assert.ok(!document.body.textContent.includes("重试从 CDK 池取卡"));
     job.smsStatus = "error";
     job.smsError = "平台状态待核对";
-    await until(() => document.body.textContent.includes("请按当前账号提示核对平台状态"));
+    await until(() => document.body.textContent.includes("原 CDK 会话已保留，请按上方提示核对状态"));
     assert.ok(!document.body.textContent.includes("重试从 CDK 池取卡"));
     job.smsError = null;
     job.smsStatus = "waiting_stock";
@@ -170,7 +170,7 @@ export async function testGptpluschSmsUI(directory) {
       const message = error.replace(/^(gptplusch：)+/, "");
       await until(() => document.querySelector('.sms-status[role="alert"]')?.textContent.includes(message));
       const text = document.querySelector('.sms-status[role="alert"]').textContent;
-      assert.equal(text.split("gptplusch：").length - 1, 1, "provider appears once, including restored legacy errors");
+      assert.ok(!text.toLowerCase().includes("gptplusch"), "visible alert strips gptplusch branding, including restored legacy errors");
       assert.ok(text.includes(job.email), "error identifies the affected account");
     }
     job.smsCanSwitch = true;
@@ -178,7 +178,7 @@ export async function testGptpluschSmsUI(directory) {
     const findButton = label => [...document.querySelectorAll("button")].find(button => button.textContent === label);
     await until(() => findButton("换号继续（原 CDK）"));
     findButton("换号继续（原 CDK）").click();
-    await until(() => switches === 1 && document.querySelector(".sms-status")?.textContent.includes("正在使用原 CDK"));
+    await until(() => switches === 1 && document.querySelector(".sms-status")?.textContent.includes("自动换号"));
     assert.equal(input(), null);
     job.smsStatus = "error";
     job.smsRecoverSwitch = true;

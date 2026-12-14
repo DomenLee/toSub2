@@ -61,9 +61,12 @@ export function createSmsProvider(providerIdValue, configValue = {}, options = {
       keepSession: true,
       onRetry: options.onRetry,
       onReceived: options.onReceived,
+      restoredSession: options.restoredGptpluschSession,
+      onSessionChange: options.onGptpluschSessionChange,
+      onSessionClear: options.onGptpluschSessionClear,
     });
     return {
-      ...client, id: "gptplusch", name: "gptplusch", serviceLabel: "短效 CDK 自动验证",
+      ...client, id: "gptplusch", name: "自动接码", serviceLabel: "短效 CDK 自动验证",
       pollTimeoutMs: 120_000, pollIntervalMs: 5_000,
     };
   }
