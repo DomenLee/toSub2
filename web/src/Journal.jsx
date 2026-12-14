@@ -298,7 +298,7 @@ export const cardStates = { available: "可用", assigned: "占用中", used: "�
 
 export function SmsPoolList({ pool, busy, error, notice, refresh, onDelete }) {
   const [query, setQuery] = useState("");
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState("available");
   const [selected, setSelected] = useState([]);
   const [confirming, setConfirming] = useState(false);
   const [copiedId, setCopiedId] = useState("");
@@ -353,7 +353,7 @@ export function SmsPoolList({ pool, busy, error, notice, refresh, onDelete }) {
       {onDelete && selectedIds.length > 0 && (
         confirming ? (
           <>
-            <button className="danger-button" type="button" onClick={confirmDelete} disabled={busy}>
+            <button className="danger-button confirming" type="button" onClick={confirmDelete} disabled={busy}>
               <Trash2 size={14} />确认删除 ({selectedIds.length})
             </button>
             <button className="secondary-button" type="button" onClick={() => setConfirming(false)} disabled={busy}>

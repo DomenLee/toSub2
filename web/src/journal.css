@@ -80,6 +80,35 @@
   background: #f5f6f8;
   border-color: #b8bdc6;
 }
+.app-shell .danger-button {
+  min-height: 34px;
+  padding: 0 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid #f0c2c2;
+  border-radius: 999px;
+  background: #fff5f5;
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+}
+.app-shell .danger-button:hover:not(:disabled) {
+  background: #feeaea;
+  border-color: #df9a9a;
+}
+.app-shell .danger-button.confirming {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+.app-shell .danger-button.confirming:hover:not(:disabled) {
+  filter: brightness(.94);
+}
 .app-shell .bulk-actions :is(.delete-button, .stop-all-button) { border-radius: 999px; }
 .app-shell :is(button, input, summary):focus-visible,
 .batch-dialog :is(button, input, summary):focus-visible {
@@ -347,7 +376,11 @@
 .pool-status { font-size:12px; padding:2px 7px; border-radius:5px; background:#f3f4f6; }
 .pool-status.available { color:#157750; background:#ebf7f1; }
 .pool-status.reserved { color:#936116; background:#fff6df; }
-.sms-pool-page th:first-child { width:19%; }
+.sms-pool-page th.pool-select-col,
+.sms-pool-page td.pool-select-col { width: 42px; padding-left: 12px; padding-right: 6px; text-align: center; }
+.sms-pool-page th.pool-select-col input,
+.sms-pool-page td.pool-select-col input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+.sms-pool-page th:nth-child(2) { width: 32%; }
 .sms-pool-heading h1 { letter-spacing:0; }
 .sms-pool-heading .primary-button { flex:none; }
 .journal-nav button[data-screen="smsPool"] { min-width:106px; }

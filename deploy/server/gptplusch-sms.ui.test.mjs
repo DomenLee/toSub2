@@ -198,6 +198,12 @@ export async function testGptpluschSmsUI(directory) {
     assert.equal(entry.getAttribute("aria-current"), "page");
     assert.equal(document.querySelector('[role="dialog"]'), null);
     const list = document.querySelector(".sms-pool-page");
+    assert.equal(list.querySelectorAll("tbody tr").length, 1, "CDK pool defaults to available status filter");
+    assert.match(list.querySelector("tbody").textContent, /CS-FULL-ABCD.*可用/);
+    list.querySelector('[role="combobox"]').click();
+    await until(() => list.querySelector('[role="option"]'));
+    [...list.querySelectorAll('[role="option"]')].find(option => option.textContent === "全部状态").click();
+    await until(() => list.querySelectorAll("tbody tr").length === 2);
     assert.match(list.textContent, /待核对.*sample@example.invalid.*2026-12-14 11:29/);
     const searchCard = list.querySelector('input[type="search"]');
     fill(searchCard, "admin");
