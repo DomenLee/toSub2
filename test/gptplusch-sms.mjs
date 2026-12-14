@@ -94,7 +94,6 @@ uncertain.done();
 
 const trace = "11111111-1111-4111-8111-111111111111";
 for (const [code, status, expected] of [
-  ["SMS_NO_AVAILABLE_NUMBERS", 503, /暂无可用号码/],
   ["SMS_RESULT_UNKNOWN", 502, /结果未确认.*勿重复提交/],
   ["SMS_UNAVAILABLE", 503, /服务暂时繁忙/],
   ["__proto__", 502, /结果未确认/],
@@ -161,3 +160,6 @@ try {
 } finally { await fs.rm(temporary, { recursive: true, force: true }); }
 assert.equal(createSmsProvider("gptplusch", { cdk }).pollIntervalMs, 5000);
 console.log("PASS: gptplusch CDK redemption, direct/normal cards, number/code binding, uncertain requests, cancellation, rate limits, redaction and persistent duplicate protection");
+
+await import("./sms-recovery.mjs");
+await import("./sms-pool.mjs");

@@ -8,7 +8,12 @@ const option = (name) => args[args.indexOf(name) + 1];
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 try {
   assert.equal(await rl.question("Phone number, E.164 format (p=quit): "), "+60123456789");
-  assert.equal(await rl.question("Phone OTP (r=resend, p=change phone, q=quit): "), "654321");
+  let otp = await rl.question("Phone OTP (r=resend, p=change phone, q=quit): ");
+  if (otp === "p") {
+    assert.equal(await rl.question("Phone number, E.164 format (p=quit): "), "+60199999999");
+    otp = await rl.question("Phone OTP (r=resend, p=change phone, q=quit): ");
+  }
+  assert.equal(otp, "654321");
   console.log("[ok] Phone OTP validated");
   const output = option("--sub2api-out");
   const email = option("--email");

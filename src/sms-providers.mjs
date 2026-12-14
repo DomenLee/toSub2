@@ -57,6 +57,7 @@ export function createSmsProvider(providerIdValue, configValue = {}, options = {
     const client = createGptpluschSmsClient({
       cdk: config.cdk, apiBase: options.gptpluschSmsApiBase, fetchImpl: options.fetchImpl,
       claim: options.claimGptpluschCdk,
+      onStockWait: options.onStockWait,
     });
     return {
       ...client, id: "gptplusch", name: "gptplusch", serviceLabel: "短效 CDK 自动验证",

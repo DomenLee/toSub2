@@ -16,6 +16,9 @@ const ERRORS = {
   SMS_NO_AVAILABLE_NUMBERS: "暂无可用号码，请到平台核对后重试",
   SMS_RESULT_UNKNOWN: "本次取号或操作结果未确认，请到平台核对，勿重复提交 CDK",
   SMS_UNAVAILABLE: "接码服务暂时繁忙，请先到平台核对本次状态，勿重复提交 CDK",
+  SMS_STATE_CHANGED: "接码状态已更新，请重新查询后重试换号",
+  SMS_NUMBER_CHANGED: "原号码已变化，请到平台核对",
+  SMS_SWITCH_UNAVAILABLE: "当前不支持换号或换号次数已用尽，请到平台核对",
   SMS_BUSY: "此 CDK 正在处理中，请到平台核对，勿重复提交",
 };
 
@@ -25,6 +28,9 @@ export class GptpluschSmsError extends Error {
     this.name = "GptpluschSmsError";
     this.terminal = options.terminal ?? true;
     this.retryAfterMs = options.retryAfterMs || 0;
+    this.code = options.code || "";
+    this.canSwitch = options.canSwitch === true;
+    this.recoverSwitch = options.recoverSwitch === true;
   }
 }
 
@@ -66,16 +72,22 @@ export function createGptpluschSmsClient(options = {}) {
   let started = false;
   let finished = false;
   let retryAt = 0;
+  let switchPending = null;
+  let switching = false;
+  const stockInterval = options.stockIntervalMs ?? 30_000;
+  const pause = options.sleep || ((ms) => delay(ms, undefined, { signal: controller.signal }));
 
-  async function request(action) {
-    if (retryAt > Date.now()) await delay(retryAt - Date.now());
+  async function request(action, extra = {}, cleanup = false) {
+    if (!cleanup) controller.signal.throwIfAborted();
+    if (retryAt > Date.now()) await pause(retryAt - Date.now());
     let response;
     let data;
     try {
       response = await fetchImpl(new URL(action, base), {
-        method: "POST", redirect: "error", signal: AbortSignal.timeout(options.timeoutMs ?? 35_000),
+        method: "POST", redirect: "error", signal: cleanup || action !== "status" ? AbortSignal.timeout(options.timeoutMs ?? 35_000)
+          : AbortSignal.any([controller.signal, AbortSignal.timeout(options.timeoutMs ?? 35_000)]),
         headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify(action === "redeem" ? { code: cdk } : { ticket }),
+        body: JSON.stringify(action === "redeem" ? { code: cdk } : { ticket, ...extra }),
       });
     } catch {
       throw new GptpluschSmsError(action === "status"
@@ -97,19 +109,43 @@ export function createGptpluschSmsClient(options = {}) {
       const retryAfterMs = Math.max(interval, Number.isFinite(wait) && wait > 0 ? wait : 30_000);
       retryAt = Date.now() + retryAfterMs;
       throw new GptpluschSmsError(`请求频繁，请按平台等待时间后重试${reference}`, {
-        terminal: false, retryAfterMs,
+        terminal: false, retryAfterMs, code: "REDEEM_RATE_LIMITED",
       });
     }
     if (!response.ok) {
+      if (data?.code === "SMS_NO_AVAILABLE_NUMBERS" && (data.ticket || data.phone || data.activation)) data.code = "SMS_RESULT_UNKNOWN";
       const message = typeof data?.code === "string" && Object.hasOwn(ERRORS, data.code) ? ERRORS[data.code]
         : action === "status" ? `查询接码状态失败（HTTP ${response.status}），请稍后查询或到平台核对`
           : `本次操作结果未确认（HTTP ${response.status}），请到平台核对，勿重复提交 CDK`;
       throw new GptpluschSmsError(`${message}${reference}`, {
         terminal: response.status < 500 && data?.code !== "SMS_RESULT_UNKNOWN",
+        code: typeof data?.code === "string" ? data.code : "",
       });
     }
     if (!data || typeof data !== "object" || Array.isArray(data)) throw new GptpluschSmsError("接口返回格式无效，请到平台核对");
     return data;
+  }
+
+  async function allocate(action) {
+    let waitingStock = false;
+    for (;;) {
+      controller.signal.throwIfAborted();
+      try { return await request(action); }
+      catch (error) {
+        if (error.code !== "SMS_NO_AVAILABLE_NUMBERS" && !(waitingStock && error.code === "REDEEM_RATE_LIMITED")) throw error;
+        waitingStock = true;
+        const wait = Math.max(stockInterval, error.retryAfterMs || 0);
+        options.onStockWait?.(Date.now() + wait);
+        await pause(wait);
+        controller.signal.throwIfAborted();
+        options.onStockWait?.(null);
+      }
+    }
+  }
+
+  function switchable(state) {
+    return direct && ["WAITING_SMS", "FAILED"].includes(state.status) && !state.queryFailed && state.canSwitch === true && !state.code && state.phone === number
+      && state.attempt === attempt && Number.isSafeInteger(state.remainingSwitches) && state.remainingSwitches > 0;
   }
 
   function check(state) {
@@ -117,6 +153,9 @@ export function createGptpluschSmsClient(options = {}) {
       throw new GptpluschSmsError("号码状态尚未确认，请稍后查询", { terminal: false });
     }
     if (ENDED.has(state.status) || state.status === "CANCEL_PENDING") {
+      if (state.status === "FAILED" && switchable(state)) {
+        throw new GptpluschSmsError("本轮收码已超时，可使用原 CDK 换号继续", { canSwitch: true, code: "SMS_TIMEOUT" });
+      }
       throw new GptpluschSmsError(`本轮接码已结束或正在释放（${state.status}），请到平台核对后使用新的 CDK`);
     }
     if (!["READY", "WAITING_SMS", "CODE_RECEIVED"].includes(state.status)) throw new GptpluschSmsError("号码状态无效，请到平台核对");
@@ -146,14 +185,14 @@ export function createGptpluschSmsClient(options = {}) {
   async function release(id) {
     if (id !== requestId) throw new GptpluschSmsError("本次接码编号不匹配");
     if (!ticket || finished) return true;
-    const state = await request("status");
+    const state = await request("status", {}, true);
     if (state.queryFailed || state.status === "UNKNOWN") throw new GptpluschSmsError("号码释放未确认，请到平台核对");
     if (state.code || state.status === "CODE_RECEIVED" || ENDED.has(state.status) || state.status === "READY") return true;
     if (direct) throw new GptpluschSmsError("本地接码已停止；CS 卡不支持单独释放，请到平台查看号码状态");
     if (number && state.phone !== number) throw new GptpluschSmsError("号码已变化，已停止释放，请到平台核对");
     if (state.status !== "WAITING_SMS") throw new GptpluschSmsError("号码释放未确认，请到平台核对");
     // Submit cancellation once. A pending response does not mean it was released.
-    const result = await request("cancel");
+    const result = await request("cancel", {}, true);
     if (!result.queryFailed && (result.status === "CANCELLED" || result.status === "CODE_RECEIVED")) return true;
     throw new GptpluschSmsError("号码释放尚未确认，请到平台查看处理结果");
   }
@@ -162,6 +201,44 @@ export function createGptpluschSmsClient(options = {}) {
     cancel: () => controller.abort(),
     release,
     complete: async () => { finished = true; return true; },
+    async switchNumber(id) {
+      if (id !== requestId || !ticket || !number || !direct || finished || switching) throw new GptpluschSmsError("当前不支持换号或正在换号，请刷新状态");
+      switching = true;
+      try {
+        controller.signal.throwIfAborted();
+        if (!switchPending) {
+          const current = await request("status");
+          if (current.phone !== number || current.attempt !== attempt) throw new GptpluschSmsError("号码或接码轮次已变化，请到平台核对");
+          if (!current.queryFailed && current.status === "CODE_RECEIVED" && /^\d{6}$/.test(current.code)) {
+            return { requestId, number, received: true };
+          }
+          if (!switchable(current)) throw new GptpluschSmsError("当前会话已结束、尚不能换号或次数已用尽，请到平台核对");
+          switchPending = { expectedPhone: number, expectedAttempt: attempt };
+          try { await request("switch", switchPending); }
+          catch (error) {
+            if (["SMS_STATE_CHANGED", "SMS_NUMBER_CHANGED", "SMS_SWITCH_UNAVAILABLE", "REDEEM_RATE_LIMITED"].includes(error.code)) {
+              switchPending = null;
+              throw error;
+            }
+            // An uncertain switch is reconciled by status only, never replayed.
+          }
+        }
+        const state = await request("status");
+        controller.signal.throwIfAborted();
+        if (state.queryFailed || state.status !== "WAITING_SMS" || state.code || !/^\+[1-9]\d{6,14}$/.test(state.phone)
+          || state.phone === switchPending.expectedPhone || state.attempt !== switchPending.expectedAttempt + 1) {
+          throw new GptpluschSmsError("换号结果尚未确认，请查询换号结果，勿重复换号");
+        }
+        number = state.phone;
+        attempt = state.attempt;
+        switchPending = null;
+        return { requestId, number };
+      } catch (error) {
+        throw new GptpluschSmsError(error instanceof GptpluschSmsError ? error.message.replace(/^gptplusch：/, "") : "换号已停止，请到平台核对", {
+          code: error.code, recoverSwitch: Boolean(switchPending), canSwitch: !switchPending && ["SMS_STATE_CHANGED", "REDEEM_RATE_LIMITED"].includes(error.code),
+        });
+      } finally { switching = false; }
+    },
     async getNumber() {
       if (started) throw new GptpluschSmsError("此 CDK 已提交过，请核对本次取号结果");
       started = true;
@@ -169,7 +246,7 @@ export function createGptpluschSmsClient(options = {}) {
         controller.signal.throwIfAborted();
         await options.claim?.(cdk);
         controller.signal.throwIfAborted();
-        const redeemed = await request("redeem");
+        const redeemed = await allocate("redeem");
         if (typeof redeemed.ticket !== "string" || !redeemed.ticket || redeemed.ticket.length > 16384) {
           throw new GptpluschSmsError("兑换结果未确认，请到平台核对，勿重复提交 CDK");
         }
@@ -181,7 +258,7 @@ export function createGptpluschSmsClient(options = {}) {
         let state = await readUntil(deadline);
         controller.signal.throwIfAborted();
         if (!direct && state.status === "READY") {
-          try { state = await request("start"); }
+          try { state = await allocate("start"); }
           catch (error) {
             if (error.terminal) throw error;
             if (error.retryAfterMs) await delay(error.retryAfterMs, undefined, { signal: controller.signal });
@@ -214,7 +291,7 @@ export function createGptpluschSmsClient(options = {}) {
       const state = await request("status");
       controller.signal.throwIfAborted();
       check(state);
-      if (state.status === "WAITING_SMS" && !state.code) return { status: "waiting" };
+      if (state.status === "WAITING_SMS" && !state.code) return { status: "waiting", ...(direct ? { canSwitch: switchable(state) } : {}) };
       if (state.status !== "CODE_RECEIVED" || !/^\d{6}$/.test(state.code)) throw new GptpluschSmsError("验证码状态或格式无效，请到平台核对");
       return { status: "received", code: state.code };
     },
