@@ -128,5 +128,42 @@ export function createSmsPool({ filePath, keyFile = process.env.CREDENTIAL_KEY_F
       if (deleted > 0) await save(next);
       return { ...publicState(next), deleted, skippedAssigned };
     }),
+    extract: (count, mode = "mark_used") => run(async () => {
+      const target = Number(count);
+      if (!Number.isInteger(target) || target < 1 || target > 10000) throw new Error("提取数量须为 1～10000 的整数");
+      if (!["mark_used", "remove", "keep"].includes(mode)) throw new Error("无效提取方式");
+      const items = await read();
+      const picked = [];
+      let changed = false;
+      for (const item of items) {
+        if (item.status !== "available") continue;
+        if (await submitted(item.id)) {
+          item.status = "review";
+          changed = true;
+          continue;
+        }
+        picked.push(item);
+        if (picked.length === target) break;
+      }
+      if (picked.length < target) {
+        if (changed) await save(items);
+        throw new Error(picked.length === 0 ? "当前没有可用的 CDK" : `当前可用 CDK 仅剩 ${picked.length} 张，不足 ${target} 张`);
+      }
+      const now = new Date().toISOString();
+      const pickedIds = new Set(picked.map(item => item.id));
+      let next = items;
+      if (mode === "mark_used") {
+        for (const item of picked) {
+          Object.assign(item, { status: "used", email: "手动提取", jobId: null, updatedAt: now });
+        }
+        await save(items);
+      } else if (mode === "remove") {
+        next = items.filter(item => !pickedIds.has(item.id));
+        await save(next);
+      } else if (changed) {
+        await save(items);
+      }
+      return { ...publicState(next), extracted: picked.map(item => item.cdk), count: picked.length, mode };
+    }),
   };
 }

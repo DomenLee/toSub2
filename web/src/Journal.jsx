@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Copy, LayoutGrid, List, RefreshCw, Search, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Copy, Download, LayoutGrid, List, RefreshCw, Search, Trash2 } from "lucide-react";
 
 export const pages = { overview: "账号概览", tasks: "授权任务", usage: "分组额度", pool: "邮箱池", smsPool: "接码 CDK 池" };
 
@@ -336,47 +336,130 @@ export function PoolList({ pool, selected, setSelected, busy, remove, pickup, us
 
 export const cardStates = { available: "可用", assigned: "占用中", used: "已使用", review: "待核对" };
 
+export async function copyTextToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {}
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  area.style.pointerEvents = "none";
+  document.body.append(area);
+  area.select();
+  let ok = false;
+  try {
+    ok = typeof document.execCommand === "function" && document.execCommand("copy");
+  } finally {
+    area.remove();
+  }
+  if (!ok) throw new Error("clipboard unavailable");
+}
+
+export function downloadCdkText(cdks, prefix = "sms-cdk-pool") {
+  const now = new Date();
+  const pad = value => String(value).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const blob = new Blob([cdks.join("\n")], { type: "text/plain;charset=utf-8" });
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = `${prefix}-${stamp}.txt`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
 export function SmsPoolList({ pool, busy, error, notice, refresh, onDelete }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("available");
   const [selected, setSelected] = useState([]);
   const [confirming, setConfirming] = useState(false);
   const [copiedId, setCopiedId] = useState("");
+  const [bulkCopied, setBulkCopied] = useState(false);
+  const [actionNotice, setActionNotice] = useState("");
+  const [actionError, setActionError] = useState("");
   const search = query.trim().toLowerCase();
   const filtered = (pool?.items || []).filter(item => (!status || item.status === status)
     && [item.cdk, item.tail, item.email].some(value => (value || "").toLowerCase().includes(search)));
-  const deletable = filtered.filter(item => item.status !== "assigned");
-  const deletableIds = new Set(deletable.map(item => item.id));
-  const selectedIds = selected.filter(id => deletableIds.has(id));
-  const allSelected = deletable.length > 0 && selectedIds.length === deletable.length;
+  const filteredIds = new Set(filtered.map(item => item.id));
+  const selectedIds = selected.filter(id => filteredIds.has(id));
+  const selectedItems = filtered.filter(item => selectedIds.includes(item.id));
+  const exportableCdks = selectedItems.map(item => item.cdk).filter(Boolean);
+  const deletableSelectedIds = selectedItems.filter(item => item.status !== "assigned").map(item => item.id);
+  const allSelected = filtered.length > 0 && selectedIds.length === filtered.length;
 
   useEffect(() => {
-    setSelected(previous => previous.filter(id => (pool?.items || []).some(item => item.id === id && item.status !== "assigned")));
+    setSelected(previous => previous.filter(id => (pool?.items || []).some(item => item.id === id)));
     setConfirming(false);
   }, [pool]);
 
   function toggleOne(id) {
     setConfirming(false);
+    setActionError("");
     setSelected(previous => (previous.includes(id) ? previous.filter(item => item !== id) : [...previous, id]));
   }
 
   function toggleAll() {
     setConfirming(false);
-    setSelected(allSelected ? [] : deletable.map(item => item.id));
+    setActionError("");
+    setSelected(allSelected ? [] : filtered.map(item => item.id));
   }
 
   async function copyCdk(item) {
     if (!item.cdk) return;
+    setActionError("");
     try {
-      await navigator.clipboard?.writeText(item.cdk);
+      await copyTextToClipboard(item.cdk);
       setCopiedId(item.id);
       window.setTimeout(() => setCopiedId(current => (current === item.id ? "" : current)), 1500);
-    } catch {}
+    } catch {
+      setActionError("复制失败，请检查浏览器剪贴板权限或改用批量导出。");
+    }
+  }
+
+  async function copySelected() {
+    setActionError("");
+    setActionNotice("");
+    if (!exportableCdks.length) {
+      setActionError("所选记录没有可复制的完整 CDK。");
+      return;
+    }
+    try {
+      await copyTextToClipboard(exportableCdks.join("\n"));
+      setBulkCopied(true);
+      setActionNotice(`已复制 ${exportableCdks.length} 张 CDK`);
+      window.setTimeout(() => setBulkCopied(false), 1500);
+    } catch {
+      setActionError("批量复制失败，请检查浏览器剪贴板权限或改用批量导出。");
+    }
+  }
+
+  function exportSelected() {
+    setActionError("");
+    setActionNotice("");
+    if (!exportableCdks.length) {
+      setActionError("所选记录没有可导出的完整 CDK。");
+      return;
+    }
+    try {
+      downloadCdkText(exportableCdks);
+      setActionNotice(`已导出 ${exportableCdks.length} 张 CDK`);
+    } catch {
+      setActionError("批量导出失败，请重试。");
+    }
   }
 
   async function confirmDelete() {
-    if (!onDelete || !selectedIds.length || busy) return;
-    const ok = await onDelete(selectedIds);
+    if (!onDelete || !deletableSelectedIds.length || busy) return;
+    setActionError("");
+    setActionNotice("");
+    const ok = await onDelete(deletableSelectedIds);
     if (ok) {
       setSelected([]);
       setConfirming(false);
@@ -387,37 +470,49 @@ export function SmsPoolList({ pool, busy, error, notice, refresh, onDelete }) {
     <div className="journal-tools">
       <SearchField name="sms-pool-filter" label="搜索 CDK 或绑定账号" value={query} onChange={setQuery} />
       <Filter label="卡池状态" value={status} options={[["", "全部状态"], ...Object.entries(cardStates)]} onChange={setStatus} />
-      <button className="secondary-button" type="button" onClick={refresh} disabled={busy}>
+      <button className="secondary-button sms-pool-refresh" type="button" onClick={refresh} disabled={busy}>
         <RefreshCw size={14} className={busy ? "spin" : undefined} />刷新卡池
       </button>
-      {onDelete && selectedIds.length > 0 && (
-        confirming ? (
-          <>
-            <button className="danger-button confirming" type="button" onClick={confirmDelete} disabled={busy}>
-              <Trash2 size={14} />确认删除 ({selectedIds.length})
-            </button>
-            <button className="secondary-button" type="button" onClick={() => setConfirming(false)} disabled={busy}>
-              取消
-            </button>
-          </>
-        ) : (
-          <button className="danger-button" type="button" onClick={() => setConfirming(true)} disabled={busy}>
-            <Trash2 size={14} />批量删除 ({selectedIds.length})
+      {selectedIds.length > 0 && (
+        <div className="sms-pool-bulk-actions">
+          <button className="secondary-button" type="button" onClick={() => void copySelected()} disabled={busy || !exportableCdks.length}>
+            {bulkCopied ? <Check size={14} /> : <Copy size={14} />}批量复制 ({exportableCdks.length})
           </button>
-        )
+          <button className="secondary-button" type="button" onClick={exportSelected} disabled={busy || !exportableCdks.length}>
+            <Download size={14} />批量导出 ({exportableCdks.length})
+          </button>
+          {onDelete && deletableSelectedIds.length > 0 && (
+            confirming ? (
+              <>
+                <button className="danger-button confirming" type="button" onClick={confirmDelete} disabled={busy}>
+                  <Trash2 size={14} />确认删除 ({deletableSelectedIds.length})
+                </button>
+                <button className="secondary-button" type="button" onClick={() => setConfirming(false)} disabled={busy}>
+                  取消
+                </button>
+              </>
+            ) : (
+              <button className="danger-button" type="button" onClick={() => setConfirming(true)} disabled={busy}>
+                <Trash2 size={14} />批量删除 ({deletableSelectedIds.length})
+              </button>
+            )
+          )}
+        </div>
       )}
     </div>
     {error && <p className="dialog-error" role="alert">{error}</p>}
+    {actionError && <p className="dialog-error" role="alert">{actionError}</p>}
     {notice && <p role="status">{notice}</p>}
+    {actionNotice && <p role="status">{actionNotice}</p>}
     <table aria-label="接码 CDK 记录" aria-busy={busy}>
       <thead>
         <tr>
           <th className="pool-select-col">
             <input
               type="checkbox"
-              aria-label="全选当前可删除 CDK"
+              aria-label="全选当前筛选的 CDK"
               checked={allSelected}
-              disabled={!deletable.length || busy}
+              disabled={!filtered.length || busy}
               onChange={toggleAll}
             />
           </th>
@@ -426,7 +521,6 @@ export function SmsPoolList({ pool, busy, error, notice, refresh, onDelete }) {
       </thead>
       <tbody>
         {filtered.map(item => {
-          const locked = item.status === "assigned";
           const checked = selectedIds.includes(item.id);
           return <tr key={item.id}>
             <td className="pool-select-col" data-label="选择">
@@ -434,7 +528,7 @@ export function SmsPoolList({ pool, busy, error, notice, refresh, onDelete }) {
                 type="checkbox"
                 aria-label={`选择 CDK ${item.cdk || item.tail || item.id}`}
                 checked={checked}
-                disabled={locked || busy}
+                disabled={busy}
                 onChange={() => toggleOne(item.id)}
               />
             </td>

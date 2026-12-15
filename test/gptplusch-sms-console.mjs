@@ -253,6 +253,28 @@ try {
   assert.ok(!(await fs.readFile(path.join(temporary, "jobs/sms-pool.enc"), "utf8")).includes("CS-FIXTURE"));
   assert.equal(calls.filter(call => call.body.code === "CS-FIXTURE-STOCK-CANCEL").length, 1);
 
+  assert.equal((await fetch(base + "/api/sms-pool/extract", { method: "POST", body: JSON.stringify({ count: 1 }) })).status, 403);
+  const extractImport = await post("/api/sms-pool/import", { text: "CS-EXTRACT-1\nCS-EXTRACT-2" });
+  assert.equal(extractImport.status, 200);
+  const extractedResp = await fetch(base + "/api/sms-pool/extract", {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify({ count: 1, mode: "mark_used" }),
+  });
+  assert.equal(extractedResp.status, 200);
+  assert.equal(extractedResp.headers.get("cache-control"), "no-store");
+  const extractedData = await extractedResp.json();
+  assert.deepEqual(extractedData.extracted, ["CS-EXTRACT-1"]);
+  assert.equal(extractedData.available, 1);
+  assert.equal(extractedData.items.find(item => item.cdk === "CS-EXTRACT-1").email, "手动提取");
+  const tooMany = await post("/api/sms-pool/extract", { count: 2, mode: "mark_used" });
+  assert.equal(tooMany.status, 400);
+  const removedResp = await post("/api/sms-pool/extract", { count: 1, mode: "remove" });
+  assert.equal(removedResp.status, 200);
+  const removedData = await removedResp.json();
+  assert.deepEqual(removedData.extracted, ["CS-EXTRACT-2"]);
+  assert.equal(removedData.available, 0);
+
   await stop();
   await start("true");
   const duplicate = await create("duplicate");

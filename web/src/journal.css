@@ -389,7 +389,18 @@
 .sms-pool-page td.pool-select-col input { margin: 0; accent-color: var(--accent); cursor: pointer; }
 .sms-pool-page th:nth-child(2) { width: 32%; }
 .sms-pool-heading h1 { letter-spacing:0; }
-.sms-pool-heading .primary-button { flex:none; }
+.sms-pool-heading-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex:none; }
+.sms-pool-heading .primary-button,
+.sms-pool-heading .secondary-button { flex:none; }
+.sms-pool-bulk-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.sms-extract-input { width:100%; margin-top:6px; padding:8px 10px; border:1px solid var(--line-strong, #cfd5de); border-radius:8px; font-size:16px; font-variant-numeric:tabular-nums; background:#fff; color:var(--ink); }
+.sms-extract-presets { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:8px; }
+.sms-extract-presets .secondary-button { min-height:30px; padding:0 10px; font-size:12px; }
+.sms-extract-modes { display:grid; gap:6px; }
+.sms-extract-mode-option { align-items:flex-start !important; padding:8px 10px; border:1px solid var(--line); border-radius:8px; }
+.sms-extract-mode-option input { margin-top:3px !important; }
+.sms-extract-mode-option:has(input:checked) { background:#f1f5ff; border-color:#c6d5f7; }
+.sms-extract-mode-option strong { display:block; font-size:13px; }
 .journal-nav button[data-screen="smsPool"] { min-width:106px; }
 .sms-pool-page .pool-status.assigned { color:#255495; background:#edf4ff; }
 .sms-pool-page .pool-status.review { color:#865508; background:#fff4d9; }
@@ -447,7 +458,12 @@
  .journal-nav button[data-screen="smsPool"] { min-width:0; }
  .sms-pool-page td:nth-child(3) { grid-column:1/-1; }
  .sms-pool-page td:nth-child(3)::before { content:attr(data-label); margin-right:8px; font-size:11px; color:var(--muted); }
- .sms-pool-page .secondary-button { margin-left:auto; min-height:44px; }
+ .sms-pool-page .sms-pool-refresh { margin-left:auto; min-height:44px; }
+ .sms-pool-heading-actions { width:100%; }
+ .sms-pool-heading-actions button { min-height:44px; }
+ .sms-pool-bulk-actions { width:100%; }
+ .sms-pool-bulk-actions button { min-height:44px; }
+ .sms-extract-presets .secondary-button { min-height:38px; }
  .app-shell .workspace { width:auto; margin:0 12px; padding:14px 0 24px; }
  .app-shell .section-heading { display:flex; align-items:start; flex-direction:column; }
  .section-heading h1 { font-size:26px; }

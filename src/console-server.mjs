@@ -278,6 +278,16 @@ async function handleApi(req, res, requestUrl) {
     }
     return;
   }
+  if (GPTPLUSCH_SMS_AUTO && req.method === "POST" && requestUrl.pathname === "/api/sms-pool/extract") {
+    const body = await readJson(req);
+    try {
+      const result = await smsPool.extract(body.count, body.mode || "mark_used");
+      sendJson(res, 200, result);
+    } catch (error) {
+      throw httpError(400, error.message);
+    }
+    return;
+  }
   if (req.method === "GET" && requestUrl.pathname === "/api/email-pool") {
     sendJson(res, 200, await emailPool.summary());
     return;

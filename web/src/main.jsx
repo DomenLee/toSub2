@@ -33,7 +33,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { pages, Profile, TaskBody, TaskTools, CategoryTabs, PoolList, SmsPoolList, cardStates, useRowMenu, journalTime, journalRows, accountCategory } from "./Journal.jsx";
+import { pages, Profile, TaskBody, TaskTools, CategoryTabs, PoolList, SmsPoolList, cardStates, copyTextToClipboard, downloadCdkText, useRowMenu, journalTime, journalRows, accountCategory } from "./Journal.jsx";
 import "./styles.css";
 import "./journal.css";
 
@@ -3183,6 +3183,18 @@ globalThis.__chatgptOnboardingRoot = appRoot;
 appRoot.render(<App />);
 
 
+const SMS_EXTRACT_MODES = [
+  { value: "mark_used", title: "标记为已使用（推荐）", detail: "状态变为已使用（手动提取），后台任务不再领走，且保留防重复导入记录。" },
+  { value: "remove", title: "从卡池移除", detail: "直接从卡池删除这批 CDK，后台任务不再领走。" },
+  { value: "keep", title: "仅导出，保留可用", detail: "只做备份或查看，不改变卡池状态，后台任务仍可能领走。" },
+];
+
+const SMS_EXTRACT_MODE_SUMMARY = {
+  mark_used: "已标记为已使用",
+  remove: "已从卡池移除",
+  keep: "保留可用状态",
+};
+
 function SmsPool({ token }) {
   const [pool, setPool] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -3192,6 +3204,13 @@ function SmsPool({ token }) {
   const [text, setText] = useState("");
   const [saving, setSaving] = useState(false);
   const [importError, setImportError] = useState("");
+  const [extractOpen, setExtractOpen] = useState(false);
+  const [extractCount, setExtractCount] = useState("20");
+  const [extractMode, setExtractMode] = useState("mark_used");
+  const [extractError, setExtractError] = useState("");
+  const [extractNotice, setExtractNotice] = useState("");
+  const [extractCopied, setExtractCopied] = useState(false);
+  const [extractResult, setExtractResult] = useState(null);
   const pending = useRef(null);
 
   const refresh = useCallback(async () => {
@@ -3222,6 +3241,26 @@ function SmsPool({ token }) {
     setImportError("");
   }
 
+  function openExtract() {
+    const availableCount = Number(pool?.available || 0);
+    setNotice("");
+    setExtractCount(String(Math.min(20, Math.max(1, availableCount))));
+    setExtractMode("mark_used");
+    setExtractError("");
+    setExtractNotice("");
+    setExtractCopied(false);
+    setExtractResult(null);
+    setExtractOpen(true);
+  }
+
+  function closeExtract() {
+    setExtractOpen(false);
+    setExtractError("");
+    setExtractNotice("");
+    setExtractCopied(false);
+    setExtractResult(null);
+  }
+
   async function submit(event) {
     event.preventDefault();
     if (saving || !text.trim()) return;
@@ -3246,6 +3285,63 @@ function SmsPool({ token }) {
     }
   }
 
+  async function submitExtract(event) {
+    event.preventDefault();
+    if (saving) return;
+    const count = Number(extractCount);
+    if (!Number.isInteger(count) || count < 1) {
+      setExtractError("请输入大于 0 的整数数量。");
+      return;
+    }
+    setSaving(true);
+    setExtractError("");
+    setExtractNotice("");
+    setNotice("");
+    try {
+      const data = await apiFetch(token, "/api/sms-pool/extract", {
+        method: "POST",
+        body: JSON.stringify({ count, mode: extractMode }),
+      });
+      setPool({ available: data.available, items: data.items });
+      setExtractResult({
+        extracted: data.extracted || [],
+        count: data.count || 0,
+        mode: data.mode || extractMode,
+      });
+      setNotice(`已提取 ${data.count} 张 CDK（${SMS_EXTRACT_MODE_SUMMARY[data.mode] || "完成"}）`);
+    } catch (error) {
+      setExtractError(`提取 CDK 失败：${error.message}。请刷新卡池后重试。`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function copyExtracted() {
+    if (!extractResult?.extracted?.length) return;
+    setExtractError("");
+    setExtractNotice("");
+    try {
+      await copyTextToClipboard(extractResult.extracted.join("\n"));
+      setExtractCopied(true);
+      setExtractNotice(`已复制 ${extractResult.extracted.length} 张 CDK`);
+      window.setTimeout(() => setExtractCopied(false), 1500);
+    } catch {
+      setExtractError("复制失败，请检查浏览器剪贴板权限或改用下载 TXT。");
+    }
+  }
+
+  function downloadExtracted() {
+    if (!extractResult?.extracted?.length) return;
+    setExtractError("");
+    setExtractNotice("");
+    try {
+      downloadCdkText(extractResult.extracted, "sms-cdk-extracted");
+      setExtractNotice(`已下载 ${extractResult.extracted.length} 张 CDK`);
+    } catch {
+      setExtractError("下载 TXT 失败，请重试。");
+    }
+  }
+
   async function deleteCards(ids) {
     if (saving || !ids?.length) return false;
     setSaving(true);
@@ -3265,6 +3361,9 @@ function SmsPool({ token }) {
     }
   }
 
+  const availableCount = Number(pool?.available || 0);
+  const parsedExtractCount = Number(extractCount);
+  const canSubmitExtract = !saving && availableCount > 0 && Number.isInteger(parsedExtractCount) && parsedExtractCount >= 1 && parsedExtractCount <= availableCount;
   const summary = useMemo(() => pool && Object.entries(cardStates)
     .map(([state, label]) => `${label} ${pool.items.filter(item => item.status === state).length}`).join(" · "), [pool]);
   return <>
@@ -3273,12 +3372,18 @@ function SmsPool({ token }) {
         <h1>{pages.smsPool}</h1>
         <p>{summary || (loading ? "正在读取卡池…" : "卡池数据暂不可用")}</p>
       </div>
-      <button className="primary-button" type="button" disabled={!token || loading || saving}
-        onClick={() => { setNotice(""); setOpen(true); }}>
-        <Plus size={16} />导入 CDK
-      </button>
+      <div className="sms-pool-heading-actions">
+        <button className="secondary-button" type="button" disabled={!token || loading || saving || availableCount === 0}
+          onClick={openExtract}>
+          <Download size={16} />提取 CDK
+        </button>
+        <button className="primary-button" type="button" disabled={!token || loading || saving}
+          onClick={() => { setNotice(""); setOpen(true); }}>
+          <Plus size={16} />导入 CDK
+        </button>
+      </div>
     </div>
-    <SmsPoolList pool={pool} busy={loading || saving} refresh={refresh} onDelete={deleteCards} notice={open ? "" : notice}
+    <SmsPoolList pool={pool} busy={loading || saving} refresh={refresh} onDelete={deleteCards} notice={open || extractOpen ? "" : notice}
       error={readError && (pool ? `${readError} 当前显示上次读取的记录。` : readError)} />
     {open && (
       <Dialog title="导入 CDK" subtitle={summary} busy={saving} initialFocus="#sms-pool-import" onClose={close} onSubmit={submit}>
@@ -3293,6 +3398,65 @@ function SmsPool({ token }) {
           <button type="submit" className="primary-button" disabled={saving || !text.trim()}>
             {saving ? <LoaderCircle className="spin" size={16} /> : <ListPlus size={16} />}
             {saving ? "导入中…" : "确认导入"}
+          </button>
+        </div>
+      </Dialog>
+    )}
+    {extractOpen && !extractResult && (
+      <Dialog title="提取 CDK" subtitle={`当前可用 ${availableCount} 张`} busy={saving} initialFocus="#sms-pool-extract-count" onClose={closeExtract} onSubmit={submitExtract}>
+        <label className="batch-label" htmlFor="sms-pool-extract-count">
+          提取数量<span>最多 {availableCount} 张</span>
+        </label>
+        <input id="sms-pool-extract-count" className="sms-extract-input" type="number" min={1} max={Math.max(1, availableCount)} step={1}
+          value={extractCount} onChange={event => { setExtractCount(event.target.value); setExtractError(""); }} disabled={saving} />
+        <div className="sms-extract-presets" role="group" aria-label="快捷数量">
+          {[10, 20, 50].map(preset => (
+            <button key={preset} type="button" className="secondary-button" disabled={saving || preset > availableCount}
+              onClick={() => { setExtractCount(String(preset)); setExtractError(""); }}>
+              {preset} 张
+            </button>
+          ))}
+          <button type="button" className="secondary-button" disabled={saving || availableCount === 0}
+            onClick={() => { setExtractCount(String(availableCount)); setExtractError(""); }}>
+            全部 ({availableCount})
+          </button>
+        </div>
+        <fieldset className="pool-options sms-extract-modes" disabled={saving}>
+          <legend>提取后处理方式</legend>
+          {SMS_EXTRACT_MODES.map(option => (
+            <label key={option.value} className="sms-extract-mode-option">
+              <input type="radio" name="sms-extract-mode" value={option.value}
+                checked={extractMode === option.value} onChange={() => setExtractMode(option.value)} />
+              <span><strong>{option.title}</strong><small>{option.detail}</small></span>
+            </label>
+          ))}
+        </fieldset>
+        {extractError && <p className="dialog-error" role="alert">{extractError}</p>}
+        <div className="dialog-actions">
+          <button type="button" className="cancel-button" disabled={saving} onClick={closeExtract}>取消</button>
+          <button type="submit" className="primary-button" disabled={!canSubmitExtract}>
+            {saving ? <LoaderCircle className="spin" size={16} /> : <Download size={16} />}
+            {saving ? "提取中…" : "确认提取"}
+          </button>
+        </div>
+      </Dialog>
+    )}
+    {extractOpen && extractResult && (
+      <Dialog title="提取结果" subtitle={`已提取 ${extractResult.count} 张 CDK · ${SMS_EXTRACT_MODE_SUMMARY[extractResult.mode] || "完成"}`}
+        busy={false} initialFocus="#sms-pool-extract-copy" onClose={closeExtract}>
+        <label className="batch-label" htmlFor="sms-pool-extract-output">已提取 CDK · 每行一张（关闭前请复制或下载）</label>
+        <textarea id="sms-pool-extract-output" className="change-mail-body email-pool-import" rows={6} readOnly
+          value={extractResult.extracted.join("\n")} autoComplete="off" spellCheck={false} data-lpignore="true" data-1p-ignore="true" />
+        {extractNotice && <p role="status">{extractNotice}</p>}
+        {extractError && <p className="dialog-error" role="alert">{extractError}</p>}
+        <div className="dialog-actions">
+          <button type="button" className="cancel-button" onClick={closeExtract}>关闭</button>
+          <button type="button" className="secondary-button" onClick={downloadExtracted}>
+            <Download size={16} />下载 TXT
+          </button>
+          <button id="sms-pool-extract-copy" type="button" className="primary-button" onClick={() => void copyExtracted()}>
+            {extractCopied ? <Check size={16} /> : <Copy size={16} />}
+            {extractCopied ? "已复制" : "一键复制全部"}
           </button>
         </div>
       </Dialog>

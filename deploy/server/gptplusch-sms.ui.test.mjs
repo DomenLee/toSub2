@@ -11,6 +11,26 @@ export async function testGptpluschSmsUI(directory) {
     url: "https://console.example.invalid", runScripts: "outside-only", pretendToBeVisual: true,
   });
   dom.window.Response = Response;
+  dom.window.Blob = Blob;
+  const copiedTexts = [];
+  Object.defineProperty(dom.window.navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async value => { copiedTexts.push(value); },
+    },
+  });
+  const exportedBlobs = [];
+  const downloads = [];
+  dom.window.URL.createObjectURL = blob => {
+    exportedBlobs.push(blob);
+    return `blob:mock-${exportedBlobs.length}`;
+  };
+  dom.window.URL.revokeObjectURL = () => {};
+  const originalAnchorClick = dom.window.HTMLAnchorElement.prototype.click;
+  dom.window.HTMLAnchorElement.prototype.click = function () {
+    if (this.download) downloads.push({ filename: this.download, href: this.href });
+    else originalAnchorClick.call(this);
+  };
   const document = dom.window.document;
   const job = {
     id: "11111111-1111-4111-8111-111111111111", email: "cdk@example.invalid",
@@ -19,6 +39,7 @@ export async function testGptpluschSmsUI(directory) {
   const submissions = [];
   let switches = 0;
   const poolImports = [];
+  const poolExtracts = [];
   let failPoolRead = false;
   let refreshes = 0;
   let succeed = false;
@@ -43,6 +64,20 @@ export async function testGptpluschSmsUI(directory) {
     else if (endpoint === "/api/sms-pool/delete") {
       const { ids } = JSON.parse(options.body);
       data = { available: 0, deleted: ids.length, skippedAssigned: 0, items: [] };
+    }
+    else if (endpoint === "/api/sms-pool/extract") {
+      const body = JSON.parse(options.body);
+      poolExtracts.push(body);
+      data = {
+        available: 0,
+        count: 1,
+        mode: body.mode || "mark_used",
+        extracted: ["CS-FULL-ABCD"],
+        items: [
+          { id: "fixture", cdk: "CS-FULL-ABCD", tail: "ABCD", status: "used", email: "手动提取", updatedAt: "2026-12-15T15:00:00Z" },
+          { id: "pending", cdk: "CS-FULL-1234", tail: "1234", status: "review", email: "sample@example.invalid", updatedAt: "2026-12-14T03:29:00Z" },
+        ],
+      };
     }
     else if (String(endpoint).endsWith("/sms-switch")) {
       switches++;
@@ -243,6 +278,33 @@ export async function testGptpluschSmsUI(directory) {
     const checkboxes = [...list.querySelectorAll('tbody input[type="checkbox"]')];
     assert.ok(checkboxes.length >= 1, "pool rows expose batch selection checkboxes");
     checkboxes[0].click();
+    await until(() => findButton("批量复制 (1)") && findButton("批量导出 (1)") && findButton("批量删除 (1)"));
+    findButton("批量复制 (1)").click();
+    await until(() => list.textContent.includes("已复制 1 张 CDK"));
+    assert.equal(copiedTexts.at(-1), "CS-FULL-1234");
+    findButton("批量导出 (1)").click();
+    await until(() => list.textContent.includes("已导出 1 张 CDK"));
+    assert.match(downloads.at(-1).filename, /^sms-cdk-pool-\d{8}-\d{6}\.txt$/);
+    assert.equal(await exportedBlobs.at(-1).text(), "CS-FULL-1234");
+    findButton("提取 CDK").click();
+    await until(() => document.querySelector("#sms-pool-extract-count"));
+    assert.equal(document.querySelector("#sms-pool-extract-count").value, "1");
+    findButton("确认提取").click();
+    await until(() => document.querySelector("#sms-pool-extract-output"));
+    assert.equal(poolExtracts.length, 1);
+    assert.deepEqual(poolExtracts[0], { count: 1, mode: "mark_used" });
+    assert.equal(document.querySelector("#sms-pool-extract-output").value, "CS-FULL-ABCD");
+    findButton("一键复制全部").click();
+    await until(() => document.querySelector('[role="dialog"]').textContent.includes("已复制 1 张 CDK"));
+    assert.equal(copiedTexts.at(-1), "CS-FULL-ABCD");
+    findButton("下载 TXT").click();
+    await until(() => document.querySelector('[role="dialog"]').textContent.includes("已下载 1 张 CDK"));
+    assert.match(downloads.at(-1).filename, /^sms-cdk-extracted-\d{8}-\d{6}\.txt$/);
+    assert.equal(await exportedBlobs.at(-1).text(), "CS-FULL-ABCD");
+    [...document.querySelector('[role="dialog"]').querySelectorAll("button")].find(button => button.textContent === "关闭").click();
+    await until(() => !document.querySelector('[role="dialog"]'));
+    const nextCheckboxes = [...list.querySelectorAll('tbody input[type="checkbox"]')];
+    if (!nextCheckboxes[0].checked) nextCheckboxes[0].click();
     await until(() => findButton("批量删除 (1)"));
     findButton("批量删除 (1)").click();
     await until(() => findButton("确认删除 (1)"));
