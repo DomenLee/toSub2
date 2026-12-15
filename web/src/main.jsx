@@ -33,7 +33,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { pages, Profile, TaskBody, TaskTools, PoolList, SmsPoolList, cardStates, useRowMenu, journalTime, journalRows } from "./Journal.jsx";
+import { pages, Profile, TaskBody, TaskTools, CategoryTabs, PoolList, SmsPoolList, cardStates, useRowMenu, journalTime, journalRows, accountCategory } from "./Journal.jsx";
 import "./styles.css";
 import "./journal.css";
 
@@ -58,7 +58,7 @@ const REGION_NAMES = typeof Intl.DisplayNames === "function"
   ? new Intl.DisplayNames(["zh-CN"], { type: "region" })
   : null;
 
-function PoolOptions({ token, value, onChange, busy }) {
+function PoolOptions({ token, value, onChange, busy, legend = "号池设置 · 仅用于本批新建账号" }) {
   const [groups, setGroups] = useState(null);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
@@ -87,7 +87,7 @@ function PoolOptions({ token, value, onChange, busy }) {
 
   return (
     <fieldset className="pool-options" disabled={busy}>
-      <legend>号池设置 · 仅用于本批新建账号</legend>
+      <legend>{legend}</legend>
       <div className="pool-group-header">
         <strong>{custom ? "自选分组" : "默认分组"}{groups && ` · 已选 ${selected.length} 个`}</strong>
         {custom && <button type="button" onClick={() => onChange({ ...value, poolGroupIds: undefined })}>恢复默认</button>}
@@ -119,7 +119,7 @@ function App() {
   const [screen, setScreen] = useState("tasks");
   const [showAllIssues, setShowAllIssues] = useState(false);
   const syncSection = useRef(null);
-  const [filters, setFilters] = useState({ query: "", range: "all", status: "" });
+  const [filters, setFilters] = useState({ query: "", range: "all", status: "", category: "all" });
   const [preferredView, setPreferredView] = useState(null);
   const [compact, setCompact] = useState(() => window.matchMedia?.("(max-width:760px)").matches || false);
   useEffect(() => {
@@ -153,6 +153,12 @@ function App() {
   const emptyGroups = showPool && batchPool.poolGroupIds?.length === 0;
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchError, setBatchError] = useState("");
+  const [enablePoolJobs, setEnablePoolJobs] = useState(null);
+  const [enablePoolOptions, setEnablePoolOptions] = useState({});
+  const [enablePoolBusy, setEnablePoolBusy] = useState(false);
+  const [enablePoolError, setEnablePoolError] = useState("");
+  const [enablePoolSkippedCount, setEnablePoolSkippedCount] = useState(0);
+  const enablePoolEmptyGroups = Boolean(features.poolOptions) && enablePoolOptions.poolGroupIds?.length === 0;
   const batchAlert = useRef(null);
   useEffect(() => {
     if (batchError) batchAlert.current?.scrollIntoView?.({ block: "center" });
@@ -382,7 +388,7 @@ function App() {
 
   const pageJobIds = useMemo(() => jobs.map((job) => job.id), [jobs]);
   const linkedAccountIdKey = useMemo(() => jobSelectionIndex.map((job) => job.id).join(","), [jobSelectionIndex]);
-  const linkedAccountStateKey = useMemo(() => jobSelectionIndex.map((job) => `${job.id}:${job.status}`).join(","), [jobSelectionIndex]);
+  const linkedAccountStateKey = useMemo(() => jobSelectionIndex.map((job) => `${job.id}:${job.status}:${job.skipPool ? 1 : 0}`).join(","), [jobSelectionIndex]);
   const refreshLinkedAccounts = useCallback(() => setLinkedAccountRevision((current) => current + 1), []);
   const issueRows = useMemo(() => journalRows(
     allRows.filter(job => accountState(job, linkedAccountDetails[job.id]).attention),
@@ -418,6 +424,7 @@ function App() {
   const passwordAddSelectedCount = selectedJobs.filter((job) => job.canAddPassword).length;
   const canAddPasswordSelected = selectedJobs.length > 0 && selectedJobs.length === selectedJobIds.size
     && passwordAddSelectedCount > 0;
+  const enablePoolEligibleSelected = selectedJobs.filter((job) => job.skipPool && !job.sessionOnly);
 
   useEffect(() => {
     if (!token || !features.linkedAccounts) return undefined;
@@ -949,8 +956,50 @@ function App() {
     }
   }
 
+  function openEnablePool(targetJobs, skippedCount = 0) {
+    setEnablePoolJobs(targetJobs);
+    setEnablePoolOptions({});
+    setEnablePoolError("");
+    setEnablePoolSkippedCount(skippedCount);
+  }
+
+  async function submitEnablePool(event) {
+    event.preventDefault();
+    if (!enablePoolJobs?.length || enablePoolBusy || enablePoolEmptyGroups) return;
+    setEnablePoolBusy(true);
+    setEnablePoolError("");
+    try {
+      const result = await apiFetch(token, "/api/jobs/enable-pool", {
+        method: "POST",
+        body: JSON.stringify({
+          ids: enablePoolJobs.map((job) => job.id),
+          ...(features.poolOptions ? enablePoolOptions : {}),
+        }),
+      });
+      const updatedMap = new Map((result.jobs || []).map((job) => [job.id, job]));
+      setJobs((current) => current.map((job) => updatedMap.get(job.id) || job));
+      setJobSelectionIndex((current) => current.map((job) => updatedMap.get(job.id) || job));
+      setSelectedJobIds(new Set());
+      refreshLinkedAccounts();
+      const failedList = Array.isArray(result.failed) ? result.failed : [];
+      if (failedList.length) {
+        const failedIds = new Set(failedList.map((item) => item.id));
+        setEnablePoolJobs((current) => (current || []).filter((job) => failedIds.has(job.id)));
+        setEnablePoolError(`已转入 ${updatedMap.size} 个账号，以下账号失败：${failedList.map((item) => `${item.email}（${item.error}）`).join("；")}`);
+      } else {
+        setUploadNotice(`已将 ${result.updated ?? updatedMap.size} 个账号转入号池，已完成授权的账号将自动同步。`);
+        setEnablePoolJobs(null);
+        setEnablePoolOptions({});
+      }
+    } catch (requestError) {
+      setEnablePoolError(requestError.message);
+    } finally {
+      setEnablePoolBusy(false);
+    }
+  }
+
   function locateTask(id) {
-    setFilters({ query: id, range: "all", status: "" });
+    setFilters({ query: id, range: "all", status: "", category: "all" });
     setSelectedJobIds(new Set());
     setPage(1);
     setScreen("tasks");
@@ -974,6 +1023,7 @@ function App() {
           gptpluschSmsAutomatic={Boolean(features.gptpluschSmsAutomatic)}
           smsProvider={activeSmsProvider}
           onUpload={() => uploadSelected([job.id])}
+          onEnablePool={job.skipPool && !job.sessionOnly ? () => openEnablePool([job]) : undefined}
           sub2apiUploadAvailable={Boolean(features.sub2apiUpload && sub2apiSettings.baseUrl && sub2apiSettings.adminApiKey)}
           totpSetupAvailable={Boolean(features.totpSetup)}
           passwordAddAvailable={Boolean(features.passwordAdd)}
@@ -995,9 +1045,13 @@ function App() {
     );
   }
 
+  const categoryCounts = useMemo(() => {
+    const pool = allRows.filter((job) => accountCategory(job) === "pool").length;
+    return { all: allRows.length, pool, local: allRows.length - pool };
+  }, [allRows]);
   const snapshotStatus = jobReadError ? "任务列表暂时不可用" : "正在读取任务列表…";
   const taskSummary = hasJobSnapshot
-    ? `共 ${jobSelectionIndex.length} 条任务　·　已完成 ${stats.completed || 0} 条　·　失败 ${jobSelectionIndex.filter(job => job.status === "failed").length} 条`
+    ? `共 ${jobSelectionIndex.length} 条任务　·　号池 ${categoryCounts.pool}　·　非号池 ${categoryCounts.local}　·　已完成 ${stats.completed || 0} 条　·　失败 ${jobSelectionIndex.filter(job => job.status === "failed").length} 条`
     : snapshotStatus;
 
   return (
@@ -1066,7 +1120,7 @@ function App() {
             </div> : <p className="overview-empty">{!hasJobSnapshot ? snapshotStatus : linkedAccountError ? "账号状态读取失败，请刷新账号状态。" :
               linkedAccountLoading || jobSelectionIndex.some(job => !linkedAccountDetails[job.id]) ? "正在读取账号状态…" : "暂无需要处理的账号"}</p>}
             {selectedJobIds.size > 0 && <button className="overview-link" type="button"
-              onClick={() => { setFilters({ query: "", range: "all", status: "" }); setPage(1); setScreen("tasks"); }}>
+              onClick={() => { setFilters({ query: "", range: "all", status: "", category: "all" }); setPage(1); setScreen("tasks"); }}>
               在授权任务中管理已选的 {selectedJobIds.size} 项 <ChevronRight size={14} />
             </button>}
           </section>}
@@ -1156,6 +1210,7 @@ function App() {
         )}
 
         {screen === "tasks" && <>
+          <CategoryTabs value={filters.category} counts={categoryCounts} onChange={(value) => changeFilter("category", value)} />
           <TaskTools {...filters} change={changeFilter} view={view} setView={setPreferredView} />
         {features.bulkActions && jobs.length > 0 && (
           <div className={`selection-toolbar${selectedJobIds.size ? "" : " no-selection"}`}>
@@ -1200,6 +1255,17 @@ function App() {
                   <button type="button" className="secondary-button bulk-button" onClick={() => uploadSelected([...selectedJobIds])} disabled={!canUploadSelected || Boolean(batchAction)}>
                     {batchAction === "upload" ? <LoaderCircle className="spin" size={16} /> : <Send size={16} />}
                     上传到 Sub2API
+                  </button>
+                )}
+                {enablePoolEligibleSelected.length > 0 && (
+                  <button
+                    type="button"
+                    className="secondary-button bulk-button"
+                    onClick={() => openEnablePool(enablePoolEligibleSelected, selectedJobs.length - enablePoolEligibleSelected.length)}
+                    disabled={Boolean(batchAction)}
+                  >
+                    <Send size={16} />
+                    批量转入号池（{enablePoolEligibleSelected.length}）
                   </button>
                 )}
                 {features.sourceExport && (
@@ -1264,7 +1330,7 @@ function App() {
             </thead>
             <TaskBody cards={view === "cards"}>
               {!hasJobSnapshot && <tr><td colSpan="8" role="status">{snapshotStatus}</td></tr>}
-              {hasJobSnapshot && !jobs.length && <EmptyState filtered={Boolean(emailFilter.length || filters.query || filters.status || filters.range !== "all")} />}
+              {hasJobSnapshot && !jobs.length && <EmptyState filtered={Boolean(emailFilter.length || filters.query || filters.status || filters.range !== "all" || filters.category !== "all")} />}
               {jobs.map(renderJob)}
             </TaskBody>
           </table>
@@ -1771,6 +1837,32 @@ function App() {
             </div>
         </Dialog>
       )}
+      {enablePoolJobs && (
+        <Dialog
+          title="转入号池"
+          subtitle={`已选 ${enablePoolJobs.length} 个账号`}
+          busy={enablePoolBusy}
+          onClose={() => { if (!enablePoolBusy) setEnablePoolJobs(null); }}
+          onSubmit={submitEnablePool}
+        >
+          <p className="dialog-hint">转入后将归类为“号池账号”，已完成授权的账号会立即自动同步到 Sub2API；未完成授权的账号会在授权完成后自动同步。</p>
+          {enablePoolSkippedCount > 0 && (
+            <p className="dialog-hint">已自动跳过 {enablePoolSkippedCount} 个已是号池账号或仅获取 Session 的任务。</p>
+          )}
+          <ul className="enable-pool-list" aria-label="待转入号池账号">
+            {enablePoolJobs.map((job) => <li key={job.id}>{job.email}</li>)}
+          </ul>
+          {features.poolOptions && <PoolOptions token={token} value={enablePoolOptions} onChange={setEnablePoolOptions} busy={enablePoolBusy} legend="号池设置 · 仅用于新建号池账号" />}
+          {enablePoolError && <div className="dialog-error" role="alert"><CircleAlert size={15} />{enablePoolError}</div>}
+          <div className="dialog-footer">
+            <button type="button" className="cancel-button" onClick={() => setEnablePoolJobs(null)} disabled={enablePoolBusy}>取消</button>
+            <button type="submit" className="primary-button" disabled={enablePoolBusy || enablePoolEmptyGroups}>
+              {enablePoolBusy ? <LoaderCircle className="spin" size={16} /> : <Send size={16} />}
+              {enablePoolBusy ? "正在转入…" : "确认转入号池"}
+            </button>
+          </div>
+        </Dialog>
+      )}
       {filterOpen && (
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
           if (event.target === event.currentTarget) setFilterOpen(false);
@@ -1852,17 +1944,23 @@ function AccountHealth({ job, item, loading }) {
 }
 
 function AccountSummary({ jobs, hasSnapshot, details, loading, error, updatedAt, onRefresh }) {
-  const items = jobs.map((job) => ({ job, item: details[job.id] })).filter(({ item }) => item);
+  const poolJobs = jobs.filter((job) => accountCategory(job) === "pool");
+  const localJobs = jobs.filter((job) => accountCategory(job) === "local");
+  const items = poolJobs.map((job) => ({ job, item: details[job.id] })).filter(({ item }) => item);
   const onlineCount = items.filter(({ item }) => accountIsOnline(item)).length;
   const reauthCount = items.filter(({ job, item }) => accountNeedsReauth(job, item)).length;
   const issueCount = items.filter(({ job, item }) => accountState(job, item).attention).length;
   const totalQuota = configuredQuota(items.map(({ item }) => item), "total");
   const usedQuota = configuredQuota(items.map(({ item }) => item), "used");
-  const unknownCount = jobs.length - items.length;
+  const unknownCount = poolJobs.length - items.length;
   return (
     <section className="account-summary" aria-label="账号概览">
       <div className="account-summary-grid">
-        <div><span>账号总数</span><strong className={hasSnapshot ? undefined : "metric-unknown"}>{hasSnapshot ? jobs.length : "—"}</strong></div>
+        <div>
+          <span>号池账号</span>
+          <strong className={hasSnapshot ? undefined : "metric-unknown"}>{hasSnapshot ? poolJobs.length : "—"}</strong>
+          {hasSnapshot && <small>非号池 {localJobs.length} · 共 {jobs.length}</small>}
+        </div>
         <div><span>当前在线</span><strong className={items.length ? "online-value" : "metric-unknown"}>{items.length ? onlineCount : "—"}</strong></div>
         <div><span>需要处理</span><strong className={!items.length ? "metric-unknown" : issueCount ? "reauth-value" : ""}>{items.length ? issueCount : "—"}</strong></div>
         <div className="quota-metric"><span>配置总额度</span><strong>{totalQuota.text}</strong>{totalQuota.count > 0 && <small>覆盖 {totalQuota.count}/{jobs.length} 个账号</small>}</div>
@@ -1871,10 +1969,11 @@ function AccountSummary({ jobs, hasSnapshot, details, loading, error, updatedAt,
         <details>
           <summary>统计口径与明细</summary>
           <div className="overview-extra-metrics">
+            <div><span>非号池账号</span> <strong>{hasSnapshot ? localJobs.length : "—"}</strong></div>
             <div><span>待重新授权</span> <strong>{items.length ? reauthCount : "—"}</strong></div>
             <div className="quota-metric"><span>配置额度已用</span><strong>{usedQuota.text}</strong>{usedQuota.count > 0 && <small>覆盖 {usedQuota.count}/{jobs.length} 个账号</small>}</div>
           </div>
-          <p className="account-summary-note">OAuth 订阅额度未提供；累计扣费见账号详情。在线指账号可调度。{unknownCount > 0 && ` ${unknownCount} 个状态待读取。`}</p>
+          <p className="account-summary-note">OAuth 订阅额度未提供；累计扣费见账号详情。在线指账号可调度。{hasSnapshot && !poolJobs.length ? " 当前暂无号池账号。" : unknownCount > 0 ? ` ${unknownCount} 个号池账号状态待读取。` : ""}</p>
         </details>
         <div className="overview-update">
           <span>{updatedAt ? `更新于 ${new Date(updatedAt).toLocaleTimeString()}` : "等待账号快照"}</span>
@@ -1910,7 +2009,7 @@ function JobRow(props) {
   return <TaskRow {...props} />;
 }
 
-function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
+function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
   const terminal = ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
   const [value, setValue] = useState("");
   const [smsCdk, setSmsCdk] = useState("");
@@ -2452,6 +2551,11 @@ function TaskRow({ accountActions, onLocate, job, token, expanded, onToggleLogs,
         }}>
           {onLocate && <button type="button" onClick={onLocate}>定位授权任务</button>}
           {accountActions && <button type="button" className="account-detail-button" onClick={accountActions.detail}>账号详情</button>}
+          {onEnablePool && (
+            <button type="button" className="enable-pool-button" onClick={onEnablePool} disabled={submitting} title="转为号池账号并触发同步">
+              <Send size={16} />转入号池
+            </button>
+          )}
           {emailChangeAvailable && job.canChangeEmail && (
             <button type="button" className="icon-button change-email-button" onClick={openChangeEmail} disabled={submitting} title="换绑邮箱" aria-label={`换绑邮箱 ${job.email}`}>
               {submitting ? <LoaderCircle className="spin" size={16} /> : <MailCheck size={16} />}
@@ -2784,6 +2888,7 @@ function operationLabel(type) {
     setup_2fa: "设置 2FA",
     add_password: "添加密码",
     change_email: "换绑邮箱",
+    enable_pool: "转入号池",
     account_update: "更新账号资料",
     proxy_update: "更新代理 IP",
   })[type] || "账号操作";

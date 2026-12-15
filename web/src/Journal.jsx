@@ -37,7 +37,11 @@ export function TaskBody({ cards, children }) {
   return <tbody ref={body}>{children}</tbody>;
 }
 
-export function journalRows(rows, { query, range, status }) {
+export function accountCategory(job) {
+  return job?.skipPool || job?.sessionOnly ? "local" : "pool";
+}
+
+export function journalRows(rows, { query, range, status, category = "all" }) {
   const search = query.trim().toLowerCase();
   const day = 86_400_000;
   const offset = 8 * 3_600_000;
@@ -45,6 +49,8 @@ export function journalRows(rows, { query, range, status }) {
   const since = range === "today" ? today : range === "week" ? today - 6 * day : 0;
   const time = job => Date.parse(job.lastOperationAt || job.createdAt) || 0;
   return rows.filter(job => {
+    if (category === "pool" && accountCategory(job) !== "pool") return false;
+    if (category === "local" && accountCategory(job) !== "local") return false;
     if (search && ![job.email, job.id].some(value => value.toLowerCase().includes(search))) return false;
     if (status === "active" && (inactive.has(job.status) || job.manualEmailWaiting)) return false;
     if (status && status !== "active" && job.status !== status) return false;
@@ -143,6 +149,40 @@ function SearchField({ name, label, value, onChange }) {
       onCompositionEnd={() => { editing.current = false; }} />
   </form>;
 }
+const categories = [["all", "全部"], ["pool", "号池账号"], ["local", "非号池账号"]];
+export function CategoryTabs({ value, counts, onChange }) {
+  const tabsRef = useRef([]);
+  function onKeyDown(event, index) {
+    let next = -1;
+    if (event.key === "ArrowRight") next = (index + 1) % categories.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + categories.length) % categories.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = categories.length - 1;
+    if (next < 0) return;
+    event.preventDefault();
+    onChange(categories[next][0]);
+    tabsRef.current[next]?.focus();
+  }
+  return <div className="account-category-tabs" role="tablist" aria-label="账号分类">
+    {categories.map(([key, label], index) => (
+      <button
+        key={key}
+        ref={el => { tabsRef.current[index] = el; }}
+        type="button"
+        role="tab"
+        data-category={key}
+        aria-selected={value === key}
+        tabIndex={value === key ? 0 : -1}
+        onClick={() => onChange(key)}
+        onKeyDown={event => onKeyDown(event, index)}
+      >
+        <span>{label}</span>
+        <span className="tab-count">{counts[key] ?? 0}</span>
+      </button>
+    ))}
+  </div>;
+}
+
 export function TaskTools({ query, range, status, change, view, setView }) {
   return <div className="journal-tools">
     <SearchField name="task-filter" label="搜索邮箱或任务编号" value={query} onChange={value => change("query", value)} />

@@ -169,6 +169,21 @@ await replace("src/console-server.mjs", `async function publishEmailChange(job, 
 }`, `async function publishEmailChange(job, oldEmail) {
   return accountSync.renameEmail(job, oldEmail);
 }`);
+await replace("src/console-server.mjs", `function assertPoolEnableAllowed(job) {
+  return job;
+}
+
+function syncEnabledPoolJob(job) {
+  return { synced: false };
+}`, `function assertPoolEnableAllowed(job) {
+  if (accountSync.isDeleting(job.id)) throw httpError(409, \`\${job.email} 正在删除中，无法转入号池\`);
+  return job;
+}
+
+function syncEnabledPoolJob(job) {
+  if (job.resultSaved) void accountSync.sync(job, true).catch(() => {});
+  return { synced: Boolean(job.resultSaved) };
+}`);
 await replace("web/src/main.jsx", 'import SyncPanel from "./SyncPanel.jsx";', 'import SyncPanel from "./SyncPanel.jsx";\nimport { UsageMetrics, UsagePanel } from "./Usage.jsx";');
 await replace("web/src/main.jsx", '        <div className="quota-metric"><span>配置总额度</span><strong>{totalQuota.text}</strong>{totalQuota.count > 0 && <small>覆盖 {totalQuota.count}/{jobs.length} 个账号</small>}</div>', '        <UsageMetrics items={items.map(({ item }) => item)} />');
 await replace("web/src/main.jsx", '            <div className="quota-metric"><span>配置额度已用</span><strong>{usedQuota.text}</strong>{usedQuota.count > 0 && <small>覆盖 {usedQuota.count}/{jobs.length} 个账号</small>}</div>', '            <UsageMetrics secondary items={items.map(({ item }) => item)} />');

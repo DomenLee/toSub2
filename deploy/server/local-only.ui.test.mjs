@@ -132,4 +132,96 @@ export async function testLocalOnlyUI(directory) {
     assert.match(await fs.readFile(path.join(assets, css), "utf8"), /\.pool-unlinked[^}]*background:#f1f3f5/);
     console.log("PASS: compiled batch opt-out and session-only checkboxes, mutual exclusion, default reset, visible mode conflict, gray account row and both bulk export actions");
   } finally { dom.window.close(); }
+
+  // Category tabs, overview pool/non-pool stats, and single/batch enable-pool UI test
+  const dom2 = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: "https://console.example.invalid", runScripts: "outside-only", pretendToBeVisual: true });
+  const doc2 = dom2.window.document;
+  dom2.window.Response = Response;
+  let mixedJobs = [
+    { id: "22222222-1111-4111-8111-111111111111", email: "pool@example.invalid", status: "completed", skipPool: false, sessionOnly: false, canDownload: true, createdAt: new Date(Date.now() - 3000).toISOString(), attempt: 1 },
+    { id: "22222222-1111-4111-8111-222222222222", email: "local1@example.invalid", status: "completed", skipPool: true, sessionOnly: false, canDownload: true, createdAt: new Date(Date.now() - 2000).toISOString(), attempt: 1 },
+    { id: "22222222-1111-4111-8111-333333333333", email: "local2@example.invalid", status: "completed", skipPool: true, sessionOnly: false, canDownload: true, createdAt: new Date(Date.now() - 1000).toISOString(), attempt: 1 },
+    { id: "22222222-1111-4111-8111-444444444444", email: "sess@example.invalid", status: "completed", skipPool: true, sessionOnly: true, sessionReady: true, canDownload: false, createdAt: new Date().toISOString(), attempt: 1 },
+  ];
+  const enablePoolCalls = [];
+  dom2.window.fetch = async (endpoint, options = {}) => {
+    let result = {};
+    if (endpoint === "/api/auth/session") result = { username: "admin", token: "FIXTURE", expiresIn: 1800000 };
+    else if (endpoint === "/api/bootstrap") result = { token: "FIXTURE", features: { bulkActions: true, linkedAccounts: true, poolOptions: true } };
+    else if (endpoint === "/api/jobs/query" || String(endpoint).startsWith("/api/jobs?")) result = { jobs: mixedJobs, selection: mixedJobs, stats: { active: 0, queued: 0, completed: mixedJobs.length }, pagination: { page: 1, totalPages: 1, total: mixedJobs.length } };
+    else if (endpoint === "/api/auto-sync") result = { items: [], repair: { enabled: false } };
+    else if (endpoint === "/api/auto-sync/groups") {
+      result = { items: [
+        { id: 1, name: "标准", rate: 1.8, defaultSelected: true },
+        { id: 2, name: "低倍率", rate: 1, defaultSelected: false },
+      ] };
+    } else if (endpoint === "/api/linked-accounts") {
+      const ids = JSON.parse(options.body).ids;
+      result = { items: ids.map(id => {
+        const j = mixedJobs.find(item => item.id === id);
+        if (j?.skipPool || j?.sessionOnly) return { id, email: j.email, accountID: null, status: "local" };
+        return { id, email: j?.email, accountID: 101, status: "ready", accountStatus: "active", schedulable: true, reauthRequired: false, groups: [{ id: 1, name: "标准" }] };
+      }) };
+    } else if (endpoint === "/api/jobs/enable-pool") {
+      const body = JSON.parse(options.body);
+      enablePoolCalls.push(body);
+      const updated = [];
+      mixedJobs = mixedJobs.map(j => {
+        if (!body.ids.includes(j.id)) return j;
+        const next = { ...j, skipPool: false, poolGroupIds: body.poolGroupIds, forcePriority: Boolean(body.forcePriority), lastOperationType: "enable_pool" };
+        updated.push(next);
+        return next;
+      });
+      result = { jobs: updated, updated: updated.length };
+    }
+    return new Response(JSON.stringify(result), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  async function until2(check) {
+    for (let i = 0; i < 100; i++) { if (check()) return; await delay(20); }
+    throw new Error("Category UI timed out: " + doc2.body.textContent);
+  }
+  try {
+    dom2.window.eval(await fs.readFile(path.join(assets, bundle), "utf8"));
+    await until2(() => doc2.querySelectorAll(".job-row").length === 4);
+    const tab = key => doc2.querySelector(`.account-category-tabs button[data-category="${key}"]`);
+    assert.equal(tab("all").querySelector(".tab-count").textContent, "4");
+    assert.equal(tab("pool").querySelector(".tab-count").textContent, "1");
+    assert.equal(tab("local").querySelector(".tab-count").textContent, "3");
+    tab("pool").click();
+    await until2(() => doc2.querySelectorAll(".job-row").length === 1);
+    assert.match(doc2.querySelector(".job-row").textContent, /pool@example\.invalid/);
+    tab("local").click();
+    await until2(() => doc2.querySelectorAll(".job-row").length === 3);
+    assert.equal([...doc2.querySelectorAll(".job-row")].some(r => r.textContent.includes("pool@example.invalid")), false);
+    // Single-row enable-pool: available for local1, absent for sess
+    const local1Row = [...doc2.querySelectorAll(".job-row")].find(r => r.textContent.includes("local1@example.invalid"));
+    const sessRow = [...doc2.querySelectorAll(".job-row")].find(r => r.textContent.includes("sess@example.invalid"));
+    assert.ok(local1Row.querySelector(".enable-pool-button"), "local-only row must offer enable-pool");
+    assert.equal(sessRow.querySelector(".enable-pool-button"), null, "session-only row must not offer enable-pool");
+    local1Row.querySelector(".enable-pool-button").click();
+    await until2(() => doc2.querySelector(".enable-pool-list"));
+    await until2(() => doc2.querySelectorAll(".pool-groups input").length === 2);
+    doc2.querySelectorAll(".pool-groups input")[1].click();
+    doc2.querySelector(".pool-priority input").click();
+    doc2.querySelector('form[role="dialog"] button[type="submit"]').click();
+    await until2(() => enablePoolCalls.length === 1 && !doc2.querySelector(".enable-pool-list"));
+    assert.deepEqual(enablePoolCalls[0], { ids: ["22222222-1111-4111-8111-222222222222"], poolGroupIds: [1, 2], forcePriority: true });
+    await until2(() => tab("pool").querySelector(".tab-count").textContent === "2" && tab("local").querySelector(".tab-count").textContent === "2");
+    // Batch enable-pool: select local2 + sess -> shows 批量转入号池（1）and skips sess
+    doc2.querySelector('input[aria-label="选择 local2@example.invalid"]').click();
+    doc2.querySelector('input[aria-label="选择 sess@example.invalid"]').click();
+    await until2(() => [...doc2.querySelectorAll("button")].some(b => b.textContent.includes("批量转入号池（1）")));
+    [...doc2.querySelectorAll("button")].find(b => b.textContent.includes("批量转入号池（1）")).click();
+    await until2(() => doc2.querySelector(".enable-pool-list"));
+    assert.match(doc2.querySelector('[role="dialog"]').textContent, /已自动跳过 1 个/);
+    doc2.querySelector('form[role="dialog"] button[type="submit"]').click();
+    await until2(() => enablePoolCalls.length === 2 && !doc2.querySelector(".enable-pool-list"));
+    assert.deepEqual(enablePoolCalls[1].ids, ["22222222-1111-4111-8111-333333333333"]);
+    await until2(() => tab("pool").querySelector(".tab-count").textContent === "3" && tab("local").querySelector(".tab-count").textContent === "1");
+    // Overview separates pool vs non-pool stats
+    doc2.querySelector('nav button[data-screen="overview"]').click();
+    await until2(() => doc2.querySelector(".account-summary"));
+    assert.match(doc2.querySelector(".account-summary").textContent, /号池账号3非号池 1 · 共 4/);
+    console.log("PASS: compiled account category tabs, single/batch enable-pool dialog and overview pool/non-pool breakdown");
+  } finally { dom2.window.close(); }
 }

@@ -425,6 +425,58 @@ async function handleApi(req, res, requestUrl) {
     return;
   }
 
+  if (req.method === "POST" && requestUrl.pathname === "/api/jobs/enable-pool") {
+    const body = await readJson(req);
+    const selected = resolveSelectedJobs(body.ids);
+    const poolOptions = await readPoolOptions({
+      poolGroupIds: body.poolGroupIds,
+      forcePriority: body.forcePriority,
+    });
+    const validate = (job) => {
+      if (job.deleted || jobs.get(job.id) !== job) throw httpError(409, `${job.email} 任务状态已变化，请刷新后重试`);
+      if (job.sessionOnly) throw httpError(409, `${job.email} 为仅获取 Session 模式，没有 Codex 授权文件，无法直接转入号池`);
+      if (!job.skipPool) throw httpError(409, `${job.email} 已是号池账号，无需重复转入`);
+      assertPoolEnableAllowed(job);
+    };
+    selected.forEach(validate);
+    const settled = await Promise.allSettled(selected.map((job) => withEmailJobLock(job.email, async () => {
+      validate(job);
+      const previous = {
+        skipPool: job.skipPool,
+        poolGroupIds: job.poolGroupIds,
+        forcePriority: job.forcePriority,
+        lastOperationType: job.lastOperationType,
+        lastOperationAt: job.lastOperationAt,
+        updatedAt: job.updatedAt,
+      };
+      job.skipPool = false;
+      job.poolGroupIds = poolOptions.poolGroupIds;
+      job.forcePriority = poolOptions.forcePriority === true;
+      recordJobOperation(job, "enable_pool");
+      touch(job);
+      try {
+        await saveJobMetadata(job);
+      } catch (error) {
+        Object.assign(job, previous);
+        throw error;
+      }
+      return job;
+    })));
+    const updated = [];
+    const failed = [];
+    settled.forEach((outcome, index) => {
+      if (outcome.status === "fulfilled") updated.push(outcome.value);
+      else failed.push({ id: selected[index].id, email: selected[index].email, error: outcome.reason?.message || "转入号池失败" });
+    });
+    if (!updated.length) {
+      const firstError = settled.find((item) => item.status === "rejected")?.reason;
+      throw firstError || httpError(409, "选中的账号均无法转入号池");
+    }
+    updated.forEach((job) => { syncEnabledPoolJob(job); });
+    sendJson(res, 200, { jobs: updated.map(publicJob), updated: updated.length, failed });
+    return;
+  }
+
   if (req.method === "POST" && requestUrl.pathname === "/api/jobs/reauthorize-batch") {
     const body = await readJson(req);
     const selected = resolveSelectedJobs(body.ids);
@@ -792,6 +844,14 @@ function normalizeEmailFilter(value) {
     unique.add(email);
   });
   return [...unique];
+}
+
+function assertPoolEnableAllowed(job) {
+  return job;
+}
+
+function syncEnabledPoolJob(job) {
+  return { synced: false };
 }
 
 async function readPoolOptions(body) {
