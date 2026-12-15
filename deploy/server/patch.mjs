@@ -10,7 +10,7 @@ async function replace(file, before, after) {
   await fs.writeFile(target, source.replace(before, after));
 }
 await replace("src/console-server.mjs", 'import react from "@vitejs/plugin-react";\nimport { createServer as createViteServer } from "vite";\nimport { emailChangeStatusText } from "./change-email.mjs";\nimport { createCredentialStore } from "./credential-store.mjs";', 'import { emailChangeStatusText } from "./change-email.mjs";\nimport { authorize, serveStatic, createCredentialStore } from "./server-security.mjs";\nimport { createSync, createRequest } from "./server-sync.mjs";\nimport { createRepair } from "./server-repair.mjs";');
-await replace("src/console-server.mjs", "const MAX_ACTIVE_JOBS = 20;", "const MAX_ACTIVE_JOBS = Math.max(1, Number(process.env.TOSUB2_MAX_ACTIVE_JOBS || 4));\nprocess.umask(0o077);");
+await replace("src/console-server.mjs", 'const IDLE_BORROW_SLOTS = readIntegerEnv("TOSUB2_IDLE_BORROW_SLOTS", DEFAULT_IDLE_BORROW_SLOTS, 0);', 'const IDLE_BORROW_SLOTS = readIntegerEnv("TOSUB2_IDLE_BORROW_SLOTS", DEFAULT_IDLE_BORROW_SLOTS, 0);\nprocess.umask(0o077);');
 await replace("src/console-server.mjs", "const jobs = new Map();", "const jobs = new Map();\nconst accountSync = await createSync({ jobs, request: await createRequest() });");
 await replace("src/console-server.mjs", `const vite = await createViteServer({
   root: WEB_ROOT,

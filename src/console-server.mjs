@@ -27,10 +27,21 @@ import {
   saveGptpluschSession,
 } from "./gptplusch-sms.mjs";
 import { DirectTlsProfileProbe, proxySupportsSessionRotation } from "./tls-transport.mjs";
+import {
+  DEFAULT_IDLE_BORROW_SLOTS,
+  DEFAULT_NON_POOL_MAX_ACTIVE_JOBS,
+  DEFAULT_POOL_MAX_ACTIVE_JOBS,
+  getLaneConcurrencyState,
+  getLaneQueuePosition,
+  jobConcurrencyLane,
+  selectQueuedJobsToStart,
+} from "./task-concurrency.mjs";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 4399;
-const MAX_ACTIVE_JOBS = 20;
+const POOL_MAX_ACTIVE_JOBS = readIntegerEnv("TOSUB2_POOL_MAX_ACTIVE_JOBS", DEFAULT_POOL_MAX_ACTIVE_JOBS, 1);
+const NON_POOL_MAX_ACTIVE_JOBS = readIntegerEnv("TOSUB2_NON_POOL_MAX_ACTIVE_JOBS", DEFAULT_NON_POOL_MAX_ACTIVE_JOBS, 1);
+const IDLE_BORROW_SLOTS = readIntegerEnv("TOSUB2_IDLE_BORROW_SLOTS", DEFAULT_IDLE_BORROW_SLOTS, 0);
 const DEFAULT_TLS_PROFILE = "chrome146";
 const MAX_BATCH_JOBS = 500;
 const MAX_PROXY_RISK_RETRIES = 10;
@@ -483,6 +494,7 @@ async function handleApi(req, res, requestUrl) {
       throw firstError || httpError(409, "选中的账号均无法转入号池");
     }
     updated.forEach((job) => { syncEnabledPoolJob(job); });
+    scheduleQueuedJobs();
     sendJson(res, 200, { jobs: updated.map(publicJob), updated: updated.length, failed });
     return;
   }
@@ -988,12 +1000,8 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
 
 function scheduleQueuedJobs() {
   if (shuttingDown || queueSchedulingPaused) return;
-  let availableSlots = MAX_ACTIVE_JOBS - [...jobs.values()].filter(occupiesActiveSlot).length;
-  if (availableSlots <= 0) return;
-  const queuedJobs = [...jobs.values()]
-    .filter((job) => job.status === "queued")
-    .sort((a, b) => String(a.queuedAt || a.createdAt).localeCompare(String(b.queuedAt || b.createdAt)));
-  for (const job of queuedJobs.slice(0, availableSlots)) {
+  const jobsToStart = selectQueuedJobsToStart([...jobs.values()], taskConcurrencyOptions());
+  for (const job of jobsToStart) {
     const mode = job.queuedMode || "full";
     const queueRunId = crypto.randomUUID();
     job.queueRunId = queueRunId;
@@ -1019,8 +1027,6 @@ function scheduleQueuedJobs() {
     touch(job);
     void saveJobMetadata(job).catch(() => {});
     void prepareAndLaunchJob(job, mode, queueRunId);
-    availableSlots -= 1;
-    if (availableSlots <= 0) break;
   }
 }
 
@@ -3464,6 +3470,13 @@ function readDurationEnv(name, fallback, minimum) {
   return Number.isFinite(value) && value >= minimum ? value : fallback;
 }
 
+function readIntegerEnv(name, fallback, minimum) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= minimum ? value : fallback;
+}
+
 function parseOptionalSub2ApiInteger(value, label, min, max) {
   const text = String(value ?? "").trim();
   if (!text) return null;
@@ -4249,20 +4262,26 @@ function isWaitingForManualEmail(job) {
   return job.status === "email_otp" && job.manualEmailWaiting === true;
 }
 
+function taskConcurrencyOptions() {
+  return {
+    poolLimit: POOL_MAX_ACTIVE_JOBS,
+    nonPoolLimit: NON_POOL_MAX_ACTIVE_JOBS,
+    idleBorrow: IDLE_BORROW_SLOTS,
+    isActiveSlot: occupiesActiveSlot,
+  };
+}
+
 function requireManualEmailSlot(job) {
   if (!isWaitingForManualEmail(job)) return;
   if (shuttingDown) throw httpError(503, `${job.email}：服务正在关闭，请稍后手动重新授权`);
-  if ([...jobs.values()].filter(occupiesActiveSlot).length >= MAX_ACTIVE_JOBS) {
+  const summary = getLaneConcurrencyState([...jobs.values()], jobConcurrencyLane(job), taskConcurrencyOptions());
+  if (summary.available <= 0) {
     throw httpError(409, `${job.email}：当前并发名额已满，请等待进行中任务结束后再次提交验证码或重发`);
   }
 }
 
 function getQueuePosition(job) {
-  if (job.status !== "queued") return 0;
-  return [...jobs.values()]
-    .filter((item) => item.status === "queued")
-    .sort((a, b) => String(a.queuedAt || a.createdAt).localeCompare(String(b.queuedAt || b.createdAt)))
-    .findIndex((item) => item.id === job.id) + 1;
+  return getLaneQueuePosition([...jobs.values()], job);
 }
 
 function isTerminalStatus(status) {

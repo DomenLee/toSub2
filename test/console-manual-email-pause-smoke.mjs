@@ -25,11 +25,6 @@ let logs = "";
 try {
   await fs.cp(path.join(projectRoot, "src"), path.join(root, "src"), { recursive: true });
   for (const name of ["web", "node_modules"]) await fs.symlink(path.join(projectRoot, name), path.join(root, name), "junction");
-  const serverPath = path.join(root, "src/console-server.mjs");
-  const source = await fs.readFile(serverPath, "utf8");
-  assert.ok(source.includes("const MAX_ACTIVE_JOBS = 20;"));
-  // Exercise the same two-slot limit used by the production patch.
-  await fs.writeFile(serverPath, source.replace("const MAX_ACTIVE_JOBS = 20;", "const MAX_ACTIVE_JOBS = 2;"));
   await fs.writeFile(path.join(root, "protocol.mjs"), `
 import readline from "node:readline";
 await new Promise((resolve) => setTimeout(resolve, 300));
@@ -125,6 +120,9 @@ async function start() {
       TOSUB2_MAC_CREDENTIAL_ROOT: path.join(root, "credentials"),
       ONBOARDING_PROTOCOL_SCRIPT: path.join(root, "protocol.mjs"),
       TOSUB2_TLS_PROFILE: "chrome142",
+      TOSUB2_POOL_MAX_ACTIVE_JOBS: "2",
+      TOSUB2_NON_POOL_MAX_ACTIVE_JOBS: "2",
+      TOSUB2_IDLE_BORROW_SLOTS: "0",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
