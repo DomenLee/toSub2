@@ -27,7 +27,7 @@ export async function testUI(directory) {
   let clipboardText = "";
   let finishBatch;
   dom.window.navigator.clipboard = { writeText: async text => { clipboardText = text; } };
-  let jobs = [1, 2].map(index => ({ id: `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`, email: `${index === 1 ? "alpha" : "beta"}@example.invalid`, status: "completed", canDownload: true, canChangeEmail: index === 1, createdAt: new Date().toISOString(), prompt: "已完成", attempt: 1 }));
+  let jobs = [1, 2].map(index => ({ id: `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`, email: `${index === 1 ? "alpha" : "beta"}@example.invalid`, status: "completed", canDownload: true, canChangeEmail: index === 1, createdAt: new Date(Date.now() - (index - 1) * 1000).toISOString(), prompt: "已完成", attempt: 1 }));
   const emailChangeRequests = [];
   const deletedRequests = [];
   dom.window.fetch = async (endpoint, options = {}) => {

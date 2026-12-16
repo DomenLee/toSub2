@@ -4833,7 +4833,7 @@ async function syncCompletedOutputs(force = false) {
       await restoreGptpluschSmsSession(restoredJob);
     }
     await emailPool.releaseUnheld([...jobs.values()].filter((job) => job.emailChangeFromPool && job.pendingNewEmail).map((job) => job.pendingNewEmail));
-    syncNextLocalBatchColorFromJobs();
+    if (typeof syncNextLocalBatchColorFromJobs === "function") syncNextLocalBatchColorFromJobs();
   })().finally(() => {
     outputSyncPromise = null;
   });
