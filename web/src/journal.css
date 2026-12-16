@@ -152,6 +152,20 @@
 .table-frame td { padding-block: 6px; border-color: #ececf0; }
 .table-frame .job-row:hover { background: #fafafb; }
 .table-frame .job-row.pool-unlinked { background: #f7f7f9; }
+.table-frame .job-row.local-batch-color-0 { background: #f0f5fc; }
+.table-frame .job-row.local-batch-color-0:hover { background: #e6effa; }
+.table-frame .job-row.local-batch-color-1 { background: #f0f8f1; }
+.table-frame .job-row.local-batch-color-1:hover { background: #e5f3e7; }
+.table-frame .job-row.local-batch-color-2 { background: #fdf4ee; }
+.table-frame .job-row.local-batch-color-2:hover { background: #f8eae0; }
+.table-frame .job-row.local-batch-color-3 { background: #f5f1fb; }
+.table-frame .job-row.local-batch-color-3:hover { background: #ece5f7; }
+.table-frame .job-row.local-batch-color-4 { background: #fcf1f4; }
+.table-frame .job-row.local-batch-color-4:hover { background: #f7e6eb; }
+.table-frame .job-row.local-batch-color-5 { background: #eef8f9; }
+.table-frame .job-row.local-batch-color-5:hover { background: #e2f2f4; }
+.table-frame .job-row.local-batch-color-6 { background: #fbf9eb; }
+.table-frame .job-row.local-batch-color-6:hover { background: #f5f1da; }
 .table-frame .account-avatar { display: none; }
 .table-frame .account-identity strong { font-weight: 650; }
 .table-frame .account-meta { gap: 3px 6px; }
@@ -225,12 +239,33 @@
 .app-shell .section-heading { padding:0; margin:12px 0 22px; border:0; box-shadow:none; background:transparent; }
 .section-heading h1 { margin:0; font-size:30px; line-height:1.3; letter-spacing:-1px; }
 .app-shell .section-heading p { margin:6px 0 0; display:block; }
+.task-summary-items { display:flex; flex-wrap:wrap; gap:2px 12px; }
+.task-summary-items span { white-space:nowrap; position:relative; }
+.task-summary-items span + span::before { content:"·"; position:absolute; left:-8px; color:#b8bdc6; }
 .account-category-tabs { display:inline-flex; align-items:center; gap:2px; padding:3px; margin-bottom:12px; border-radius:24px; background:#f4f4f6; max-width:100%; overflow-x:auto; }
 .account-category-tabs button { display:inline-flex; align-items:center; gap:6px; border:0; background:transparent; border-radius:20px; color:#666c75; padding:6px 14px; font-size:13px; font-weight:500; white-space:nowrap; cursor:pointer; transition:background-color .15s ease, color .15s ease, box-shadow .15s ease; }
 .account-category-tabs button:hover { color:#20232a; }
 .account-category-tabs button[aria-selected="true"] { background:#fff; color:#20232a; font-weight:600; box-shadow:0 1px 4px #24283817; }
 .account-category-tabs .tab-count { display:inline-flex; align-items:center; justify-content:center; min-width:20px; padding:1px 6px; border-radius:999px; background:#e8e9ee; color:#555b66; font-size:11px; font-weight:600; font-variant-numeric:tabular-nums; }
 .account-category-tabs button[aria-selected="true"] .tab-count { background:#edf3ff; color:#244e99; }
+.batch-color-filter { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:8px; margin-bottom:12px; }
+.batch-color-label { font-size:12px; color:var(--muted); line-height:30px; white-space:nowrap; }
+.batch-color-chips { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; }
+.batch-color-chip { display:inline-flex; align-items:center; gap:6px; min-height:30px; padding:0 10px; border:1px solid #dadde2; border-radius:999px; background:#fff; color:#434750; font-size:12px; font-weight:500; white-space:nowrap; flex:none; cursor:pointer; transition:border-color .15s ease, background-color .15s ease, color .15s ease; }
+.batch-color-chip:hover { border-color:#b8bdc6; background:#f8f9fb; }
+.batch-color-chip[aria-pressed="true"] { border-color:#96b7ed; background:#edf3ff; color:#244e99; font-weight:600; }
+.batch-color-chip .tab-count { display:inline-flex; align-items:center; justify-content:center; min-width:18px; padding:0 5px; border-radius:999px; background:#eef0f4; color:#555b66; font-size:11px; font-weight:600; font-variant-numeric:tabular-nums; }
+.batch-color-chip[aria-pressed="true"] .tab-count { background:#dbe8ff; color:#244e99; }
+.batch-color-dot { width:10px; height:10px; border-radius:50%; flex:none; border:1px solid rgba(24, 27, 33, .16); }
+.batch-color-dot.color-0 { background:#8ab4ec; }
+.batch-color-dot.color-1 { background:#84c994; }
+.batch-color-dot.color-2 { background:#e9a87c; }
+.batch-color-dot.color-3 { background:#b298e6; }
+.batch-color-dot.color-4 { background:#e695ab; }
+.batch-color-dot.color-5 { background:#6ec4cc; }
+.batch-color-dot.color-6 { background:#dcc868; }
+.batch-select-group { display:inline-flex; align-items:center; gap:5px; min-height:30px; padding:0 12px; border:1px dashed #6b96e0; border-radius:999px; background:#fff; color:#244e99; font-size:12px; font-weight:600; white-space:nowrap; flex:none; cursor:pointer; transition:background-color .15s ease, border-color .15s ease; }
+.batch-select-group:hover { background:#f3f7ff; border-color:#244e99; }
 .enable-pool-list { margin:8px 0 12px; padding:8px 12px; list-style:none; border:1px solid var(--line); border-radius:10px; background:#fafafb; max-height:140px; overflow:auto; display:grid; gap:4px; font-size:12px; color:#2e333c; }
 .journal-tools { display:flex; align-items:center; gap:8px; margin-bottom:14px; flex-wrap:wrap; }
 .journal-search,.journal-filter > button { display:flex; align-items:center; gap:8px; min-height:34px; padding:0 12px; border-radius:20px; border:1px solid #dadde2; background:#fff; font-size:12px; }
@@ -245,11 +280,14 @@
 .journal-filter .highlight,.journal-filter [role=option]:hover { background:#f3f5f8; }
 .journal-filter [aria-selected=true] { color:#285abb; }
 .journal-switch button { display:grid; place-items:center; padding:6px 9px; }
-.app-shell .selection-toolbar { min-height:0; margin:0; padding:0; background:none; border:0; box-shadow:none; }
-.selection-summary { padding:5px 0; }
+.app-shell .selection-toolbar { min-height:0; margin:0; padding:0; background:none; border:0; box-shadow:none; align-items:flex-start; }
+.selection-summary { padding:5px 0; white-space:nowrap; }
 .selection-toolbar.no-selection .selection-summary { font-size:11px; }
 .bulk-actions { padding:4px 0; }
 .bulk-advanced-actions.open { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); flex-basis:100%; gap:6px; order:2; }
+.app-shell .bulk-primary-action { border-color:#bed1f2; background:#f4f8ff; color:#244e99; }
+.app-shell .bulk-primary-action:hover:not(:disabled) { border-color:#96b7ed; background:#eaf2ff; }
+.bulk-advanced-actions button:disabled { opacity:.48; }
 .journal-table { margin-top:7px; }
 .journal-table.view-list { overflow:visible; }
 .journal-table table { width:100%; }
@@ -429,8 +467,8 @@
 .pool-groups { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr)); gap:4px; margin-top:8px; max-height:150px; overflow:auto; }
 .pool-options label { min-width:0; min-height:32px; cursor:pointer; overflow-wrap:anywhere; }
 .pool-options input { flex:none; margin:0; accent-color:var(--accent); }
-.pool-groups label { padding:4px 8px; border-radius:6px; }
-.pool-groups label:has(:checked) { background:#f1f5ff; }
+.pool-groups label { padding:5px 8px; border:1px solid #eceef2; border-radius:7px; background:#fff; }
+.pool-groups label:has(:checked) { background:#f1f5ff; border-color:#c7d9f8; }
 .pool-priority { margin-top:8px; border-top:1px solid var(--line); }
 .pool-types { margin:14px 0; border:0; padding:0; }
 .pool-types legend { margin-bottom:7px; font-size:13px; }
@@ -443,6 +481,7 @@
 .linked-groups { display:flex; flex-wrap:wrap; gap:4px; }
 .linked-groups span { padding:2px 5px; background:#eef3f2; border-radius:4px; }
 .linked-cost,.account-summary-grid strong { font-variant-numeric:tabular-nums; }
+.account-summary-grid small { color:var(--muted); font-size:12px; font-weight:400; }
 @media (max-width:975px) { .view-cards tbody { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media (max-width:760px) {
  .app-shell .topbar { grid-template-columns:1fr auto; padding:9px 12px; gap:6px; }
@@ -470,6 +509,11 @@
  .app-shell .batch-add-button { width:auto; }
  .account-category-tabs { display:flex; width:100%; }
  .account-category-tabs button { flex:1; justify-content:center; min-height:44px; padding:6px 8px; }
+ .batch-color-filter { grid-template-columns:minmax(0,1fr); gap:6px; }
+ .batch-color-label { line-height:1.2; }
+ .batch-color-chips { flex-wrap:nowrap; overflow-x:auto; -webkit-overflow-scrolling:touch; scrollbar-width:none; padding-bottom:2px; }
+ .batch-color-chips::-webkit-scrollbar { display:none; }
+ .batch-color-chip,.batch-select-group { min-height:38px; padding:0 12px; }
  .journal-tools { gap:6px; }
  .journal-search { width:100%; min-height:44px; }
  .journal-filter > button,.journal-filter [role=option],.journal-nav button,.journal-switch button,.pool-types span,.card-detail,.app-shell .sync-entry,.journal-table .actions-toggle,.journal-table .copy-account,.journal-table .row-actions-extra button { min-height:44px; }

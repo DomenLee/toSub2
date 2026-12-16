@@ -138,16 +138,17 @@ export async function testLocalOnlyUI(directory) {
   const doc2 = dom2.window.document;
   dom2.window.Response = Response;
   let mixedJobs = [
-    { id: "22222222-1111-4111-8111-111111111111", email: "pool@example.invalid", status: "completed", skipPool: false, sessionOnly: false, canDownload: true, createdAt: new Date(Date.now() - 3000).toISOString(), attempt: 1 },
-    { id: "22222222-1111-4111-8111-222222222222", email: "local1@example.invalid", status: "completed", skipPool: true, sessionOnly: false, canDownload: true, createdAt: new Date(Date.now() - 2000).toISOString(), attempt: 1 },
-    { id: "22222222-1111-4111-8111-333333333333", email: "local2@example.invalid", status: "completed", skipPool: true, sessionOnly: false, canDownload: true, createdAt: new Date(Date.now() - 1000).toISOString(), attempt: 1 },
-    { id: "22222222-1111-4111-8111-444444444444", email: "sess@example.invalid", status: "completed", skipPool: true, sessionOnly: true, sessionReady: true, canDownload: false, createdAt: new Date().toISOString(), attempt: 1 },
+    { id: "22222222-1111-4111-8111-111111111111", email: "pool@example.invalid", status: "completed", skipPool: false, sessionOnly: false, localBatchColor: null, localBatchId: null, canDownload: true, createdAt: new Date(Date.now() - 3000).toISOString(), attempt: 1 },
+    { id: "22222222-1111-4111-8111-222222222222", email: "local1@example.invalid", status: "completed", skipPool: true, sessionOnly: false, localBatchColor: 2, localBatchId: "batch-sand", canDownload: true, createdAt: new Date(Date.now() - 2000).toISOString(), attempt: 1 },
+    { id: "22222222-1111-4111-8111-333333333333", email: "local2@example.invalid", status: "completed", skipPool: true, sessionOnly: false, localBatchColor: 2, localBatchId: "batch-sand", canDownload: true, createdAt: new Date(Date.now() - 1000).toISOString(), attempt: 1 },
+    { id: "22222222-1111-4111-8111-444444444444", email: "sess@example.invalid", status: "completed", skipPool: true, sessionOnly: true, sessionReady: true, localBatchColor: 5, localBatchId: "batch-teal", canDownload: false, createdAt: new Date().toISOString(), attempt: 1 },
   ];
   const enablePoolCalls = [];
+  const batchExportCalls = [];
   dom2.window.fetch = async (endpoint, options = {}) => {
     let result = {};
     if (endpoint === "/api/auth/session") result = { username: "admin", token: "FIXTURE", expiresIn: 1800000 };
-    else if (endpoint === "/api/bootstrap") result = { token: "FIXTURE", features: { bulkActions: true, linkedAccounts: true, poolOptions: true } };
+    else if (endpoint === "/api/bootstrap") result = { token: "FIXTURE", features: { bulkActions: true, sourceExport: true, linkedAccounts: true, poolOptions: true } };
     else if (endpoint === "/api/jobs/query" || String(endpoint).startsWith("/api/jobs?")) result = { jobs: mixedJobs, selection: mixedJobs, stats: { active: 0, queued: 0, completed: mixedJobs.length }, pagination: { page: 1, totalPages: 1, total: mixedJobs.length } };
     else if (endpoint === "/api/auto-sync") result = { items: [], repair: { enabled: false } };
     else if (endpoint === "/api/auto-sync/groups") {
@@ -173,6 +174,9 @@ export async function testLocalOnlyUI(directory) {
         return next;
       });
       result = { jobs: updated, updated: updated.length };
+    } else if (endpoint === "/api/jobs/export-source") {
+      batchExportCalls.push(JSON.parse(options.body));
+      return new Response("ok", { status: 200, headers: { "content-type": "text/plain" } });
     }
     return new Response(JSON.stringify(result), { status: 200, headers: { "content-type": "application/json" } });
   };
@@ -193,12 +197,32 @@ export async function testLocalOnlyUI(directory) {
     tab("local").click();
     await until2(() => doc2.querySelectorAll(".job-row").length === 3);
     assert.equal([...doc2.querySelectorAll(".job-row")].some(r => r.textContent.includes("pool@example.invalid")), false);
-    // Single-row enable-pool: available for local1, absent for sess
+    // Single-row enable-pool: available for local1, absent for sess; verify batch color classes
     const local1Row = [...doc2.querySelectorAll(".job-row")].find(r => r.textContent.includes("local1@example.invalid"));
+    const local2Row = [...doc2.querySelectorAll(".job-row")].find(r => r.textContent.includes("local2@example.invalid"));
     const sessRow = [...doc2.querySelectorAll(".job-row")].find(r => r.textContent.includes("sess@example.invalid"));
-    assert.ok(local1Row.querySelector(".enable-pool-button"), "local-only row must offer enable-pool");
-    assert.equal(sessRow.querySelector(".enable-pool-button"), null, "session-only row must not offer enable-pool");
-    local1Row.querySelector(".enable-pool-button").click();
+    assert.ok(local1Row.classList.contains("local-batch-color-2"), "local1 must have batch color class 2");
+    assert.ok(local2Row.classList.contains("local-batch-color-2"), "local2 in same batch must share color class 2");
+    assert.ok(sessRow.classList.contains("local-batch-color-5"), "session-only row must have its batch color class 5");
+    // Recent color group filter & one-click select for batch export
+    const sandChip = doc2.querySelector('.batch-color-chip[data-batch-key="batch-sand"]');
+    assert.ok(sandChip, "recent color group chip must be rendered for batch-sand");
+    sandChip.click();
+    await until2(() => doc2.querySelectorAll(".job-row").length === 2);
+    const selectGroupBtn = doc2.querySelector(".batch-select-group");
+    assert.ok(selectGroupBtn && selectGroupBtn.textContent.includes("全选该组（2）"));
+    selectGroupBtn.click();
+    await until2(() => [...doc2.querySelectorAll("button")].some(b => b.textContent.includes("导出账密")));
+    [...doc2.querySelectorAll("button")].find(b => b.textContent.includes("导出账密")).click();
+    await until2(() => batchExportCalls.length === 1);
+    assert.deepEqual(batchExportCalls[0], { ids: ["22222222-1111-4111-8111-222222222222", "22222222-1111-4111-8111-333333333333"], format: "credentials" });
+    // Clear batch filter to continue testing enable-pool
+    sandChip.click();
+    await until2(() => doc2.querySelectorAll(".job-row").length === 3);
+    const local1RowAfter = [...doc2.querySelectorAll(".job-row")].find(r => r.textContent.includes("local1@example.invalid"));
+    assert.ok(local1RowAfter.querySelector(".enable-pool-button"), "local-only row must offer enable-pool");
+    assert.equal([...doc2.querySelectorAll(".job-row")].find(r => r.textContent.includes("sess@example.invalid")).querySelector(".enable-pool-button"), null, "session-only row must not offer enable-pool");
+    local1RowAfter.querySelector(".enable-pool-button").click();
     await until2(() => doc2.querySelector(".enable-pool-list"));
     await until2(() => doc2.querySelectorAll(".pool-groups input").length === 2);
     doc2.querySelectorAll(".pool-groups input")[1].click();

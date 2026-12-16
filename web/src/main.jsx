@@ -33,7 +33,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { pages, Profile, TaskBody, TaskTools, CategoryTabs, PoolList, SmsPoolList, cardStates, copyTextToClipboard, downloadCdkText, useRowMenu, journalTime, journalRows, accountCategory } from "./Journal.jsx";
+import { pages, Profile, TaskBody, TaskTools, CategoryTabs, BatchColorFilter, PoolList, SmsPoolList, cardStates, copyTextToClipboard, downloadCdkText, useRowMenu, journalTime, journalRows, accountCategory, recentBatchGroups } from "./Journal.jsx";
 import "./styles.css";
 import "./journal.css";
 
@@ -119,7 +119,7 @@ function App() {
   const [screen, setScreen] = useState("tasks");
   const [showAllIssues, setShowAllIssues] = useState(false);
   const syncSection = useRef(null);
-  const [filters, setFilters] = useState({ query: "", range: "all", status: "", category: "all" });
+  const [filters, setFilters] = useState({ query: "", range: "all", status: "", category: "all", batchKey: "" });
   const [preferredView, setPreferredView] = useState(null);
   const [compact, setCompact] = useState(() => window.matchMedia?.("(max-width:760px)").matches || false);
   useEffect(() => {
@@ -130,7 +130,11 @@ function App() {
   }, []);
   const view = preferredView || (compact ? "cards" : "list");
   function changeFilter(key, value) {
-    setFilters(current => ({ ...current, [key]: value }));
+    setFilters(current => ({
+      ...current,
+      [key]: value,
+      ...(key === "category" && value === "pool" ? { batchKey: "" } : {}),
+    }));
     setSelectedJobIds(new Set());
     setPage(1);
   }
@@ -999,7 +1003,7 @@ function App() {
   }
 
   function locateTask(id) {
-    setFilters({ query: id, range: "all", status: "", category: "all" });
+    setFilters({ query: id, range: "all", status: "", category: "all", batchKey: "" });
     setSelectedJobIds(new Set());
     setPage(1);
     setScreen("tasks");
@@ -1049,10 +1053,27 @@ function App() {
     const pool = allRows.filter((job) => accountCategory(job) === "pool").length;
     return { all: allRows.length, pool, local: allRows.length - pool };
   }, [allRows]);
+  const batchGroups = useMemo(() => recentBatchGroups(allRows), [allRows]);
+  useEffect(() => {
+    if (filters.batchKey && !batchGroups.some((group) => group.key === filters.batchKey)) {
+      setFilters((current) => ({ ...current, batchKey: "" }));
+    }
+  }, [batchGroups, filters.batchKey]);
+  function selectBatchGroup(group) {
+    setSelectedJobIds(new Set(group.jobIds));
+    setBulkActionsOpen(true);
+  }
   const snapshotStatus = jobReadError ? "任务列表暂时不可用" : "正在读取任务列表…";
-  const taskSummary = hasJobSnapshot
-    ? `共 ${jobSelectionIndex.length} 条任务　·　号池 ${categoryCounts.pool}　·　非号池 ${categoryCounts.local}　·　已完成 ${stats.completed || 0} 条　·　失败 ${jobSelectionIndex.filter(job => job.status === "failed").length} 条`
-    : snapshotStatus;
+  const failedJobCount = jobSelectionIndex.filter(job => job.status === "failed").length;
+  const taskSummary = hasJobSnapshot ? (
+    <span className="task-summary-items">
+      <span>共 {jobSelectionIndex.length} 条任务</span>
+      <span>号池 {categoryCounts.pool}</span>
+      <span>非号池 {categoryCounts.local}</span>
+      <span>已完成 {stats.completed || 0} 条</span>
+      <span>失败 {failedJobCount} 条</span>
+    </span>
+  ) : snapshotStatus;
 
   return (
     <main className="app-shell">
@@ -1120,7 +1141,7 @@ function App() {
             </div> : <p className="overview-empty">{!hasJobSnapshot ? snapshotStatus : linkedAccountError ? "账号状态读取失败，请刷新账号状态。" :
               linkedAccountLoading || jobSelectionIndex.some(job => !linkedAccountDetails[job.id]) ? "正在读取账号状态…" : "暂无需要处理的账号"}</p>}
             {selectedJobIds.size > 0 && <button className="overview-link" type="button"
-              onClick={() => { setFilters({ query: "", range: "all", status: "", category: "all" }); setPage(1); setScreen("tasks"); }}>
+              onClick={() => { setFilters({ query: "", range: "all", status: "", category: "all", batchKey: "" }); setPage(1); setScreen("tasks"); }}>
               在授权任务中管理已选的 {selectedJobIds.size} 项 <ChevronRight size={14} />
             </button>}
           </section>}
@@ -1211,6 +1232,14 @@ function App() {
 
         {screen === "tasks" && <>
           <CategoryTabs value={filters.category} counts={categoryCounts} onChange={(value) => changeFilter("category", value)} />
+          {filters.category !== "pool" && (
+            <BatchColorFilter
+              groups={batchGroups}
+              value={filters.batchKey}
+              onChange={(value) => changeFilter("batchKey", value)}
+              onSelectGroup={features.bulkActions ? selectBatchGroup : undefined}
+            />
+          )}
           <TaskTools {...filters} change={changeFilter} view={view} setView={setPreferredView} />
         {features.bulkActions && jobs.length > 0 && (
           <div className={`selection-toolbar${selectedJobIds.size ? "" : " no-selection"}`}>
@@ -1251,21 +1280,9 @@ function App() {
                 {bulkActionsOpen ? "收起更多操作" : "更多批量操作"}
               </button>
               <div id="bulk-advanced-actions" className={`bulk-advanced-actions${bulkActionsOpen ? " open" : ""}`}>
-                {features.sub2apiUpload && (
-                  <button type="button" className="secondary-button bulk-button" onClick={() => uploadSelected([...selectedJobIds])} disabled={!canUploadSelected || Boolean(batchAction)}>
-                    {batchAction === "upload" ? <LoaderCircle className="spin" size={16} /> : <Send size={16} />}
-                    上传到 Sub2API
-                  </button>
-                )}
-                {enablePoolEligibleSelected.length > 0 && (
-                  <button
-                    type="button"
-                    className="secondary-button bulk-button"
-                    onClick={() => openEnablePool(enablePoolEligibleSelected, selectedJobs.length - enablePoolEligibleSelected.length)}
-                    disabled={Boolean(batchAction)}
-                  >
-                    <Send size={16} />
-                    批量转入号池（{enablePoolEligibleSelected.length}）
+                {features.sourceExport && (
+                  <button type="button" className="secondary-button bulk-button" onClick={() => exportSelectedSource("credentials")} disabled={!selectedJobIds.size || Boolean(batchAction)} title="按 账号----密码----2FA密钥 格式导出">
+                    <FileText size={16} />导出账密 / 2FA
                   </button>
                 )}
                 {features.sourceExport && (
@@ -1274,9 +1291,21 @@ function App() {
                     导出原始信息
                   </button>
                 )}
-                {features.sourceExport && (
-                  <button type="button" className="secondary-button bulk-button" onClick={() => exportSelectedSource("credentials")} disabled={!selectedJobIds.size || Boolean(batchAction)}>
-                    <FileText size={16} />导出账密 / 2FA / 接码
+                {enablePoolEligibleSelected.length > 0 && (
+                  <button
+                    type="button"
+                    className="secondary-button bulk-button bulk-primary-action"
+                    onClick={() => openEnablePool(enablePoolEligibleSelected, selectedJobs.length - enablePoolEligibleSelected.length)}
+                    disabled={Boolean(batchAction)}
+                  >
+                    <Send size={16} />
+                    批量转入号池（{enablePoolEligibleSelected.length}）
+                  </button>
+                )}
+                {features.sub2apiUpload && (
+                  <button type="button" className="secondary-button bulk-button" onClick={() => uploadSelected([...selectedJobIds])} disabled={!canUploadSelected || Boolean(batchAction)}>
+                    {batchAction === "upload" ? <LoaderCircle className="spin" size={16} /> : <Send size={16} />}
+                    上传到 Sub2API
                   </button>
                 )}
                 <button type="button" className="secondary-button bulk-button" onClick={reauthorizeSelected} disabled={!canReauthorizeSelected || Boolean(batchAction)}>
@@ -1330,7 +1359,7 @@ function App() {
             </thead>
             <TaskBody cards={view === "cards"}>
               {!hasJobSnapshot && <tr><td colSpan="8" role="status">{snapshotStatus}</td></tr>}
-              {hasJobSnapshot && !jobs.length && <EmptyState filtered={Boolean(emailFilter.length || filters.query || filters.status || filters.range !== "all" || filters.category !== "all")} />}
+              {hasJobSnapshot && !jobs.length && <EmptyState filtered={Boolean(emailFilter.length || filters.query || filters.status || filters.range !== "all" || filters.category !== "all" || filters.batchKey)} />}
               {jobs.map(renderJob)}
             </TaskBody>
           </table>
@@ -2292,7 +2321,7 @@ function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded,
   const inputConfig = automaticPhone ? null : getInputConfig(job.status, job.currentPhone);
 
   return (
-    <tr className={`job-row status-${job.status}${job.skipPool || (linkedAccountEnabled && linkedAccount && !linkedAccount.accountID) ? " pool-unlinked" : ""}${mobileCollapsed ? " mobile-collapsed" : ""}`}>
+    <tr className={`job-row status-${job.status}${job.skipPool || (linkedAccountEnabled && linkedAccount && !linkedAccount.accountID) ? " pool-unlinked" : ""}${(job.skipPool || job.sessionOnly) && Number.isInteger(job.localBatchColor) && job.localBatchColor >= 0 && job.localBatchColor < 7 ? ` local-batch-color-${job.localBatchColor}` : ""}${mobileCollapsed ? " mobile-collapsed" : ""}`}>
       <td className="select-cell" data-label="选择">
         <label><input
           type="checkbox"

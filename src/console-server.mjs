@@ -108,6 +108,9 @@ let lastOutputSyncAt = 0;
 let shuttingDown = false;
 let queueSchedulingPaused = false;
 let shutdownPromise = null;
+const LOCAL_BATCH_COLOR_COUNT = 7;
+let nextLocalBatchColor = 0;
+let localBatchColorInitialized = false;
 let sub2ApiMonitorConfig = null;
 let sub2ApiMonitorTimer = null;
 let sub2ApiMonitorPromise = null;
@@ -408,6 +411,9 @@ async function handleApi(req, res, requestUrl) {
     };
     entries.forEach((entry) => checkMode(findJobByEmail(entry.email)));
     const poolOptions = await readPoolOptions(body);
+    const hasNewLocalEntry = (skipPool || sessionOnly) && entries.some((entry) => !findJobByEmail(entry.email));
+    const localBatchColor = hasNewLocalEntry ? allocateLocalBatchColor() : null;
+    const localBatchId = hasNewLocalEntry ? crypto.randomUUID() : null;
     const results = await Promise.all(entries.map((entry) => withEmailJobLock(entry.email, async () => {
       const existing = findJobByEmail(entry.email);
       checkMode(existing);
@@ -415,7 +421,7 @@ async function handleApi(req, res, requestUrl) {
         await updateJobCredentials(existing, entry, { proxyUrl, hasProxyUpdate: true });
         return { job: existing, updated: true };
       }
-      return { job: await startJob(entry.email, entry, proxyUrl, { skipPool, sessionOnly, ...poolOptions }), updated: false };
+      return { job: await startJob(entry.email, entry, proxyUrl, { skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
     })));
     sendJson(res, 201, {
       jobs: results.map((item) => publicJob(item.job)),
@@ -464,6 +470,8 @@ async function handleApi(req, res, requestUrl) {
       validate(job);
       const previous = {
         skipPool: job.skipPool,
+        localBatchColor: job.localBatchColor,
+        localBatchId: job.localBatchId,
         poolGroupIds: job.poolGroupIds,
         forcePriority: job.forcePriority,
         lastOperationType: job.lastOperationType,
@@ -471,6 +479,8 @@ async function handleApi(req, res, requestUrl) {
         updatedAt: job.updatedAt,
       };
       job.skipPool = false;
+      job.localBatchColor = null;
+      job.localBatchId = null;
       job.poolGroupIds = poolOptions.poolGroupIds;
       job.forcePriority = poolOptions.forcePriority === true;
       recordJobOperation(job, "enable_pool");
@@ -868,6 +878,38 @@ function normalizeEmailFilter(value) {
   return [...unique];
 }
 
+function normalizeLocalBatchColor(value) {
+  return Number.isInteger(value) && value >= 0 && value < LOCAL_BATCH_COLOR_COUNT ? value : null;
+}
+
+function normalizeLocalBatchId(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function allocateLocalBatchColor() {
+  localBatchColorInitialized = true;
+  const color = nextLocalBatchColor;
+  nextLocalBatchColor = (nextLocalBatchColor + 1) % LOCAL_BATCH_COLOR_COUNT;
+  return color;
+}
+
+function syncNextLocalBatchColorFromJobs() {
+  if (localBatchColorInitialized) return;
+  let latestTime = -1;
+  let latestColor = null;
+  for (const job of jobs.values()) {
+    const color = normalizeLocalBatchColor(job.localBatchColor);
+    if (color === null || (!job.skipPool && !job.sessionOnly)) continue;
+    const time = Date.parse(job.createdAt) || 0;
+    if (time >= latestTime) {
+      latestTime = time;
+      latestColor = color;
+    }
+  }
+  if (latestColor !== null) nextLocalBatchColor = (latestColor + 1) % LOCAL_BATCH_COLOR_COUNT;
+  localBatchColorInitialized = true;
+}
+
 function assertPoolEnableAllowed(job) {
   return job;
 }
@@ -913,6 +955,8 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     lastOperationAt: createdAt,
     lastOperationType: options.sessionOnly ? "session_only" : "initial_authorization",
     skipPool: options.skipPool === true || options.sessionOnly === true,
+    localBatchColor: (options.skipPool === true || options.sessionOnly === true) ? normalizeLocalBatchColor(options.localBatchColor) : null,
+    localBatchId: (options.skipPool === true || options.sessionOnly === true) ? normalizeLocalBatchId(options.localBatchId) : null,
     sessionOnly: options.sessionOnly === true,
     poolGroupIds: options.poolGroupIds,
     forcePriority: options.forcePriority === true,
@@ -3990,10 +4034,7 @@ async function exportSourceAccounts(res, ids, format) {
       throw httpError(409, `${job.email} 的 2FA 密钥未能从系统安全凭据存储读取，请重新导入该账号资料`);
     }
     if (format === "credentials") {
-      const mailbox = otpMailboxForJob(job);
-      const fields = [`登录账号：${job.email}`, `密码：${password}`, `2FA密钥：${totpSecret}`, `查询邮件：${mailbox.url || ""}`];
-      if (job.mailRequestBody) fields.push(`取码请求体：${job.mailRequestBody}`);
-      lines.push(fields.join("；"));
+      lines.push(`${job.email}----${password}----${totpSecret}`);
       continue;
     }
     if (password) {
@@ -4038,6 +4079,8 @@ function publicJob(job) {
     id: job.id,
     email: job.email,
     skipPool: Boolean(job.skipPool),
+    localBatchColor: (job.skipPool || job.sessionOnly) ? normalizeLocalBatchColor(job.localBatchColor) : null,
+    localBatchId: (job.skipPool || job.sessionOnly) ? normalizeLocalBatchId(job.localBatchId) : null,
     poolGroupIds: job.poolGroupIds,
     forcePriority: job.forcePriority === true,
     status: job.status,
@@ -4437,6 +4480,8 @@ async function syncCompletedOutputs(force = false) {
             sessionOnly: true,
             sessionReady: true,
             skipPool: true,
+            localBatchColor: normalizeLocalBatchColor(metadata.local_batch_color),
+            localBatchId: normalizeLocalBatchId(metadata.local_batch_id),
             loginMode: metadata.login_mode === "password" || storedCredentials.password ? "password" : (metadata.login_mode || "manual"),
             password: storedCredentials.password,
             totpSecret: storedCredentials.totpSecret,
@@ -4522,6 +4567,8 @@ async function syncCompletedOutputs(force = false) {
           totpSecret: storedCredentials.totpSecret,
           ...restoredCredentialFlags(metadata, storedCredentials),
           skipPool: metadata.skip_pool === true,
+          localBatchColor: metadata.skip_pool === true ? normalizeLocalBatchColor(metadata.local_batch_color) : null,
+          localBatchId: metadata.skip_pool === true ? normalizeLocalBatchId(metadata.local_batch_id) : null,
           poolGroupIds: metadata.pool_group_ids,
           forcePriority: metadata.force_priority === true,
           mailApiUrl,
@@ -4632,6 +4679,8 @@ async function syncCompletedOutputs(force = false) {
           totpSecret: storedCredentials.totpSecret,
           ...restoredCredentialFlags(metadata, storedCredentials),
           skipPool: metadata.skip_pool === true || metadata.session_only === true,
+          localBatchColor: (metadata.skip_pool === true || metadata.session_only === true) ? normalizeLocalBatchColor(metadata.local_batch_color) : null,
+          localBatchId: (metadata.skip_pool === true || metadata.session_only === true) ? normalizeLocalBatchId(metadata.local_batch_id) : null,
           poolGroupIds: metadata.pool_group_ids,
           forcePriority: metadata.force_priority === true,
           mailApiUrl,
@@ -4735,6 +4784,8 @@ async function syncCompletedOutputs(force = false) {
           totpSecret: storedCredentials.totpSecret,
           ...restoredCredentialFlags(metadata, storedCredentials),
           skipPool: metadata.skip_pool === true || metadata.session_only === true,
+          localBatchColor: (metadata.skip_pool === true || metadata.session_only === true) ? normalizeLocalBatchColor(metadata.local_batch_color) : null,
+          localBatchId: (metadata.skip_pool === true || metadata.session_only === true) ? normalizeLocalBatchId(metadata.local_batch_id) : null,
           poolGroupIds: metadata.pool_group_ids,
           forcePriority: metadata.force_priority === true,
           mailApiUrl,
@@ -4782,6 +4833,7 @@ async function syncCompletedOutputs(force = false) {
       await restoreGptpluschSmsSession(restoredJob);
     }
     await emailPool.releaseUnheld([...jobs.values()].filter((job) => job.emailChangeFromPool && job.pendingNewEmail).map((job) => job.pendingNewEmail));
+    syncNextLocalBatchColorFromJobs();
   })().finally(() => {
     outputSyncPromise = null;
   });
@@ -5576,6 +5628,8 @@ async function saveJobMetadata(job) {
         last_error: job.lastError || null,
         result_saved: Boolean(job.resultSaved),
         skip_pool: Boolean(job.skipPool),
+        local_batch_color: (job.skipPool || job.sessionOnly) ? normalizeLocalBatchColor(job.localBatchColor) : null,
+        local_batch_id: (job.skipPool || job.sessionOnly) ? normalizeLocalBatchId(job.localBatchId) : null,
         pool_group_ids: job.poolGroupIds,
         force_priority: job.forcePriority === true,
         session_only: Boolean(job.sessionOnly),

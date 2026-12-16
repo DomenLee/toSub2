@@ -67,7 +67,7 @@ console.log("[ok] Saved sub2api import: " + arg("--sub2api-out"));
   const exported = await post("/api/jobs/export-source", { ids: [job.id], format: "credentials" });
   assert.equal(exported.status, 200);
   assert.equal(exported.headers.get("cache-control"), "no-store");
-  assert.equal((await exported.text()).trim(), `登录账号：${email}；密码：${password}；2FA密钥：${secret}；查询邮件：${mailUrl}`);
+  assert.equal((await exported.text()).trim(), `${email}----${password}----${secret}`);
   const legacy = await post("/api/jobs/export-source", { ids: [job.id] });
   assert.equal((await legacy.text()).trim(), `${email}----${password}----${mailUrl}----${secret}`);
   const conflict = await post("/api/jobs/batch", { text: `${email}----${password}` });
@@ -95,7 +95,10 @@ console.log("[ok] Saved sub2api import: " + arg("--sub2api-out"));
   assert.equal(sessionJob.sessionOnly, true);
   assert.equal(sessionJob.skipPool, true, "session-only mode must force no-pool locally");
   assert.equal(sessionJob.canDownload, false, "session-only mode must not create OAuth import output");
-  await until(async () => (await page()).jobs.find(item => item.id === sessionJob.id)?.sessionReady === true);
+  await until(async () => {
+    const item = (await page()).jobs.find(job => job.id === sessionJob.id);
+    return item?.sessionReady === true && item?.status === "completed";
+  });
   const sessionArgs = JSON.parse(await fs.readFile(path.join(root, "session-args.json"), "utf8"));
   assert.equal(sessionArgs.includes("--web-only"), true);
   assert.deepEqual(sessionArgs.slice(sessionArgs.indexOf("--output-mode"), sessionArgs.indexOf("--output-mode") + 2), ["--output-mode", "session"]);
@@ -182,12 +185,30 @@ console.log("[ok] Saved sub2api import: " + arg("--sub2api-out"));
   assert.equal((await sessionState()).sessionOnly, true);
   assert.equal((await sessionState()).canDownload, false);
   const afterRestart = await post("/api/jobs/export-source", { ids: [job.id], format: "credentials" });
-  assert.equal((await afterRestart.text()).trim(), `登录账号：${email}；密码：${password}；2FA密钥：${secret}；查询邮件：${mailUrl}`);
+  assert.equal((await afterRestart.text()).trim(), `${email}----${password}----${secret}`);
   await post("/api/mail-request-config", { config: { method: "POST", url: mailUrl, headers: {} } });
   result = await post("/api/jobs", { email, password, totpSecret: secret, mailRequestBody: '{"mailbox_id":"fixture"}' });
   assert.equal(result.status, 200);
   const postExport = await post("/api/jobs/export-source", { ids: [job.id], format: "credentials" });
-  assert.match(await postExport.text(), /查询邮件：https:\/\/mail.example.invalid\/query；取码请求体：\{"mailbox_id":"fixture"\}/);
+  assert.equal((await postExport.text()).trim(), `${email}----${password}----${secret}`);
+  // Test 7-color rotation for non-pool batches (same color per batch, rotating 0..6, persisting across restart)
+  const batchColors = [];
+  for (let i = 0; i < 8; i++) {
+    const res = await post("/api/jobs/batch", {
+      text: `rot-a-${i}@example.invalid----pass${i}----${secret}\nrot-b-${i}@example.invalid----pass${i}----${secret}`,
+      skipPool: true,
+    });
+    assert.equal(res.status, 201);
+    const createdJobs = (await res.json()).jobs;
+    assert.equal(createdJobs.length, 2);
+    assert.equal(createdJobs[0].localBatchColor, createdJobs[1].localBatchColor, "jobs in the same non-pool batch must share one color");
+    assert.ok(createdJobs[0].localBatchId && createdJobs[0].localBatchId === createdJobs[1].localBatchId, "jobs in the same non-pool batch must share one localBatchId");
+    batchColors.push(createdJobs[0].localBatchColor);
+  }
+  for (let i = 1; i < batchColors.length; i++) {
+    assert.equal(batchColors[i], (batchColors[i - 1] + 1) % 7, "non-pool batch colors must rotate across 7 colors");
+  }
+  assert.equal(batchColors[7], batchColors[0], "8th batch wraps back to the 1st batch color");
   // Test enable-pool: reject session-only, already-pool, and invalid pool options; allow local-only and persist across restart
   assert.equal((await post("/api/jobs/enable-pool", { ids: [sessionJob.id] })).status, 409, "session-only job cannot be enabled for pool");
   assert.equal((await post("/api/jobs/enable-pool", { ids: [customJob.id] })).status, 409, "already-pool job cannot be enabled again");
@@ -198,6 +219,7 @@ console.log("[ok] Saved sub2api import: " + arg("--sub2api-out"));
   const enabledBody = await enabledRes.json();
   assert.equal(enabledBody.updated, 1);
   assert.equal(enabledBody.jobs[0].skipPool, false);
+  assert.equal(enabledBody.jobs[0].localBatchColor, null, "promoted pool job must clear localBatchColor");
   assert.deepEqual(enabledBody.jobs[0].poolGroupIds, [1, 3]);
   assert.equal(enabledBody.jobs[0].forcePriority, true);
   assert.equal(enabledBody.jobs[0].lastOperationType, "enable_pool");
@@ -209,9 +231,13 @@ console.log("[ok] Saved sub2api import: " + arg("--sub2api-out"));
   await start();
   const restoredEnabled = (await page()).jobs.find(item => item.id === job.id);
   assert.equal(restoredEnabled.skipPool, false);
+  assert.equal(restoredEnabled.localBatchColor, null);
   assert.deepEqual(restoredEnabled.poolGroupIds, [1, 3]);
   assert.equal(restoredEnabled.forcePriority, true);
-  console.log("PASS: enable-pool validation, conversion, metadata persistence and restart recovery");
+  const afterRestartBatch = await post("/api/jobs/batch", { text: `rot-after@example.invalid----pass----${secret}`, skipPool: true });
+  assert.equal(afterRestartBatch.status, 201);
+  assert.equal((await afterRestartBatch.json()).jobs[0].localBatchColor, (batchColors[7] + 1) % 7, "color rotation must continue after restart");
+  console.log("PASS: enable-pool validation, conversion, 7-color batch rotation, credential format, metadata persistence and restart recovery");
   console.log("PASS: batch opt-out and session-only web login, no OAuth import, private session persistence, mode conflicts, default sync, credential export and restart recovery");
 } finally {
   await stop();
@@ -238,7 +264,7 @@ async function stop() {
 }
 async function until(check) {
   for (let i = 0; i < 150; i++) { if (await check()) return; await delay(50); }
-  throw new Error("Test timed out: " + logs + "\n" + JSON.stringify(await page()));
+  throw new Error("Test timed out: " + logs + "\n" + JSON.stringify(await page().catch(() => null)));
 }
 function post(endpoint, body) { return fetch(base + endpoint, { method: "POST", headers, body: JSON.stringify(body) }); }
 async function page() { return (await fetch(base + "/api/jobs", { headers })).json(); }

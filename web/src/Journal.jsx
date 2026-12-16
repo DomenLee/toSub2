@@ -41,7 +41,33 @@ export function accountCategory(job) {
   return job?.skipPool || job?.sessionOnly ? "local" : "pool";
 }
 
-export function journalRows(rows, { query, range, status, category = "all" }) {
+export function jobBatchKey(job) {
+  if (accountCategory(job) !== "local") return "";
+  if (typeof job?.localBatchId === "string" && job.localBatchId) return job.localBatchId;
+  if (Number.isInteger(job?.localBatchColor) && job.localBatchColor >= 0 && job.localBatchColor < 7) return `color-${job.localBatchColor}`;
+  return "";
+}
+
+export function recentBatchGroups(rows, limit = 7) {
+  const map = new Map();
+  for (const job of rows) {
+    const key = jobBatchKey(job);
+    if (!key) continue;
+    const color = Number.isInteger(job.localBatchColor) && job.localBatchColor >= 0 && job.localBatchColor < 7 ? job.localBatchColor : 0;
+    const created = Date.parse(job.createdAt) || 0;
+    let group = map.get(key);
+    if (!group) {
+      group = { key, color, count: 0, latestAt: created, jobIds: [] };
+      map.set(key, group);
+    }
+    group.count += 1;
+    group.jobIds.push(job.id);
+    if (created > group.latestAt) group.latestAt = created;
+  }
+  return [...map.values()].sort((a, b) => b.latestAt - a.latestAt).slice(0, limit);
+}
+
+export function journalRows(rows, { query, range, status, category = "all", batchKey = "" }) {
   const search = query.trim().toLowerCase();
   const day = 86_400_000;
   const offset = 8 * 3_600_000;
@@ -51,6 +77,7 @@ export function journalRows(rows, { query, range, status, category = "all" }) {
   return rows.filter(job => {
     if (category === "pool" && accountCategory(job) !== "pool") return false;
     if (category === "local" && accountCategory(job) !== "local") return false;
+    if (batchKey && jobBatchKey(job) !== batchKey) return false;
     if (search && ![job.email, job.id].some(value => value.toLowerCase().includes(search))) return false;
     if (status === "active" && (inactive.has(job.status) || job.manualEmailWaiting)) return false;
     if (status && status !== "active" && job.status !== status) return false;
@@ -180,6 +207,39 @@ export function CategoryTabs({ value, counts, onChange }) {
         <span className="tab-count">{counts[key] ?? 0}</span>
       </button>
     ))}
+  </div>;
+}
+
+export function BatchColorFilter({ groups, value, onChange, onSelectGroup }) {
+  if (!groups.length) return null;
+  const active = groups.find(group => group.key === value);
+  return <div className="batch-color-filter" role="group" aria-label="最近颜色组筛选">
+    <span className="batch-color-label">最近颜色组</span>
+    <div className="batch-color-chips">
+      <button type="button" className="batch-color-chip" aria-pressed={!value} onClick={() => onChange("")}>全部批次</button>
+      {groups.map(group => {
+        const timeLabel = group.latestAt ? journalTime(new Date(group.latestAt).toISOString()).slice(5) : `色组 ${group.color + 1}`;
+        return <button
+          key={group.key}
+          type="button"
+          className="batch-color-chip"
+          data-batch-key={group.key}
+          data-batch-color={group.color}
+          aria-pressed={value === group.key}
+          onClick={() => onChange(value === group.key ? "" : group.key)}
+        >
+          <span className={`batch-color-dot color-${group.color}`} aria-hidden="true" />
+          <span>{timeLabel}</span>
+          <span className="tab-count">{group.count}</span>
+        </button>;
+      })}
+      {active && onSelectGroup && (
+        <button type="button" className="batch-select-group" onClick={() => onSelectGroup(active)}>
+          <Check size={13} aria-hidden="true" />
+          全选该组（{active.count}）
+        </button>
+      )}
+    </div>
   </div>;
 }
 
