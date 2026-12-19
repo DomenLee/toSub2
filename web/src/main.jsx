@@ -2374,15 +2374,18 @@ function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded,
         {job.pendingNewEmail && <div className="phone-target"><Mail size={13} />正在换绑到：<strong>{job.pendingNewEmail}</strong></div>}
         {job.mailApiError && job.status === "email_otp" && <div className="mail-error">{job.mailApiError}</div>}
         {job.currentPhone && ["working", "phone", "phone_otp"].includes(job.status) && (
-          <div className="phone-target"><Smartphone size={13} />当前手机号：<strong>{job.currentPhone}</strong></div>
+          <div className="phone-target">
+            <Smartphone size={13} />当前手机号：<strong>{job.currentPhone}</strong>
+            {smsQuotaLabel(job) && <span className="sms-quota-meta">（{smsQuotaLabel(job)}）</span>}
+          </div>
         )}
         {job.phoneError && <div className="phone-error"><CircleAlert size={13} />{job.phoneError}</div>}
         {(job.smsError || (job.smsStatus && !["idle", "unavailable"].includes(job.smsStatus))) && (() => {
           const isError = job.smsStatus === "error" || Boolean(job.smsError);
           const isSpinning = !isError && ["pool_checking", "requesting", "switching", "submitting"].includes(job.smsStatus);
-          const isWaiting = !isError && ["number_acquired", "waiting_sms", "waiting_stock", "retrying"].includes(job.smsStatus);
+          const isWaiting = !isError && ["number_acquired", "waiting_sms", "waiting_stock", "retrying", "switch_cooldown"].includes(job.smsStatus);
           const isActive = isSpinning || isWaiting;
-          const isSwitching = !isError && ["switching", "waiting_stock", "retrying"].includes(job.smsStatus);
+          const isSwitching = !isError && ["switching", "waiting_stock", "retrying", "switch_cooldown"].includes(job.smsStatus);
           return (
             <div
               className={`sms-status${isError ? " error" : ""}${isActive ? " active" : ""}${isSwitching ? " switching" : ""}`}
@@ -2808,6 +2811,13 @@ function getInputConfig(status, currentPhone) {
   return null;
 }
 
+function smsQuotaLabel(job) {
+  const parts = [];
+  if (Number.isInteger(job?.smsAttempt) && job.smsAttempt >= 1) parts.push(`第 ${job.smsAttempt} 个号`);
+  if (Number.isInteger(job?.smsRemainingSwitches) && job.smsRemainingSwitches >= 0) parts.push(`剩余 ${job.smsRemainingSwitches} 次换号`);
+  return parts.join("，");
+}
+
 function smsStatusText(job, hideProviderPrefix = false) {
   const omitPrefix = hideProviderPrefix || job.smsProviderId === "gptplusch" || job.smsProviderName === "gptplusch" || job.smsProviderName === "自动接码";
   const providerName = job.smsProviderName || "接码平台";
@@ -2824,6 +2834,7 @@ function smsStatusText(job, hideProviderPrefix = false) {
     pool_empty: "CDK 池暂无可用卡，请输入 CDK 或向卡池导入",
     waiting_stock: `${prefix}暂无可用号码，${Math.max(0, Math.ceil((Number(job.smsNextRetryAt) - Date.now()) / 1000))} 秒后自动重试`,
     retrying: `${prefix}原 CDK 会话已保留，${Math.max(0, Math.ceil((Number(job.smsNextRetryAt) - Date.now()) / 1000))} 秒后自动重试`,
+    switch_cooldown: `${prefix}原 CDK 会话已保留，换号冷却中，${Math.max(0, Math.ceil((Number(job.smsNextRetryAt) - Date.now()) / 1000))} 秒后自动换号`,
     switching: `${prefix}原 CDK 会话已保留，正在自动换号`,
     requesting: `${prefix}正在获取手机号`,
     number_acquired: `${prefix}已获取手机号，正在发送验证码`,

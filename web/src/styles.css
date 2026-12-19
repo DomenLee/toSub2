@@ -437,8 +437,9 @@ tbody tr:last-child td { border-bottom: 0; }
 .prompt-line { color: #44504c; font-size: 12px; }
 .row-error { margin-top: 5px; color: var(--danger); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
 .mail-error { margin-top: 5px; color: var(--amber); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
-.phone-target { margin-top: 6px; display: flex; align-items: center; gap: 4px; color: #4f5e58; font-size: 11px; }
+.phone-target { margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: #4f5e58; font-size: 11px; }
 .phone-target strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+.sms-quota-meta { color: #5c6b65; font-variant-numeric: tabular-nums; }
 .phone-error { margin-top: 5px; display: flex; align-items: flex-start; gap: 5px; color: var(--danger); font-size: 11px; line-height: 1.4; }
 .phone-error svg { flex: 0 0 auto; margin-top: 1px; }
 .sms-status {

@@ -394,7 +394,7 @@ export function PoolList({ pool, selected, setSelected, busy, remove, pickup, us
   </section>;
 }
 
-export const cardStates = { available: "可用", assigned: "占用中", used: "已使用", review: "待核对" };
+export const cardStates = { available: "可用", assigned: "占用中", used: "已使用", scrapped: "已报废", review: "待核对" };
 
 export async function copyTextToClipboard(text) {
   if (navigator.clipboard?.writeText) {

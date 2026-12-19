@@ -39,7 +39,7 @@ const sms = http.createServer(async (req, res) => {
     }
     const ticket = `private-ticket-${cards.size + 1}`;
     const direct = body.code.startsWith("CS-");
-    const card = { ticket, cdk: body.code, direct, attempt: 1, phone: waiting.phone, reads: 0, status: direct ? "WAITING_SMS" : "READY" };
+    const card = { ticket, cdk: body.code, direct, attempt: 1, phone: /NO-NUMBER/.test(body.code) ? "" : waiting.phone, reads: 0, status: /NO-NUMBER/.test(body.code) ? "FAILED" : (direct ? "WAITING_SMS" : "READY") };
     cards.set(ticket, card);
     secrets.push(body.code, ticket);
     if (body.code === "fixture-cancel-pending") await new Promise(resolve => { releaseRedeem = resolve; });
@@ -50,9 +50,9 @@ const sms = http.createServer(async (req, res) => {
   assert.ok(card, "all follow-up calls must use the same redeemed ticket");
   if (action === "start") {
     assert.equal(card.direct, false, "CS must not start separately");
-    if (card.status === "CANCELLED") {
+    if (card.status === "CANCELLED" || card.status === "CODE_RECEIVED") {
       card.attempt++;
-      card.phone = "+60199999999";
+      card.phone = /scrap-bad/.test(card.cdk) ? `+6019999999${card.attempt - 1}` : "+60199999999";
       card.reads = 0;
     }
     card.status = "WAITING_SMS";
@@ -61,7 +61,7 @@ const sms = http.createServer(async (req, res) => {
     assert.equal(body.expectedAttempt, card.attempt);
     assert.match(card.cdk, /SWITCH/);
     card.attempt++;
-    card.phone = "+60199999999";
+    card.phone = /MULTI-SWITCH/.test(card.cdk) ? `+6019999999${card.attempt - 1}` : "+60199999999";
     card.reads = 0;
     card.status = "WAITING_SMS";
   } else if (action === "cancel") {
@@ -77,12 +77,18 @@ const sms = http.createServer(async (req, res) => {
     }
     if (card.status === "WAITING_SMS") {
       card.reads++;
-      if (/SWITCH/.test(card.cdk) && card.attempt === 1 && card.reads >= 2) card.status = "FAILED";
+      if (/SWITCH/.test(card.cdk) && !/MULTI-SWITCH/.test(card.cdk) && card.attempt === 1 && card.reads >= 2) card.status = "FAILED";
       else if (/expired/i.test(card.cdk) && card.reads >= 2) card.status = "EXPIRED";
+      else if (/scrap-bad-timeout|EXHAUST-MANUAL/.test(card.cdk)) {
+        // Keep waiting until timeout / exhausted switch triggers scrap
+      }
+      else if (/MULTI-SWITCH/.test(card.cdk)) {
+        if (card.attempt >= 4 && card.reads >= 2) card.status = "CODE_RECEIVED";
+      }
       else if (!/cancel|expired/i.test(card.cdk) && !(/timeout|send-failure/.test(card.cdk) && card.attempt === 1) && card.reads >= 2) card.status = "CODE_RECEIVED";
     }
   }
-  res.end(JSON.stringify({ ...waiting, phone: card.phone, status: card.status, code: card.status === "CODE_RECEIVED" ? "654321" : "", ...(card.direct ? { mode: "direct", attempt: card.attempt, canSwitch: card.status === "FAILED", remainingSwitches: 2 } : {}) }));
+  res.end(JSON.stringify({ ...waiting, phone: card.phone, status: card.status, code: card.status === "CODE_RECEIVED" ? "654321" : "", ...(card.direct ? { mode: "direct", attempt: card.attempt, canSwitch: /EXHAUST-MANUAL/.test(card.cdk) ? false : /MULTI-SWITCH/.test(card.cdk) ? ["WAITING_SMS", "FAILED"].includes(card.status) : card.status === "FAILED", remainingSwitches: /EXHAUST-MANUAL|NO-NUMBER/.test(card.cdk) ? 0 : /MULTI-SWITCH/.test(card.cdk) ? 5 : 2 } : {}) }));
 });
 await new Promise(resolve => sms.listen(0, "127.0.0.1", resolve));
 
@@ -108,6 +114,7 @@ async function start(legacyAutomatic = "") {
       TOSUB2_MAC_CREDENTIAL_ROOT: path.join(temporary, "credentials"),
       ONBOARDING_PROTOCOL_SCRIPT: path.join(root, "test/mock-gptplusch-protocol.mjs"),
       GPTPLUSCH_SMS_API_BASE: `http://127.0.0.1:${sms.address().port}/`,
+      GPTPLUSCH_CS_SWITCH_COOLDOWN_MS: "150",
       SMS_POLL_INTERVAL_MS: "20", SMS_POLL_TIMEOUT_MS: "12000",
     }, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -221,7 +228,7 @@ try {
   assert.equal(calls.filter(call => call.body.code === "CS-FIXTURE-SWITCH").length, 1);
   assert.equal(calls.filter(call => call.action === "switch").length, 1);
 
-  for (const name of ["timeout", "send-failure", "outage"]) {
+  for (const name of ["timeout", "send-failure", "outage", "otp-invalid"]) {
     const id = await create(name);
     const cdk = `openai-fixture-${name}`;
     await submit(id, cdk);
@@ -236,7 +243,8 @@ try {
     assert.equal(calls.filter(call => call.body.code === cdk).length, 1);
     const ticket = [...cards.values()].find(card => card.cdk === cdk).ticket;
     const actions = calls.filter(call => call.body.ticket === ticket).map(call => call.action);
-    assert.equal(actions.filter(action => action === "cancel").length, name === "outage" ? 0 : 1);
+    assert.equal(actions.filter(action => action === "cancel").length, name === "outage" || name === "otp-invalid" ? 0 : 1);
+    if (name === "otp-invalid") assert.equal(actions.filter(action => action === "start").length, 2);
   }
 
   const poolJob = await create("pool");
@@ -274,6 +282,70 @@ try {
   const removedData = await removedResp.json();
   assert.deepEqual(removedData.extracted, ["CS-EXTRACT-2"]);
   assert.equal(removedData.available, 0);
+
+  // 2 switches = 3 failed acquisitions -> mark CDK scrapped & automatically switch to next pool CDK
+  const scrapSendImport = await post("/api/sms-pool/import", { text: "openai-scrap-bad-send\nopenai-scrap-good-send" });
+  assert.equal(scrapSendImport.status, 200);
+  const scrapSendJob = await create("scrap-send", true);
+  await job(scrapSendJob, value => value.status === "completed");
+  const scrapSendTicket = [...cards.values()].find(card => card.cdk === "openai-scrap-bad-send").ticket;
+  const scrapSendStarts = calls.filter(call => call.body.ticket === scrapSendTicket && call.action === "start");
+  assert.equal(scrapSendStarts.length, 3, "scrapped CDK must stop after 3 acquisitions (2 switches)");
+  const scrapSendPool = await (await fetch(base + "/api/sms-pool", { headers })).json();
+  assert.equal(scrapSendPool.items.find(item => item.cdk === "openai-scrap-bad-send").status, "scrapped");
+  assert.equal(scrapSendPool.items.find(item => item.cdk === "openai-scrap-good-send").status, "used");
+
+  const scrapTimeoutImport = await post("/api/sms-pool/import", { text: "openai-scrap-bad-timeout\nopenai-scrap-ok-2" });
+  assert.equal(scrapTimeoutImport.status, 200);
+  const scrapTimeoutJob = await create("scrap-timeout", true);
+  await job(scrapTimeoutJob, value => value.status === "completed");
+  const scrapTimeoutTicket = [...cards.values()].find(card => card.cdk === "openai-scrap-bad-timeout").ticket;
+  const scrapTimeoutStarts = calls.filter(call => call.body.ticket === scrapTimeoutTicket && call.action === "start");
+  assert.equal(scrapTimeoutStarts.length, 3, "timed-out CDK must stop after 3 acquisitions (2 switches)");
+  const scrapTimeoutPool = await (await fetch(base + "/api/sms-pool", { headers })).json();
+  assert.equal(scrapTimeoutPool.items.find(item => item.cdk === "openai-scrap-bad-timeout").status, "scrapped");
+  assert.equal(scrapTimeoutPool.items.find(item => item.cdk === "openai-scrap-ok-2").status, "used");
+
+  // CS-prefixed CDK is NOT capped at 2 switches and stays on the same card
+  const csMultiImport = await post("/api/sms-pool/import", { text: "CS-MULTI-SWITCH\nCS-MULTI-BACKUP" });
+  assert.equal(csMultiImport.status, 200);
+  const csMultiJob = await create("cs-multi-switch", true);
+  const csMultiDone = await job(csMultiJob, value => value.status === "completed");
+  assert.equal(csMultiDone.currentPhone, "+60199999993");
+  assert.equal(csMultiDone.smsAttempt, 4);
+  assert.equal(csMultiDone.smsRemainingSwitches, 5);
+  const csMultiTicket = [...cards.values()].find(card => card.cdk === "CS-MULTI-SWITCH").ticket;
+  const csMultiSwitches = calls.filter(call => call.body.ticket === csMultiTicket && call.action === "switch");
+  assert.equal(csMultiSwitches.length, 3);
+  assert.ok(csMultiSwitches[1].at - csMultiSwitches[0].at >= 120, "CS switches must respect fixed cooldown");
+  assert.ok(csMultiSwitches[2].at - csMultiSwitches[1].at >= 120, "CS switches must respect fixed cooldown");
+  const csMultiPool = await (await fetch(base + "/api/sms-pool", { headers })).json();
+  assert.equal(csMultiPool.items.find(item => item.cdk === "CS-MULTI-SWITCH").status, "used");
+  const csMultiBackup = csMultiPool.items.find(item => item.cdk === "CS-MULTI-BACKUP");
+  assert.equal(csMultiBackup.status, "available");
+  assert.equal((await post("/api/sms-pool/delete", { ids: [csMultiBackup.id] })).status, 200);
+
+  // Manually pasted CS- CDK (not in pool) runs out of switches -> auto-imported to pool as scrapped, then continues with next CDK
+  const csExhaustJob = await create("cs-exhaust");
+  await submit(csExhaustJob, "CS-EXHAUST-MANUAL");
+  await job(csExhaustJob, value => value.status === "phone" && value.smsStatus === "pool_empty");
+  const csExhaustPoolBefore = await (await fetch(base + "/api/sms-pool", { headers })).json();
+  const csExhaustItem = csExhaustPoolBefore.items.find(item => item.cdk === "CS-EXHAUST-MANUAL");
+  assert.ok(csExhaustItem, "manually pasted scrapped CS CDK must be auto-imported into pool");
+  assert.equal(csExhaustItem.status, "scrapped");
+  assert.equal(csExhaustItem.email, "cs-exhaust@example.invalid");
+  assert.equal((await post("/api/sms-pool/import", { text: "CS-EXHAUST-NEXT" })).status, 200);
+  await job(csExhaustJob, value => value.status === "completed");
+  const csExhaustPoolAfter = await (await fetch(base + "/api/sms-pool", { headers })).json();
+  assert.equal(csExhaustPoolAfter.items.find(item => item.cdk === "CS-EXHAUST-NEXT").status, "used");
+
+  // CS- CDK fails to obtain a number (FAILED / empty phone) -> marked scrapped & immediately replaced with next pool CDK
+  assert.equal((await post("/api/sms-pool/import", { text: "CS-NO-NUMBER\nCS-GOT-NUMBER" })).status, 200);
+  const csNoNumJob = await create("cs-no-num", true);
+  await job(csNoNumJob, value => value.status === "completed");
+  const csNoNumPool = await (await fetch(base + "/api/sms-pool", { headers })).json();
+  assert.equal(csNoNumPool.items.find(item => item.cdk === "CS-NO-NUMBER").status, "scrapped");
+  assert.equal(csNoNumPool.items.find(item => item.cdk === "CS-GOT-NUMBER").status, "used");
 
   await stop();
   await start("true");

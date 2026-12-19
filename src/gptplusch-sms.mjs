@@ -93,9 +93,13 @@ export async function saveGptpluschSession(filePath, rootDirectory, session) {
     version: 1,
     ticket: String(session.ticket),
     direct: Boolean(session.direct),
+    openaiCdk: Boolean(session.openaiCdk),
     number: typeof session.number === "string" ? session.number : "",
     attempt: Number.isSafeInteger(session.attempt) ? session.attempt : null,
+    remainingSwitches: Number.isSafeInteger(session.remainingSwitches) && session.remainingSwitches >= 0 ? session.remainingSwitches : null,
+    numberAcquiredAt: Number.isSafeInteger(session.numberAcquiredAt) && session.numberAcquiredAt > 0 ? session.numberAcquiredAt : null,
     received: Boolean(session.received),
+    switchCount: Number.isSafeInteger(session.switchCount) && session.switchCount >= 0 ? session.switchCount : 0,
     updatedAt: new Date().toISOString(),
   });
   const iv = crypto.randomBytes(12);
@@ -133,9 +137,13 @@ export async function loadGptpluschSession(filePath, rootDirectory) {
     return {
       ticket: parsed.ticket,
       direct: Boolean(parsed.direct),
+      openaiCdk: Boolean(parsed.openaiCdk),
       number: typeof parsed.number === "string" ? parsed.number : "",
       attempt: Number.isSafeInteger(parsed.attempt) ? parsed.attempt : null,
+      remainingSwitches: Number.isSafeInteger(parsed.remainingSwitches) && parsed.remainingSwitches >= 0 ? parsed.remainingSwitches : null,
+      numberAcquiredAt: Number.isSafeInteger(parsed.numberAcquiredAt) && parsed.numberAcquiredAt > 0 ? parsed.numberAcquiredAt : null,
       received: Boolean(parsed.received),
+      switchCount: Number.isSafeInteger(parsed.switchCount) && parsed.switchCount >= 0 ? parsed.switchCount : 0,
     };
   } catch {
     return null;
@@ -160,20 +168,36 @@ export function createGptpluschSmsClient(options = {}) {
   const requestId = `gptplusch-${crypto.randomUUID()}`;
   let ticket = restored ? String(restored.ticket) : "";
   let direct = restored ? Boolean(restored.direct) : /^CS-/i.test(cdk);
+  const openaiCdk = restored ? Boolean(restored.openaiCdk) : /^openai/i.test(cdk);
   let number = restored && typeof restored.number === "string" ? restored.number : "";
   let attempt = restored && Number.isSafeInteger(restored.attempt) ? restored.attempt : null;
+  let remainingSwitches = restored && Number.isSafeInteger(restored.remainingSwitches) && restored.remainingSwitches >= 0 ? restored.remainingSwitches : null;
+  let numberAcquiredAt = restored && Number.isSafeInteger(restored.numberAcquiredAt) && restored.numberAcquiredAt > 0 ? restored.numberAcquiredAt : 0;
   let started = Boolean(restored);
   let finished = false;
   let retryAt = 0;
   let switchPending = null;
   let switching = false;
   const stockInterval = options.stockIntervalMs ?? 30_000;
+  const directSwitchCooldownMs = Number.isFinite(Number(options.directSwitchCooldownMs)) && Number(options.directSwitchCooldownMs) > 0
+    ? Number(options.directSwitchCooldownMs)
+    : 0;
+  const now = options.now || (() => Date.now());
   const pause = options.sleep || ((ms) => delay(ms, undefined, { signal: controller.signal }));
   let received = restored ? Boolean(restored.received) : false;
+  let switchCount = restored && Number.isSafeInteger(restored.switchCount) && restored.switchCount >= 0 ? restored.switchCount : 0;
+
+  function syncState(state) {
+    if (state && typeof state === "object" && !state.queryFailed
+      && Number.isSafeInteger(state.remainingSwitches) && state.remainingSwitches >= 0) {
+      remainingSwitches = state.remainingSwitches;
+    }
+    options.onStateChange?.({ direct, attempt, remainingSwitches, switchCount });
+  }
 
   async function persistSession() {
     if (!ticket || finished) return;
-    await options.onSessionChange?.({ ticket, direct, number, attempt, received });
+    await options.onSessionChange?.({ ticket, direct, openaiCdk, number, attempt, remainingSwitches, numberAcquiredAt, received, switchCount });
   }
 
   async function clearPersistedSession() {
@@ -191,23 +215,28 @@ export function createGptpluschSmsClient(options = {}) {
 
   async function retryWait(error) {
     controller.signal.throwIfAborted();
-    const ms = Math.max(30_000, error?.retryAfterMs || 0);
-    const reason = error?.code === "SMS_NO_AVAILABLE_NUMBERS" ? "stock" : "retry";
-    options.onRetry?.({ nextRetryAt: Date.now() + ms, reason });
+    const isCooldown = error?.code === "SMS_SWITCH_COOLDOWN";
+    const ms = isCooldown ? Math.max(1, error?.retryAfterMs || 0) : Math.max(30_000, error?.retryAfterMs || 0);
+    const reason = error?.code === "SMS_NO_AVAILABLE_NUMBERS"
+      ? "stock"
+      : isCooldown
+        ? "switch_cooldown"
+        : "retry";
+    options.onRetry?.({ nextRetryAt: now() + ms, reason });
     await pause(ms);
     controller.signal.throwIfAborted();
     retryAt = 0;
     options.onRetry?.({ nextRetryAt: null, reason });
   }
 
-  async function readSession() {
+  async function readSession({ ignoreReceived = false } = {}) {
     for (;;) {
       controller.signal.throwIfAborted();
       try {
         const state = await request("status");
         controller.signal.throwIfAborted();
         if (state.queryFailed || state.status === "UNKNOWN") throw new GptpluschSmsError("状态待确认", { terminal: false });
-        markReceived(state);
+        if (!ignoreReceived) markReceived(state);
         return state;
       } catch (error) {
         if (!retryable(error)) throw error;
@@ -216,25 +245,38 @@ export function createGptpluschSmsClient(options = {}) {
     }
   }
 
-  async function useNumber(state, previous = "") {
+  async function useNumber(state, previous = "", { ignoreReceived = false, isSwitch = false } = {}) {
     markReceived(state);
-    if (received) throw new GptpluschSmsError("该卡已收到短信，请核对验证码，原会话已保留");
+    if (received) {
+      throw new GptpluschSmsError(ignoreReceived
+        ? "该卡已收到短信且平台未分配新号码，无法继续用原 CDK 换号，请更换 CDK"
+        : "该卡已收到短信，请核对验证码，原会话已保留");
+    }
     if (state.status !== "WAITING_SMS" || !/^\+[1-9]\d{6,14}$/.test(state.phone)) {
+      if (options.keepSession && direct && !state.code && ENDED.has(state.status)) {
+        throw new GptpluschSmsError("CS 卡未取到可用号码且会话已结束", { terminal: true, code: "SMS_NO_NUMBER_SCRAPPED" });
+      }
+      if (options.keepSession && direct && !state.code && state.status === "WAITING_SMS" && !/^\+[1-9]\d{6,14}$/.test(state.phone)) {
+        throw new GptpluschSmsError("CS 卡未取到有效号码", { terminal: true, code: "SMS_NO_NUMBER_SCRAPPED" });
+      }
       throw new GptpluschSmsError("号码尚未就绪，请核对平台状态，原会话已保留");
     }
     if (previous && state.phone === previous) throw new GptpluschSmsError("平台仍返回原号码，正在等待新号码", { terminal: false });
     if (direct && (!Number.isSafeInteger(state.attempt) || state.attempt < 1)) throw new GptpluschSmsError("接码轮次无效，请核对平台状态");
     number = state.phone;
     attempt = state.attempt ?? null;
+    numberAcquiredAt = now();
+    if (isSwitch) switchCount += 1;
+    syncState(state);
     await persistSession();
     return { requestId, number };
   }
 
   // Ordinary-card start is guarded by a fresh status in the API adapter. After an
   // uncertain response, reconcile the same ticket before deciding to start again.
-  async function allocateSession(previous = "", allowStartFromAny = false) {
+  async function allocateSession(previous = "", allowStartFromAny = false, { isSwitch = false } = {}) {
     for (;;) {
-      let state = await readSession();
+      let state = await readSession({ ignoreReceived: allowStartFromAny });
       if (state.status === "CANCEL_PENDING") { await retryWait(); continue; }
       const canStart = ["READY", "CANCELLED"].includes(state.status)
         || (allowStartFromAny && ["EXPIRED", "FAILED", "CODE_RECEIVED"].includes(state.status));
@@ -247,8 +289,8 @@ export function createGptpluschSmsClient(options = {}) {
         }
       }
       controller.signal.throwIfAborted();
-      if (state.queryFailed || ["UNKNOWN", "READY", "CANCELLED", "CANCEL_PENDING"].includes(state.status)) { await retryWait(); continue; }
-      try { return await useNumber(state, previous); }
+      if (state.queryFailed || ["UNKNOWN", "CANCEL_PENDING"].includes(state.status) || (!direct && ["READY", "CANCELLED"].includes(state.status))) { await retryWait(); continue; }
+      try { return await useNumber(state, previous, { ignoreReceived: allowStartFromAny, isSwitch }); }
       catch (error) { if (!retryable(error)) throw error; await retryWait(error); }
     }
   }
@@ -287,7 +329,7 @@ export function createGptpluschSmsClient(options = {}) {
     if (ignoreReceived) received = false;
     try {
       for (;;) {
-        const state = await readSession();
+        const state = await readSession({ ignoreReceived });
         if (state.phone && previous && state.phone !== previous && !ignoreReceived) throw new GptpluschSmsError("平台号码已变化，原会话已保留，请核对");
         if (received && !ignoreReceived) {
           if (state.phone === previous && state.status === "CODE_RECEIVED" && /^\d{6}$/.test(state.code)) return { requestId, number, received: true, code: state.code };
@@ -295,7 +337,7 @@ export function createGptpluschSmsClient(options = {}) {
         }
         if (["READY", "CANCELLED"].includes(state.status) || (ignoreReceived && ["EXPIRED", "FAILED", "CODE_RECEIVED"].includes(state.status))) {
           if (ignoreReceived) received = false;
-          return await allocateSession(previous, ignoreReceived);
+          return await allocateSession(previous, ignoreReceived, { isSwitch: true });
         }
         if (state.status === "CANCEL_PENDING") { await retryWait(); continue; }
         if (state.status !== "WAITING_SMS") throw new GptpluschSmsError(`平台状态为 ${state.status}，原会话已保留，请核对是否允许继续取号`);
@@ -304,14 +346,14 @@ export function createGptpluschSmsClient(options = {}) {
           if (!ignoreReceived) markReceived(canceled);
         } catch (error) { if (!retryable(error)) throw error; }
         // Confirm release before getting another number with the SAME ticket.
-        const current = await readSession();
+        const current = await readSession({ ignoreReceived });
         if (["CANCELLED", "READY", "EXPIRED", "FAILED", "CODE_RECEIVED"].includes(current.status)) {
           if (current.status === "CODE_RECEIVED" && !ignoreReceived) {
             if (current.phone !== previous || !/^\d{6}$/.test(current.code)) throw new GptpluschSmsError("收到短信但号码或验证码不匹配，请核对原卡");
             return { requestId, number, received: true, code: current.code };
           }
           if (ignoreReceived) received = false;
-          return await allocateSession(previous);
+          return await allocateSession(previous, ignoreReceived, { isSwitch: true });
         }
         await retryWait();
       }
@@ -400,6 +442,10 @@ export function createGptpluschSmsClient(options = {}) {
       if (state.status === "FAILED" && switchable(state)) {
         throw new GptpluschSmsError("本轮收码已超时，可使用原 CDK 换号继续", { canSwitch: true, code: "SMS_TIMEOUT" });
       }
+      if (options.keepSession && direct && ENDED.has(state.status) && !state.code
+        && Number.isSafeInteger(state.remainingSwitches) && state.remainingSwitches <= 0) {
+        throw new GptpluschSmsError("CS 卡换号次数已用尽且未收到验证码", { code: "SMS_SWITCH_UNAVAILABLE" });
+      }
       throw new GptpluschSmsError(`本轮接码已结束或正在释放（${state.status}），请到平台核对后使用新的 CDK`);
     }
     if (!["READY", "WAITING_SMS", "CODE_RECEIVED"].includes(state.status)) throw new GptpluschSmsError("号码状态无效，请到平台核对");
@@ -448,6 +494,12 @@ export function createGptpluschSmsClient(options = {}) {
     complete: async () => { finished = true; await clearPersistedSession(); return true; },
     getOrderId: () => requestId,
     hasTicket: () => Boolean(ticket && !finished && !controller.signal.aborted),
+    getSwitchCount: () => switchCount,
+    getAttempt: () => attempt,
+    getRemainingSwitches: () => remainingSwitches,
+    isOpenaiCdk: () => openaiCdk && !direct,
+    isDirectCdk: () => direct,
+    getCdk: () => cdk,
     async switchNumber(id, switchOptions = {}) {
       if (id !== requestId || !ticket || !number || !direct || finished || switching) throw new GptpluschSmsError("当前不支持换号或正在换号，请刷新状态");
       const ignoreReceived = Boolean(switchOptions.ignoreReceived);
@@ -460,9 +512,31 @@ export function createGptpluschSmsClient(options = {}) {
             throw new GptpluschSmsError("换号前状态待确认，原会话已保留", { terminal: false });
           }
           if (current.phone !== number || current.attempt !== attempt) throw new GptpluschSmsError("号码或接码轮次已变化，请到平台核对");
+          syncState(current);
           if (!ignoreReceived && !current.queryFailed && current.status === "CODE_RECEIVED" && /^\d{6}$/.test(current.code)) {
             markReceived(current);
             return { requestId, number, received: true, code: current.code };
+          }
+          const exhausted = options.keepSession && !current.queryFailed && !current.code
+            && Number.isSafeInteger(current.remainingSwitches) && current.remainingSwitches <= 0
+            && (ignoreReceived || ["WAITING_SMS", "FAILED", "EXPIRED", "CANCELLED"].includes(current.status));
+          if (exhausted) {
+            throw new GptpluschSmsError("CS 卡换号次数已用尽", { terminal: true, code: "SMS_SWITCH_UNAVAILABLE" });
+          }
+          if (ignoreReceived && options.keepSession && !current.queryFailed
+            && Number.isSafeInteger(current.remainingSwitches) && current.remainingSwitches <= 0) {
+            throw new GptpluschSmsError("CS 卡换号次数已用尽", { terminal: true, code: "SMS_SWITCH_UNAVAILABLE" });
+          }
+          if (options.keepSession && directSwitchCooldownMs > 0 && numberAcquiredAt > 0
+            && (ignoreReceived || ["WAITING_SMS", "FAILED", "UNKNOWN"].includes(current.status))) {
+            const remainingCooldownMs = (numberAcquiredAt + directSwitchCooldownMs) - now();
+            if (remainingCooldownMs > 0) {
+              throw new GptpluschSmsError("换号冷却中，等待冷却结束后自动换号", {
+                terminal: false,
+                retryAfterMs: remainingCooldownMs,
+                code: "SMS_SWITCH_COOLDOWN",
+              });
+            }
           }
           if (!ignoreReceived && !switchable(current)) {
             const pending = options.keepSession && !current.code && ["WAITING_SMS", "FAILED", "UNKNOWN"].includes(current.status)
@@ -472,7 +546,8 @@ export function createGptpluschSmsClient(options = {}) {
           switchPending = { expectedPhone: number, expectedAttempt: attempt };
           try { await request("switch", switchPending); }
           catch (error) {
-            if (["SMS_STATE_CHANGED", "SMS_NUMBER_CHANGED", "SMS_SWITCH_UNAVAILABLE", "REDEEM_RATE_LIMITED"].includes(error.code)) {
+            if (["SMS_STATE_CHANGED", "SMS_NUMBER_CHANGED", "SMS_SWITCH_UNAVAILABLE", "REDEEM_RATE_LIMITED"].includes(error.code)
+              || (error.terminal && !retryable(error))) {
               switchPending = null;
               throw error;
             }
@@ -481,18 +556,31 @@ export function createGptpluschSmsClient(options = {}) {
         }
         const state = await request("status");
         controller.signal.throwIfAborted();
+        if (options.keepSession && !state.queryFailed && !state.code && ENDED.has(state.status)
+          && Number.isSafeInteger(state.remainingSwitches) && state.remainingSwitches <= 0) {
+          switchPending = null;
+          syncState(state);
+          throw new GptpluschSmsError("CS 卡换号次数已用尽且未取到新号码", { terminal: true, code: "SMS_SWITCH_UNAVAILABLE" });
+        }
         if (state.queryFailed || state.status !== "WAITING_SMS" || state.code || !/^\+[1-9]\d{6,14}$/.test(state.phone)
           || state.phone === switchPending.expectedPhone || state.attempt !== switchPending.expectedAttempt + 1) {
           throw new GptpluschSmsError("换号结果尚未确认，请查询换号结果，勿重复换号");
         }
         number = state.phone;
         attempt = state.attempt;
+        numberAcquiredAt = now();
         switchPending = null;
+        switchCount += 1;
+        syncState(state);
         await persistSession();
         return { requestId, number };
       } catch (error) {
         throw new GptpluschSmsError(error instanceof GptpluschSmsError ? error.message.replace(/^gptplusch：/, "") : "换号已停止，请到平台核对", {
-          terminal: error.terminal, code: error.code, recoverSwitch: Boolean(switchPending), canSwitch: !switchPending && ["SMS_STATE_CHANGED", "REDEEM_RATE_LIMITED"].includes(error.code),
+          terminal: error.terminal,
+          retryAfterMs: error.retryAfterMs || 0,
+          code: error.code,
+          recoverSwitch: Boolean(switchPending),
+          canSwitch: !switchPending && ["SMS_STATE_CHANGED", "REDEEM_RATE_LIMITED"].includes(error.code),
         });
       } finally { switching = false; }
     },
@@ -538,7 +626,9 @@ export function createGptpluschSmsClient(options = {}) {
         }
         number = state.phone;
         attempt = state.attempt ?? null;
+        numberAcquiredAt = now();
         if (direct && (!Number.isSafeInteger(attempt) || attempt < 1)) throw new GptpluschSmsError("接码轮次无效，请到平台核对");
+        syncState(state);
         return { requestId, number };
       } catch (error) {
         let cleanup = "";
@@ -555,6 +645,7 @@ export function createGptpluschSmsClient(options = {}) {
       const state = await request("status");
       controller.signal.throwIfAborted();
       check(state);
+      syncState(state);
       markReceived(state);
       if (state.status === "WAITING_SMS" && !state.code) return { status: "waiting", ...(direct ? { canSwitch: switchable(state) } : {}) };
       if (state.status !== "CODE_RECEIVED" || !/^\d{6}$/.test(state.code)) throw new GptpluschSmsError("验证码状态或格式无效，请到平台核对");

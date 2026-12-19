@@ -46,9 +46,79 @@ const lostStart=mock([redeem,status(ready),error,status(waiting)]);
 await lostStart.client.getNumber();assert.equal(lostStart.calls.filter(c=>c.action==='start').length,1);lostStart.done();
 const second={...fresh,phone:'+60188888888'};
 const repeated=mock([redeem,status(waiting),status(waiting),['cancel',canceled],status(canceled),status(canceled),['start',fresh],status(fresh),['cancel',{...fresh,status:'CANCELLED'}],status({...fresh,status:'CANCELLED'}),status({...fresh,status:'CANCELLED'}),['start',second]]);
-const repeatOrder=await repeated.client.getNumber();await repeated.client.switchNumber(repeatOrder.requestId);
+const repeatOrder=await repeated.client.getNumber();assert.equal(repeated.client.getSwitchCount(),0);assert.equal(repeated.client.isOpenaiCdk(),true);
+await repeated.client.switchNumber(repeatOrder.requestId);assert.equal(repeated.client.getSwitchCount(),1);
 assert.equal((await repeated.client.switchNumber(repeatOrder.requestId)).number,second.phone);
+assert.equal(repeated.client.getSwitchCount(),2);
 assert.equal(repeated.claimed(),1);assert.equal(repeated.calls.filter(c=>c.action==='redeem').length,1);repeated.done();
 const cooldown=mock([['redeem',{ticket,business:'OpenAI',mode:'direct'}],status(directState),status({...directState,canSwitch:false}),status(directState),['switch',{}],status({...directState,phone:fresh.phone,attempt:2})],{cdk:'CS-FIXTURE'});
-await cooldown.client.switchNumber((await cooldown.client.getNumber()).requestId);assert.deepEqual(cooldown.delays,[30000]);cooldown.done();
+await cooldown.client.switchNumber((await cooldown.client.getNumber()).requestId);assert.equal(cooldown.client.getSwitchCount(),1);assert.equal(cooldown.client.isOpenaiCdk(),false);assert.deepEqual(cooldown.delays,[30000]);cooldown.done();
+const otpRetry=mock([redeem,status(ready),['start',waiting],status(used),status(used),status(used),['start',fresh],status({...fresh,status:'CODE_RECEIVED',code:'654321'})]);
+const otpOrder=await otpRetry.client.getNumber();assert.equal((await otpRetry.client.getSms(otpOrder.requestId)).code,'012345');
+assert.equal((await otpRetry.client.switchNumber(otpOrder.requestId,{ignoreReceived:true})).number,fresh.phone);
+assert.equal((await otpRetry.client.getSms(otpOrder.requestId)).code,'654321');
+assert.equal(otpRetry.calls.filter(c=>c.action==='redeem').length,1);assert.equal(otpRetry.calls.filter(c=>c.action==='start').length,2);otpRetry.done();
+const otpRetryInvalid=mock([redeem,status(ready),['start',waiting],status(used),status(used),status(used),['start',{code:'REDEEM_CODE_USED'},400]]);
+const invalidOrder=await otpRetryInvalid.client.getNumber();assert.equal((await otpRetryInvalid.client.getSms(invalidOrder.requestId)).code,'012345');
+await assert.rejects(()=>otpRetryInvalid.client.switchNumber(invalidOrder.requestId,{ignoreReceived:true}),/CDK 已使用/);
+otpRetryInvalid.done();
+const otpRetryStuck=mock([redeem,status(ready),['start',waiting],status(used),status(used),status(used),['start',used]]);
+const stuckOrder=await otpRetryStuck.client.getNumber();assert.equal((await otpRetryStuck.client.getSms(stuckOrder.requestId)).code,'012345');
+await assert.rejects(()=>otpRetryStuck.client.switchNumber(stuckOrder.requestId,{ignoreReceived:true}),/无法继续用原 CDK 换号/);
+otpRetryStuck.done();
+const directOtpRetry=mock([['redeem',{ticket,business:'OpenAI',mode:'direct'}],status(directState),status({...directState,status:'CODE_RECEIVED',code:'012345'}),status({...directState,status:'CODE_RECEIVED',code:'012345'}),['switch',{}],status({...directState,phone:fresh.phone,attempt:2})],{cdk:'CS-FIXTURE'});
+const directOtpOrder=await directOtpRetry.client.getNumber();assert.equal((await directOtpRetry.client.getSms(directOtpOrder.requestId)).code,'012345');
+assert.equal((await directOtpRetry.client.switchNumber(directOtpOrder.requestId,{ignoreReceived:true})).number,fresh.phone);
+directOtpRetry.done();
+const directOtpInvalid=mock([['redeem',{ticket,business:'OpenAI',mode:'direct'}],status(directState),status({...directState,status:'CODE_RECEIVED',code:'012345'}),status({...directState,status:'CODE_RECEIVED',code:'012345'}),['switch',{code:'SMS_SESSION_INVALID'},400]],{cdk:'CS-FIXTURE'});
+const directInvalidOrder=await directOtpInvalid.client.getNumber();assert.equal((await directOtpInvalid.client.getSms(directInvalidOrder.requestId)).code,'012345');
+await assert.rejects(()=>directOtpInvalid.client.switchNumber(directInvalidOrder.requestId,{ignoreReceived:true}),/接码票据已失效/);
+directOtpInvalid.done();
+const directExhausted=mock([['redeem',{ticket,business:'OpenAI',mode:'direct'}],status({...directState,remainingSwitches:0,canSwitch:false}),status({...directState,remainingSwitches:0,canSwitch:false})],{cdk:'CS-EXHAUSTED'});
+const directExhaustedOrder=await directExhausted.client.getNumber();
+await assert.rejects(()=>directExhausted.client.switchNumber(directExhaustedOrder.requestId),e=>e.code==='SMS_SWITCH_UNAVAILABLE');
+directExhausted.done();
+const directNoNum=mock([['redeem',{ticket,business:'OpenAI',mode:'direct'}],status({status:'FAILED',phone:'',code:'',queryFailed:false,mode:'direct',attempt:1,canSwitch:false,remainingSwitches:0})],{cdk:'CS-NO-NUM'});
+await assert.rejects(()=>directNoNum.client.getNumber(),e=>e.code==='SMS_NO_NUMBER_SCRAPPED');
+directNoNum.done();
+const directPostSwitchFail=mock([['redeem',{ticket,business:'OpenAI',mode:'direct'}],status(directState),status(directState),['switch',{}],status({status:'FAILED',phone:directState.phone,code:'',queryFailed:false,mode:'direct',attempt:2,canSwitch:false,remainingSwitches:0})],{cdk:'CS-POST-SWITCH-FAIL'});
+const directPostOrder=await directPostSwitchFail.client.getNumber();
+await assert.rejects(()=>directPostSwitchFail.client.switchNumber(directPostOrder.requestId),e=>e.code==='SMS_SWITCH_UNAVAILABLE'&&!e.recoverSwitch);
+directPostSwitchFail.done();
+let fakeNow=1_000;
+const stateEvents=[];
+const directCooldown=mock([
+  ['redeem',{ticket,business:'OpenAI',mode:'direct'}],
+  status({...directState,attempt:1,remainingSwitches:4}),
+  status({...directState,attempt:1,remainingSwitches:4}),
+  status({...directState,attempt:1,remainingSwitches:4}),
+  ['switch',{}],
+  status({...directState,phone:fresh.phone,attempt:2,remainingSwitches:3}),
+],{
+  cdk:'CS-COOLDOWN',
+  directSwitchCooldownMs:60_000,
+  now:()=>fakeNow,
+  onStateChange:s=>stateEvents.push(s),
+  sleep:async ms=>{directCooldown.delays.push(ms);fakeNow+=ms;},
+});
+const cdOrder=await directCooldown.client.getNumber();
+assert.equal(directCooldown.client.getAttempt(),1);
+assert.equal(directCooldown.client.getRemainingSwitches(),4);
+fakeNow+=5_000;
+assert.equal((await directCooldown.client.switchNumber(cdOrder.requestId)).number,fresh.phone);
+assert.deepEqual(directCooldown.delays,[55_000]);
+assert.ok(directCooldown.waits.some(w=>w.reason==='switch_cooldown'&&w.nextRetryAt===61_000));
+assert.equal(directCooldown.client.getAttempt(),2);
+assert.equal(directCooldown.client.getRemainingSwitches(),3);
+assert.ok(stateEvents.some(s=>s.attempt===2&&s.remainingSwitches===3));
+directCooldown.done();
+const directExhaustNoWait=mock([
+  ['redeem',{ticket,business:'OpenAI',mode:'direct'}],
+  status({...directState,attempt:1,remainingSwitches:0,canSwitch:false}),
+  status({...directState,attempt:1,remainingSwitches:0,canSwitch:false}),
+],{cdk:'CS-EXHAUST-NOWAIT',directSwitchCooldownMs:60_000,now:()=>1_000});
+const exOrder=await directExhaustNoWait.client.getNumber();
+await assert.rejects(()=>directExhaustNoWait.client.switchNumber(exOrder.requestId),e=>e.code==='SMS_SWITCH_UNAVAILABLE');
+assert.deepEqual(directExhaustNoWait.delays,[]);
+directExhaustNoWait.done();
 console.log('PASS: retained session 30s retry for 502/timeouts/stock, repeated same-ticket ordinary switch, uncertain allocation/cancel reconciliation, late SMS accounting, cancellation and CS cooldown/single mutation');

@@ -91,12 +91,32 @@ export function createSmsPool({ filePath, keyFile = process.env.CREDENTIAL_KEY_F
       return null;
     }),
     settle: (id, jobId, status) => run(async () => {
-      if (!["used", "review"].includes(status)) throw new Error("无效卡池状态");
+      if (!["used", "review", "scrapped"].includes(status)) throw new Error("无效卡池状态");
       const items = await read();
       const item = items.find(value => value.id === id && value.jobId === jobId);
       if (!item || item.status === "used") return;
       item.status = status;
       item.updatedAt = new Date().toISOString();
+      await save(items);
+    }),
+    markScrapped: (rawCdk, jobId, email) => run(async () => {
+      let cdk;
+      try { cdk = normalizeGptpluschCdk(rawCdk); }
+      catch { return; }
+      const id = digest(cdk);
+      const items = await read();
+      const now = new Date().toISOString();
+      const existing = items.find(value => value.id === id);
+      if (existing) {
+        if (existing.status === "used") return;
+        existing.status = "scrapped";
+        existing.jobId = jobId ?? existing.jobId ?? null;
+        existing.email = email || existing.email || null;
+        existing.updatedAt = now;
+      } else {
+        if (items.length >= 10000) return;
+        items.push({ id, cdk, tail: cdk.slice(-4), status: "scrapped", email: email || null, jobId: jobId ?? null, updatedAt: now });
+      }
       await save(items);
     }),
     recover: () => run(async () => {

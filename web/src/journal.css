@@ -441,6 +441,7 @@
 .sms-extract-mode-option strong { display:block; font-size:13px; }
 .journal-nav button[data-screen="smsPool"] { min-width:106px; }
 .sms-pool-page .pool-status.assigned { color:#255495; background:#edf4ff; }
+.sms-pool-page .pool-status.scrapped { color:#b42318; background:#fef3f2; }
 .sms-pool-page .pool-status.review { color:#865508; background:#fff4d9; }
 .sms-pool-page td:first-child,.sms-pool-page td:last-child { font-variant-numeric:tabular-nums; }
 .sms-pool-page .journal-filter > button { min-width:108px; justify-content:space-between; }

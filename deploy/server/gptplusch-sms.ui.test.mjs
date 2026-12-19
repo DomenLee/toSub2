@@ -55,6 +55,7 @@ export async function testGptpluschSmsUI(directory) {
       data = { available: 1, items: [
         { id: "fixture", cdk: "CS-FULL-ABCD", tail: "ABCD", status: "available" },
         { id: "pending", cdk: "CS-FULL-1234", tail: "1234", status: "review", email: "sample@example.invalid", updatedAt: "2026-12-14T03:29:00Z" },
+        { id: "broken", cdk: "CS-FULL-DEAD", tail: "DEAD", status: "scrapped", email: "broken@example.invalid", updatedAt: "2026-12-14T03:30:00Z" },
       ] };
     }
     else if (endpoint === "/api/sms-pool/import") {
@@ -198,6 +199,16 @@ export async function testGptpluschSmsUI(directory) {
     job.smsStatus = "waiting_sms";
     job.smsProviderName = "gptplusch";
     job.currentPhone = "+60123456789";
+    job.smsAttempt = 2;
+    job.smsRemainingSwitches = 4;
+    await until(() => document.querySelector('.sms-status[role="status"]')?.textContent.includes("等待短信"));
+    assert.ok(document.querySelector(".phone-target")?.textContent.includes("第 2 个号，剩余 4 次换号"), "displays attempt and remaining switches");
+    job.smsStatus = "switch_cooldown";
+    job.smsNextRetryAt = Date.now() + 45000;
+    await until(() => document.querySelector(".sms-status")?.textContent.includes("换号冷却中"));
+    assert.match(document.querySelector(".sms-status").textContent, /秒后自动换号/);
+    job.smsStatus = "waiting_sms";
+    job.smsNextRetryAt = null;
     await until(() => document.querySelector('.sms-status[role="status"]')?.textContent.includes("等待短信"));
     assert.equal(document.querySelector(".inline-entry input"), null, "SMS code is submitted automatically");
     job.smsStatus = "error";
@@ -238,8 +249,19 @@ export async function testGptpluschSmsUI(directory) {
     list.querySelector('[role="combobox"]').click();
     await until(() => list.querySelector('[role="option"]'));
     [...list.querySelectorAll('[role="option"]')].find(option => option.textContent === "全部状态").click();
-    await until(() => list.querySelectorAll("tbody tr").length === 2);
+    await until(() => list.querySelectorAll("tbody tr").length === 3);
     assert.match(list.textContent, /待核对.*sample@example.invalid.*2026-12-14 11:29/);
+    assert.match(list.textContent, /已报废.*broken@example.invalid/);
+    assert.match(document.querySelector(".sms-pool-heading").textContent, /已报废 1/);
+    list.querySelector('[role="combobox"]').click();
+    await until(() => list.querySelector('[role="option"]'));
+    [...list.querySelectorAll('[role="option"]')].find(option => option.textContent === "已报废").click();
+    await until(() => list.querySelectorAll("tbody tr").length === 1);
+    assert.match(list.querySelector("tbody").textContent, /CS-FULL-DEAD.*已报废/);
+    list.querySelector('[role="combobox"]').click();
+    await until(() => list.querySelector('[role="option"]'));
+    [...list.querySelectorAll('[role="option"]')].find(option => option.textContent === "全部状态").click();
+    await until(() => list.querySelectorAll("tbody tr").length === 3);
     const searchCard = list.querySelector('input[type="search"]');
     fill(searchCard, "admin");
     assert.equal(searchCard.value, "");
