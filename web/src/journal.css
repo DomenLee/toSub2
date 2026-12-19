@@ -305,7 +305,7 @@
 .journal-table .account-identity { gap:3px; }
 .identity-link { max-width:100%; min-width:0; border:0; background:none; padding:0; cursor:pointer; }
 .identity-link:disabled { opacity:1; }
-.journal-table .account-meta { gap:4px; }
+.journal-table .account-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .login-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .login-meta :is(.mail-mode, .local-account-tag) {
   display: inline-flex;

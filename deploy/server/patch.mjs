@@ -77,6 +77,7 @@ await replace("src/tls-transport.mjs", "verifyTls: shouldVerifyTlsForProxy(proxy
 await replace("src/protocol-login.mjs", "options.mode ? { mode: options.mode } : undefined", "{ mode: options.mode || 0o600 }");
 await replace("src/protocol-login.mjs", '  const chatgptAccountId = claims.sid || "";', '  const chatgptAccountId = authClaims.chatgpt_account_id || decodeJwtPayload(tokenSet.access_token)["https://api.openai.com/auth"]?.chatgpt_account_id || "";\n  if (!chatgptAccountId || chatgptAccountId.startsWith("authsess_")) throw new Error("OAuth token has no valid ChatGPT workspace ID");');
 await replace("src/protocol-login.mjs", '      const accountId = claims.sid || credentials.chatgpt_account_id || "";', '      const accountId = authClaims.chatgpt_account_id || decodeJwtPayload(tokenSet.access_token)["https://api.openai.com/auth"]?.chatgpt_account_id || "";\n      if (!accountId || accountId.startsWith("authsess_")) throw new Error("OAuth token has no valid ChatGPT workspace ID");');
+if (!(await fs.readFile(path.join(root, "src/protocol-login.mjs"), "utf8")).includes('path.join(path.dirname(sub2apiOutPath), "chatgpt-session.json")')) {
 await replace("src/protocol-login.mjs", "      await writeJsonAtomic(sub2apiOutPath, sub2apiExport.data);", `      await writeJsonAtomic(sub2apiOutPath, sub2apiExport.data);
       await writePrivateJson(path.join(path.dirname(sub2apiOutPath), "chatgpt-session.json"), {
         version: 1,
@@ -87,6 +88,7 @@ await replace("src/protocol-login.mjs", "      await writeJsonAtomic(sub2apiOutP
         tls_profile: transport.identityProfile || transport.profile,
         cookies: client.jar.toJSON(),
       });`);
+}
 const webFile = path.join(root, "web/src/main.jsx");
 let web = await fs.readFile(webFile, "utf8");
 const start = web.indexOf('        <div className="provider-toolbar sub2api-toolbar"');

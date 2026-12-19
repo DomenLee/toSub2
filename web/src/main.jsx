@@ -2643,7 +2643,7 @@ function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded,
               {accountActions.busy ? <LoaderCircle className="spin" size={13} /> : <Copy size={13} />}
               {accountActions.busy ? "正在获取 Session…" : "复制 Session"}
             </button>}
-            <div className="account-meta"><span>{shortId(job.id)}</span></div>
+            <div className="account-meta"><span>{shortId(job.id)}</span>{job.proxyProtected && <span className="proxy-protected-tag"><ShieldCheck size={11} />代理保护中</span>}</div>
             {copyNotice && <p className="account-copy-notice" role="status">{copyNotice}</p>}
             {accountActions?.notice}
           </div>

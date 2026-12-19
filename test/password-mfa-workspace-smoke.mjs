@@ -90,6 +90,10 @@ try {
 
   const emailExport = JSON.parse(await fs.readFile(emailOutputPath, "utf8"));
   assert.equal(emailExport.accounts?.[0]?.credentials?.email, "email-mfa@example.com");
+  const codexSavedSession = JSON.parse(await fs.readFile(path.join(path.dirname(emailOutputPath), "chatgpt-session.json"), "utf8"));
+  assert.equal(codexSavedSession.version, 1);
+  assert.equal(codexSavedSession.email, "email-mfa@example.com");
+  assert.ok(Array.isArray(codexSavedSession.cookies) && codexSavedSession.cookies.length > 0);
   assert.equal(stateAfterEmailLogin.emailOtpValidationCount, 1);
   assert.equal(stateAfterEmailLogin.passwordVerifyCount, 0);
   assert.equal(stateAfterEmailLogin.passwordPageVisits, 0);

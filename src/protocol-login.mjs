@@ -133,6 +133,15 @@ class CookieJar {
     return this.cookies.some((item) => item.name === name);
   }
 
+  hasChatgptSession() {
+    const now = Date.now();
+    return this.cookies.some((item) => (
+      (!item.expires || item.expires > now)
+      && (item.name === "__Secure-next-auth.session-token"
+        || /^__Secure-next-auth\.session-token\.\d+$/.test(item.name))
+    ));
+  }
+
   value(name, url = null) {
     const target = url ? new URL(url) : null;
     const found = this.cookies.find((item) => item.name === name && (!target || cookieMatches(item, target)));
@@ -330,7 +339,9 @@ async function run() {
       console.log(`[ok] Refreshed OAuth account: ${refreshed.email || "<unknown>"}`);
       return;
     }
-    await transport.prepareProxy(proxyTemplate, `${chatgptBase}/`);
+    if (!args.changeEmail) {
+      await transport.prepareProxy(proxyTemplate, `${chatgptBase}/`);
+    }
     if (args.addPassword) {
       const resultPath = path.resolve(args.passwordAddResult || DEFAULT_PASSWORD_ADD_RESULT);
       const newPassword = validateNewAccountPassword(process.env.CHATGPT_NEW_PASSWORD || "");
@@ -488,7 +499,7 @@ async function run() {
           });
         }
         console.log(
-          client.jar.has("__Secure-next-auth.session-token")
+          client.jar.hasChatgptSession()
             ? "[ok] ChatGPT web session cookie received"
             : "[warn] ChatGPT session cookie not found; continue with auth cookies",
         );
@@ -512,7 +523,6 @@ async function run() {
       const resultPath = path.resolve(args.emailChangeResult || DEFAULT_EMAIL_CHANGE_RESULT);
       const replacement = readChangeEmailTarget();
       const password = process.env.CHATGPT_LOGIN_PASSWORD || "";
-      if (!password) throw new Error("WEB_PASSWORD_LOGIN_UNAVAILABLE: 换绑使用已保存的密码登录网页，当前账号没有可用密码");
       const rl = readline.createInterface({ input, output });
       try {
         const email = args.email || "";
@@ -521,18 +531,67 @@ async function run() {
           console.log("[email-change-failed] status=same_email");
           throw new Error(`EMAIL_CHANGE_same_email: ${emailChangeStatusText("same_email")}`);
         }
+        const sessionInPath = args.emailChangeSessionIn ? path.resolve(args.emailChangeSessionIn) : "";
+        let savedSession = sessionInPath
+          ? await readSavedWebSession(sessionInPath, email, { chatgptBase, verbose: args.verbose, transport })
+          : null;
+        if (!savedSession && !password) {
+          throw new Error("WEB_PASSWORD_LOGIN_UNAVAILABLE: 换绑使用已保存的密码登录网页，当前账号没有可用密码");
+        }
+        const defaultTlsProfile = args.tlsProfile || process.env.TOSUB2_TLS_PROFILE || "chrome146";
+        const explicitProxy = process.env.CHATGPT_PROXY_EXPLICIT === "1" || Boolean(args.proxy);
+        let activeProxyUrl = proxyTemplate || null;
+        let preparedProxyKey;
         let reauthAttempt = 0;
-        while (reauthAttempt < 2) {
-          const client = new ProtocolClient({ verbose: args.verbose, transport });
-          console.log("[1/3] Web password login before changing the account email");
-          const web = await loginChatgptWeb(client, {
-            chatgptBase,
-            authBase,
-            email,
-            rl,
-            password,
-            totpSecret: process.env.CHATGPT_TOTP_SECRET || "",
-          });
+        for (;;) {
+          let client;
+          let web = null;
+          const usingSavedSession = Boolean(savedSession);
+          if (savedSession) {
+            client = savedSession.client;
+            web = { deviceId: savedSession.deviceId, callbackUrl: `${chatgptBase}/` };
+            const reuseSavedProxy = Boolean(!explicitProxy && savedSession.proxyUrl);
+            const targetProxy = reuseSavedProxy ? savedSession.proxyUrl : proxyTemplate;
+            if (reuseSavedProxy) {
+              console.log("[proxy] Reusing saved session proxy for email change.");
+              if (savedSession.tlsProfile) transport.profile = savedSession.tlsProfile;
+            }
+            savedSession = null;
+            try {
+              await transport.prepareProxy(targetProxy, `${chatgptBase}/`);
+              activeProxyUrl = targetProxy || null;
+              preparedProxyKey = `${targetProxy || ""}|${transport.profile}`;
+            } catch (error) {
+              if (!reuseSavedProxy || targetProxy === proxyTemplate) throw error;
+              console.log("[proxy] Saved session proxy unavailable; falling back to fresh proxy.");
+              transport.profile = defaultTlsProfile;
+              await transport.prepareProxy(proxyTemplate, `${chatgptBase}/`);
+              activeProxyUrl = proxyTemplate || null;
+              preparedProxyKey = `${proxyTemplate || ""}|${transport.profile}`;
+            }
+            console.log("[1/3] Reusing saved ChatGPT web session before changing the account email");
+          } else {
+            if (!password) {
+              throw new Error("WEB_PASSWORD_LOGIN_UNAVAILABLE: 已有网页会话已失效，需要已保存的密码重新登录网页，但当前账号没有可用密码");
+            }
+            transport.profile = defaultTlsProfile;
+            const freshProxyKey = `${proxyTemplate || ""}|${transport.profile}`;
+            if (preparedProxyKey !== freshProxyKey) {
+              await transport.prepareProxy(proxyTemplate, `${chatgptBase}/`);
+              activeProxyUrl = proxyTemplate || null;
+              preparedProxyKey = freshProxyKey;
+            }
+            client = new ProtocolClient({ verbose: args.verbose, transport });
+            console.log("[1/3] Web password login before changing the account email");
+            web = await loginChatgptWeb(client, {
+              chatgptBase,
+              authBase,
+              email,
+              rl,
+              password,
+              totpSecret: process.env.CHATGPT_TOTP_SECRET || "",
+            });
+          }
           try {
             await changeChatgptEmail(client, {
               chatgptBase,
@@ -541,6 +600,7 @@ async function run() {
               replacement,
               resultPath,
               rl,
+              web,
             });
             if (args.emailChangeSessionOut) {
               await writePrivateJson(path.resolve(args.emailChangeSessionOut), {
@@ -548,7 +608,7 @@ async function run() {
                 updated_at: new Date().toISOString(),
                 email: replacement.email,
                 chatgpt_base: chatgptBase,
-                proxy_url: typeof transport.configuredProxy === "string" ? transport.configuredProxy : null,
+                proxy_url: typeof transport.configuredProxy === "string" ? transport.configuredProxy : (activeProxyUrl || null),
                 tls_profile: transport.identityProfile || transport.profile,
                 cookies: client.jar.toJSON(),
               });
@@ -558,8 +618,13 @@ async function run() {
             const message = String(error?.message || "");
             const retryable = isExpiredCheckpointError(error)
               || message.includes("EMAIL_CHANGE_reauth_required")
+              || message.includes("EMAIL_CHANGE_web_session_missing")
               || message.includes("EMAIL_CHANGE_missing_session");
             if (!retryable) throw error;
+            if (usingSavedSession) {
+              console.log("[email-change] Saved web session could not be reused; falling back to fresh web password login.");
+              continue;
+            }
             if (reauthAttempt >= 1) throw error;
             reauthAttempt += 1;
             console.log("[email-change] Web session expired; signing in once more with the saved password before retrying.");
@@ -639,11 +704,18 @@ async function run() {
         password: process.env.CHATGPT_LOGIN_PASSWORD || "",
         totpSecret: process.env.CHATGPT_TOTP_SECRET || "",
       });
+      const hasWebSession = client.jar.hasChatgptSession();
       console.log(
-        client.jar.has("__Secure-next-auth.session-token")
+        hasWebSession
           ? "[ok] ChatGPT web session cookie received"
           : "[warn] ChatGPT session cookie not found; continue with auth cookies",
       );
+      if (args.webOnly && !hasWebSession) {
+        const landed = web?.callbackUrl ? `（当前停留在 ${safeUrl(web.callbackUrl)}）` : "";
+        throw new Error(
+          `CHATGPT_WEB_SESSION_MISSING: ChatGPT 网页登录未完成，未获取到有效的 Session Cookie${landed}，请检查账号状态、额外验证或代理后重试`,
+        );
+      }
 
       const saveCheckpoint = createCheckpointWriter(checkpointPath, {
         client,
@@ -722,6 +794,17 @@ async function run() {
         cookie: client.jar.headerFor(authBase),
       });
       await writeJsonAtomic(sub2apiOutPath, sub2apiExport.data);
+      if (client.jar.hasChatgptSession()) {
+        await writePrivateJson(path.join(path.dirname(sub2apiOutPath), "chatgpt-session.json"), {
+          version: 1,
+          updated_at: new Date().toISOString(),
+          email: sub2apiExport.account.credentials.email || email,
+          chatgpt_base: chatgptBase,
+          proxy_url: typeof transport.configuredProxy === "string" ? transport.configuredProxy : null,
+          tls_profile: transport.identityProfile || transport.profile,
+          cookies: client.jar.toJSON(),
+        });
+      }
       await removeProtocolCheckpoint(checkpointPath);
       console.log(`[ok] Saved sub2api import: ${sub2apiOutPath}`);
       console.log(`[ok] Account: ${sub2apiExport.account.name}`);
@@ -1019,6 +1102,27 @@ async function setupChatgptTotp(client, { chatgptBase, email, rl, deviceId, resu
   console.log("[ok] 2FA setup activated");
 }
 
+async function readSavedWebSession(sessionPath, email, { chatgptBase, verbose, transport }) {
+  try {
+    const saved = JSON.parse(await fs.readFile(sessionPath, "utf8"));
+    if (saved?.version !== 1 || !Array.isArray(saved.cookies) || saved.cookies.length === 0) return null;
+    if (typeof saved.email === "string" && saved.email.trim().toLowerCase() !== String(email || "").trim().toLowerCase()) {
+      return null;
+    }
+    const client = new ProtocolClient({ verbose, transport });
+    client.jar.merge(saved.cookies);
+    if (!client.jar.hasChatgptSession()) return null;
+    return {
+      client,
+      deviceId: client.jar.value("oai-did", `${chatgptBase}/`) || crypto.randomUUID(),
+      proxyUrl: typeof saved.proxy_url === "string" && saved.proxy_url.trim() ? normalizeProxyUrl(saved.proxy_url) : null,
+      tlsProfile: typeof saved.tls_profile === "string" && /^chrome\d+[a-z]?$/i.test(saved.tls_profile.trim()) ? saved.tls_profile.trim() : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
 function readChangeEmailTarget() {
   const email = String(process.env.CHATGPT_NEW_EMAIL || "").trim();
   const mailApiUrl = String(process.env.CHATGPT_NEW_MAIL_API_URL || "").trim();
@@ -1048,12 +1152,20 @@ async function readChatgptAccessToken(client, chatgptBase) {
   }
 }
 
-async function changeChatgptEmail(client, { chatgptBase, email, deviceId, replacement, resultPath, rl }) {
+async function changeChatgptEmail(client, { chatgptBase, email, deviceId, replacement, resultPath, rl, web }) {
   console.log("[email-change] eligibility");
   const accessToken = await readChatgptAccessToken(client, chatgptBase);
   const accountId = accountIdFromAccessToken(accessToken);
   const resolvedDeviceId = deviceId || client.jar.value("oai-did", `${chatgptBase}/`) || "";
-  if (!accessToken || !accountId || !resolvedDeviceId) {
+  if (!accessToken) {
+    const landed = web?.callbackUrl ? ` landed=${safeUrl(web.callbackUrl)}` : "";
+    console.log(`[email-change] Missing ChatGPT web access token after login; has_session_cookie=${client.jar.hasChatgptSession()}${landed}`);
+    console.log("[email-change-failed] status=web_session_missing");
+    throw new Error(`EMAIL_CHANGE_web_session_missing: ${emailChangeStatusText("web_session_missing")}`);
+  }
+  if (!accountId || !resolvedDeviceId) {
+    const missing = [!accountId && "account_id", !resolvedDeviceId && "device_id"].filter(Boolean).join(",");
+    console.log(`[email-change] Login session missing required field(s): ${missing}`);
     console.log("[email-change-failed] status=missing_session");
     throw new Error(`EMAIL_CHANGE_missing_session: ${emailChangeStatusText("missing_session")}`);
   }
@@ -1291,6 +1403,14 @@ async function loginChatgptWeb(client, { chatgptBase, authBase, email, rl, passw
     payload: authenticated,
   });
   const callback = await continueFlow(client, authenticated);
+  if (!client.jar.hasChatgptSession()) {
+    if (callback?.finalUrl) {
+      console.log(`[warn] Web login did not establish a ChatGPT session cookie; landed on ${safeUrl(callback.finalUrl)}`);
+    }
+    if (callback?.last?.text) {
+      console.log(`[info] Callback page text: ${summarizeHtml(callback.last.text)}`);
+    }
+  }
   return {
     deviceId,
     authSessionLoggingId,
@@ -1438,7 +1558,7 @@ function isCompletedChatgptLoginPage(url, chatgptBase, client) {
     const expected = new URL(chatgptBase);
     return current.origin === expected.origin
       && current.pathname === "/"
-      && client.jar.has("__Secure-next-auth.session-token");
+      && client.jar.hasChatgptSession();
   } catch {
     return false;
   }
@@ -2445,6 +2565,9 @@ function parseArgs(argv) {
     else if (item === "--setup-totp") args.setupTotp = true;
     else if (item === "--add-password") args.addPassword = true;
     else if (item === "--change-email") args.changeEmail = true;
+    else if (item.startsWith("--email-change-session-in=")) args.emailChangeSessionIn = item.slice("--email-change-session-in=".length);
+    else if (item === "--email-change-session-in") args.emailChangeSessionIn = argv[++i];
+    else if (item.startsWith("--email-change-session-out=")) args.emailChangeSessionOut = item.slice("--email-change-session-out=".length);
     else if (item === "--email-change-session-out") args.emailChangeSessionOut = argv[++i];
     else if (item.startsWith("--email-change-result=")) args.emailChangeResult = item.slice("--email-change-result=".length);
     else if (item === "--email-change-result") args.emailChangeResult = argv[++i];

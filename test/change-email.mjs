@@ -34,6 +34,8 @@ assert.equal(headers["oai-device-id"], "device-1");
 assert.equal(classifyChangeEmailPayload(400, { detail: { code: "email_already_linked" } }), "email_already_linked");
 assert.equal(classifyChangeEmailPayload(401, { error: "reauth_required" }), "reauth_required");
 assert.match(emailChangeStatusText("email_already_linked"), /占用/);
+assert.match(emailChangeStatusText("web_session_missing"), /网页登录未完成/);
+assert.match(emailChangeStatusText("missing_session"), /工作区标识/);
 
 const calls = [];
 const changed = await runChangeEmail({

@@ -1006,6 +1006,7 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     hasPasswordCredential: Boolean(password),
     hasTotpCredential: Boolean(totpSecret),
     proxyUrl,
+    proxyProtected: Boolean(proxyUrl || autoProxy.isEnabled()),
     mailApiUrl,
     mailRequestBody,
     mailSeenCandidateKeys: new Set(),
@@ -1184,7 +1185,10 @@ function launchJob(job, options = {}) {
           "--change-email",
           "--email-change-result",
           job.emailChangeResultPath,
-          ...(job.sessionOnly ? ["--email-change-session-out", job.sessionPath] : []),
+          "--email-change-session-in",
+          job.sessionPath,
+          "--email-change-session-out",
+          job.sessionPath,
           "--verbose",
         ]
     : mode === "session_only"
@@ -1217,6 +1221,7 @@ function launchJob(job, options = {}) {
       ];
   const effectiveProxyUrl = job.proxyUrl || autoProxy.resolveProxyUrl() || "";
   job.activeProxyUrl = effectiveProxyUrl || null;
+  if (effectiveProxyUrl) job.proxyProtected = true;
   if (!job.proxyUrl && effectiveProxyUrl) {
     const regionMatch = /-region-([A-Z]{2})(?=-|$)/.exec(decodeURIComponent(new URL(effectiveProxyUrl).username));
     appendJobLog(
@@ -1235,6 +1240,7 @@ function launchJob(job, options = {}) {
       CHATGPT_NEW_MAIL_API_URL: mode === "change_email" ? job.pendingNewMailApiUrl || "" : "",
       CHATGPT_NEW_MAIL_REQUEST_BODY: mode === "change_email" ? job.pendingNewMailRequestBody || "" : "",
       CHATGPT_PROXY_URL: effectiveProxyUrl,
+      CHATGPT_PROXY_EXPLICIT: job.proxyUrl ? "1" : "",
       CHATGPT_PROXY_MAX_ATTEMPTS: String(Math.max(0, MAX_PROXY_RISK_RETRIES - (job.proxyRiskRetryCount || 0))),
       TOSUB2_TLS_PROFILE:
         String(process.env.TOSUB2_TLS_PROFILE || "").trim()
@@ -1758,7 +1764,7 @@ async function startEmailChange(job, body = {}) {
   const duplicate = findJobByEmail(newEmail);
   if (duplicate && duplicate.id !== job.id) throw httpError(409, "新邮箱已经对应另一个本地账号，请先处理重复账号");
   const resumeAuthorization = Boolean(!job.sessionOnly && job.loginCheckpointAvailable && !job.resultSaved);
-  if (!job.resultSaved && !resumeAuthorization && !job.password && !job.hasPasswordCredential && !job.mailApiUrl) {
+  if (!job.resultSaved && !job.sessionReady && !resumeAuthorization && !job.password && !job.hasPasswordCredential && !job.mailApiUrl) {
     throw httpError(409, "缺少密码、收码地址或登录检查点，无法登录后换绑");
   }
   if (Object.hasOwn(body, "proxyUrl")) {
@@ -4251,6 +4257,7 @@ function publicJob(job) {
     canAddPassword: canAddPassword(job),
     restartRequired: job.restartRequired,
     proxyConfigured: Boolean(job.proxyUrl || job.activeProxyUrl || autoProxy.isEnabled()),
+    proxyProtected: Boolean(job.proxyUrl || job.activeProxyUrl || job.proxyProtected),
     autoRepairEligible: autoRepair.eligible,
     autoRetryPaused: Boolean(job.autoRetryPaused),
     autoRepairEligibilityReason: autoRepair.reason,
@@ -4609,6 +4616,7 @@ async function syncCompletedOutputs(force = false) {
             mailApiUrl: validateMailApiUrl(metadata.mail_api_url) ? metadata.mail_api_url : null,
             mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
             proxyUrl: storedCredentials.proxyUrl,
+          proxyProtected: Boolean(storedCredentials.proxyUrl || metadata.proxy_protected),
             mailSeenCandidateKeys: new Set(),
             mailCandidateCounts: new Map(),
             mailStatus: "manual",
@@ -4694,6 +4702,7 @@ async function syncCompletedOutputs(force = false) {
           mailApiUrl,
           mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
           proxyUrl: storedCredentials.proxyUrl,
+          proxyProtected: Boolean(storedCredentials.proxyUrl || metadata.proxy_protected),
           mailSeenCandidateKeys: new Set(),
           mailCandidateCounts: new Map(),
           mailStatus: mailApiUrl ? "ready" : "manual",
@@ -4806,6 +4815,7 @@ async function syncCompletedOutputs(force = false) {
           mailApiUrl,
           mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
           proxyUrl: storedCredentials.proxyUrl,
+          proxyProtected: Boolean(storedCredentials.proxyUrl || metadata.proxy_protected),
           mailSeenCandidateKeys: new Set(),
           mailCandidateCounts: new Map(),
           mailStatus: mailApiUrl ? "ready" : "manual",
@@ -4911,6 +4921,7 @@ async function syncCompletedOutputs(force = false) {
           mailApiUrl,
           mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
           proxyUrl: storedCredentials.proxyUrl,
+          proxyProtected: Boolean(storedCredentials.proxyUrl || metadata.proxy_protected),
           mailSeenCandidateKeys: new Set(),
           mailCandidateCounts: new Map(),
           mailStatus: mailApiUrl ? "baseline" : "manual",
@@ -5785,6 +5796,7 @@ async function saveJobMetadata(job) {
         proxy_risk_retry_count: Number(job.proxyRiskRetryCount || 0),
         proxy_connection_failure_count: Number(job.proxyConnectionFailureCount || 0),
         proxy_configured: Boolean(job.proxyUrl),
+        proxy_protected: Boolean(job.proxyUrl || job.activeProxyUrl || job.proxyProtected),
         sms_provider_id: job.smsProviderId || null,
         sms_provider_name: job.smsProviderName || null,
         sms_service_label: job.smsServiceLabel || null,

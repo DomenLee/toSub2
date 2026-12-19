@@ -114,6 +114,7 @@ export function emailChangeStatusText(status) {
   return {
     canceled: "已取消本次换绑",
     same_email: "新邮箱与当前邮箱相同",
+    web_session_missing: "网页登录未完成，未获取到有效登录会话，请检查账号状态、额外验证或代理后重试",
     missing_session: "登录会话缺少换绑所需的工作区标识",
     not_eligible: "当前账号暂时不能换绑邮箱",
     eligibility_unconfirmed: "未能确认换绑资格",
