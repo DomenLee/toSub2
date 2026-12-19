@@ -476,9 +476,14 @@ function encodeBody(body) {
 export function rotateProxySession(proxyUrl) {
   const parsed = new URL(proxyUrl);
   const username = decodeURIComponent(parsed.username);
-  const rotatedUsername = username.replace(/(^|-)sid-[A-Za-z0-9]+(?=-|$)/, `$1sid-${randomSessionId()}`);
-  if (rotatedUsername !== username) {
-    parsed.username = rotatedUsername;
+  const rotatedSid = username.replace(/(^|-)sid-[A-Za-z0-9]+(?=-|$)/, `$1sid-${randomSessionId()}`);
+  if (rotatedSid !== username) {
+    parsed.username = rotatedSid;
+    return parsed.toString();
+  }
+  const rotated711Session = username.replace(/(^|-)session-[A-Za-z0-9]+(?=-|$)/i, `$1session-${randomNumericSessionId()}`);
+  if (rotated711Session !== username) {
+    parsed.username = rotated711Session;
     return parsed.toString();
   }
 
@@ -493,6 +498,7 @@ export function proxySupportsSessionRotation(proxyUrl) {
     const parsed = new URL(proxyUrl);
     const username = decodeURIComponent(parsed.username);
     if (/(^|-)sid-[A-Za-z0-9]+(?=-|$)/.test(username)) return true;
+    if (/(^|-)session-[A-Za-z0-9]+(?=-|$)/i.test(username)) return true;
     return rotateKookeeySession(decodeURIComponent(parsed.password)) !== decodeURIComponent(parsed.password);
   } catch {
     return false;
@@ -593,10 +599,15 @@ function maskSession(proxyUrl) {
     const parsed = new URL(proxyUrl);
     const username = decodeURIComponent(parsed.username);
     const password = decodeURIComponent(parsed.password);
-    const source = /(^|-)sid-[A-Za-z0-9]+(?=-|$)/.test(username) ? username : password;
+    const hasSid = /(^|-)sid-[A-Za-z0-9]+(?=-|$)/.test(username);
+    const hasSession = /(^|-)session-[A-Za-z0-9]+(?=-|$)/i.test(username);
+    const source = hasSid || hasSession ? username : password;
     const fingerprint = createHash("sha256").update(source).digest("hex").slice(0, 6);
-    if (/(^|-)sid-[A-Za-z0-9]+(?=-|$)/.test(username)) {
+    if (hasSid) {
       return username.replace(/(sid-)[A-Za-z0-9]+/, `$1<redacted:${fingerprint}>`);
+    }
+    if (hasSession) {
+      return username.replace(/(session-)[A-Za-z0-9]+/i, `$1<redacted:${fingerprint}>`);
     }
     return `${username || "proxy"}-session-<redacted:${fingerprint}>`;
   } catch {

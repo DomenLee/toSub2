@@ -13,6 +13,7 @@ import { emailChangeStatusText } from "./change-email.mjs";
 import { createCredentialStore } from "./credential-store.mjs";
 import { createEmailPool } from "./email-pool.mjs";
 import { createSmsPool } from "./sms-pool.mjs";
+import { createAutoProxyStore } from "./auto-proxy.mjs";
 import {
   fetchMailboxOtpCandidates,
   filterMailboxOtpCandidatesByRequestTime,
@@ -103,6 +104,7 @@ const SUB2API_MONITOR_PATH = path.join(OUTPUT_ROOT, SUB2API_MONITOR_FILENAME);
 const credentialStore = createCredentialStore();
 const emailPool = createEmailPool({ filePath: path.join(OUTPUT_ROOT, "email-pool.json") });
 const smsPool = createSmsPool({ filePath: path.join(OUTPUT_ROOT, "sms-pool.enc"), claimsDirectory: path.join(OUTPUT_ROOT, "sms-cards") });
+const autoProxy = createAutoProxyStore({ filePath: path.join(OUTPUT_ROOT, "auto-proxy.enc") });
 const consoleToken = crypto.randomBytes(24).toString("base64url");
 const jobs = new Map();
 const deletedJobIds = new Set();
@@ -159,6 +161,7 @@ if (!Number.isInteger(requestedPort) || requestedPort < 1 || requestedPort > 655
 }
 
 await fs.mkdir(OUTPUT_ROOT, { recursive: true });
+await autoProxy.load();
 await loadSub2ApiMonitorConfiguration();
 if (GPTPLUSCH_SMS_AUTO) await smsPool.recover();
 await syncCompletedOutputs(true);
@@ -264,6 +267,7 @@ async function handleApi(req, res, requestUrl) {
         passwordAdd: true,
         emailChange: true,
         forceRelogin: true,
+        autoProxy: true,
       },
     });
     return;
@@ -271,6 +275,24 @@ async function handleApi(req, res, requestUrl) {
 
   if (req.headers["x-console-token"] !== consoleToken) {
     sendJson(res, 403, { error: "Invalid console token" });
+    return;
+  }
+
+  if (req.method === "GET" && requestUrl.pathname === "/api/auto-proxy") {
+    sendJson(res, 200, await autoProxy.summary());
+    return;
+  }
+  if (req.method === "POST" && requestUrl.pathname === "/api/auto-proxy") {
+    const body = await readJson(req);
+    try {
+      sendJson(res, 200, await autoProxy.save(body));
+    } catch (error) {
+      throw httpError(400, error.message);
+    }
+    return;
+  }
+  if (req.method === "POST" && requestUrl.pathname === "/api/auto-proxy/clear") {
+    sendJson(res, 200, await autoProxy.clear());
     return;
   }
 
@@ -1193,6 +1215,15 @@ function launchJob(job, options = {}) {
         job.checkpointPath,
         "--verbose",
       ];
+  const effectiveProxyUrl = job.proxyUrl || autoProxy.resolveProxyUrl() || "";
+  job.activeProxyUrl = effectiveProxyUrl || null;
+  if (!job.proxyUrl && effectiveProxyUrl) {
+    const regionMatch = /-region-([A-Z]{2})(?=-|$)/.exec(decodeURIComponent(new URL(effectiveProxyUrl).username));
+    appendJobLog(
+      job,
+      `[proxy] 已启用 711Proxy 自动代理（地区：${regionMatch ? regionMatch[1] : "全球随机"}，本次授权使用独立随机 IP 会话）。\n`,
+    );
+  }
   const child = spawn(process.execPath, args, {
     cwd: WORKSPACE_ROOT,
     env: {
@@ -1203,11 +1234,11 @@ function launchJob(job, options = {}) {
       CHATGPT_NEW_EMAIL: mode === "change_email" ? job.pendingNewEmail || "" : "",
       CHATGPT_NEW_MAIL_API_URL: mode === "change_email" ? job.pendingNewMailApiUrl || "" : "",
       CHATGPT_NEW_MAIL_REQUEST_BODY: mode === "change_email" ? job.pendingNewMailRequestBody || "" : "",
-      CHATGPT_PROXY_URL: job.proxyUrl || "",
+      CHATGPT_PROXY_URL: effectiveProxyUrl,
       CHATGPT_PROXY_MAX_ATTEMPTS: String(Math.max(0, MAX_PROXY_RISK_RETRIES - (job.proxyRiskRetryCount || 0))),
       TOSUB2_TLS_PROFILE:
         String(process.env.TOSUB2_TLS_PROFILE || "").trim()
-        || (!job.proxyUrl ? String(options.tlsProfile || DEFAULT_TLS_PROFILE) : ""),
+        || (!effectiveProxyUrl ? String(options.tlsProfile || DEFAULT_TLS_PROFILE) : ""),
     },
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -2474,7 +2505,8 @@ async function restartAfterProxyRisk(job, options = {}) {
   job.proxyRiskRestarting = true;
   const mode = job.runMode || job.queuedMode || "full";
   try {
-    if (!job.proxyUrl) {
+    const activeProxyUrl = job.proxyUrl || job.activeProxyUrl || "";
+    if (!activeProxyUrl) {
       if (job.directTlsFallbackAttempted) {
         finishProxyRiskRetries(job, "Cloudflare 安全校验未能完成，直连 TLS 指纹筛选已经使用过，请稍后重试");
         return;
@@ -2482,7 +2514,7 @@ async function restartAfterProxyRisk(job, options = {}) {
       job.directTlsFallbackAttempted = true;
       const fallbackProfile = await directTlsProfileProbe.resolve();
       appendJobLog(job, `[tls] Cloudflare 求解未完成，正在启用直连 TLS 指纹筛选兜底（${fallbackProfile}）。\n`);
-    } else if (!proxySupportsSessionRotation(job.proxyUrl)) {
+    } else if (!proxySupportsSessionRotation(activeProxyUrl)) {
       finishProxyRiskRetries(
         job,
         "当前代理没有可识别的会话编号，无法自动轮换；请更换代理配置后重试",
@@ -4218,7 +4250,7 @@ function publicJob(job) {
     canSetupTotp: canSetupTotp(job),
     canAddPassword: canAddPassword(job),
     restartRequired: job.restartRequired,
-    proxyConfigured: Boolean(job.proxyUrl),
+    proxyConfigured: Boolean(job.proxyUrl || job.activeProxyUrl || autoProxy.isEnabled()),
     autoRepairEligible: autoRepair.eligible,
     autoRetryPaused: Boolean(job.autoRetryPaused),
     autoRepairEligibilityReason: autoRepair.reason,

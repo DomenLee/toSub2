@@ -229,6 +229,32 @@ function App() {
   const [emailPoolNotice, setEmailPoolNotice] = useState("");
   const [emailPoolSelected, setEmailPoolSelected] = useState(() => new Set());
   const [accountProxyUrl, setAccountProxyUrl] = useState(() => readLocalTextSetting(ACCOUNT_PROXY_STORAGE_KEY));
+  const [autoProxy, setAutoProxy] = useState({
+    enabled: false,
+    configured: false,
+    provider: "711proxy",
+    protocol: "http",
+    host: "",
+    port: 20000,
+    username: "",
+    hasPassword: false,
+    region: "JP",
+    updatedAt: null,
+    error: null,
+  });
+  const [autoProxyOpen, setAutoProxyOpen] = useState(false);
+  const [autoProxyBusy, setAutoProxyBusy] = useState(false);
+  const [autoProxyError, setAutoProxyError] = useState("");
+  const [autoProxyPaste, setAutoProxyPaste] = useState("");
+  const [autoProxyDraft, setAutoProxyDraft] = useState({
+    enabled: true,
+    protocol: "http",
+    host: "",
+    port: "20000",
+    username: "",
+    password: "",
+    region: "JP",
+  });
 
   useEffect(() => writeLocalJson(SMS_PROVIDER_SETTINGS_KEY, smsSettings), [smsSettings]);
   useEffect(() => writeLocalJson(MAIL_REQUEST_SETTINGS_KEY, mailRequestSettings), [mailRequestSettings]);
@@ -312,6 +338,134 @@ function App() {
     refreshEmailPool();
     return () => poolRead.current?.abort();
   }, [token, features.emailChange, refreshEmailPool]);
+
+  const refreshAutoProxy = useCallback(async () => {
+    if (!token || !features.autoProxy) return;
+    try {
+      const data = await apiFetch(token, "/api/auto-proxy");
+      setAutoProxy(data);
+    } catch (requestError) {
+      setAutoProxy((current) => ({ ...current, error: requestError.message }));
+    }
+  }, [token, features.autoProxy]);
+
+  useEffect(() => {
+    if (!token || !features.autoProxy) return;
+    void refreshAutoProxy();
+  }, [token, features.autoProxy, refreshAutoProxy]);
+
+  useEffect(() => {
+    if (!autoProxyOpen) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key === "Escape" && !autoProxyBusy) setAutoProxyOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [autoProxyOpen, autoProxyBusy]);
+
+  function openAutoProxySettings() {
+    setAutoProxyError("");
+    setAutoProxyPaste("");
+    setAutoProxyDraft({
+      enabled: autoProxy.configured ? Boolean(autoProxy.enabled) : true,
+      protocol: autoProxy.protocol || "http",
+      host: autoProxy.host || "",
+      port: String(autoProxy.port || 20000),
+      username: autoProxy.username || "",
+      password: "",
+      region: autoProxy.configured ? (autoProxy.region ?? "") : "JP",
+    });
+    setAutoProxyOpen(true);
+  }
+
+  function apply711ProxyPaste() {
+    const raw = autoProxyPaste.trim();
+    if (!raw) return;
+    setAutoProxyError("");
+    try {
+      let protocol = autoProxyDraft.protocol || "http";
+      let host = "";
+      let port = "20000";
+      let rawUser = "";
+      let password = "";
+      if (/^(?:https?|socks5h?):\/\//i.test(raw)) {
+        const parsed = new URL(raw);
+        protocol = parsed.protocol.replace(/:$/, "").toLowerCase();
+        host = parsed.hostname;
+        port = parsed.port || "20000";
+        rawUser = decodeURIComponent(parsed.username || "");
+        password = decodeURIComponent(parsed.password || "");
+      } else {
+        const parts = raw.split(":");
+        if (parts.length < 4) throw new Error("格式应为 host:port:username:password 或 http://username:password@host:port");
+        host = parts[0].trim();
+        port = parts[1].trim() || "20000";
+        rawUser = parts[2].trim();
+        password = parts.slice(3).join(":").trim();
+      }
+      const regionMatch = /(?:^|-)region-([A-Za-z]{2})(?=-|$)/i.exec(rawUser);
+      const cleanUser = rawUser
+        .replace(/-region-[A-Za-z]{2}(?=-|$)/gi, "")
+        .replace(/-st-[^-]+(?=-|$)/gi, "")
+        .replace(/-city-[^-]+(?=-|$)/gi, "")
+        .replace(/-session-[A-Za-z0-9]+(?=-|$)/gi, "")
+        .replace(/-sessTime-\d+(?=-|$)/gi, "")
+        .replace(/-+$/g, "")
+        .trim();
+      setAutoProxyDraft((current) => ({
+        ...current,
+        protocol: ["http", "https", "socks5", "socks5h"].includes(protocol) ? protocol : "http",
+        host,
+        port,
+        username: cleanUser,
+        password,
+        region: regionMatch ? regionMatch[1].toUpperCase() : (current.region || "JP"),
+      }));
+      setAutoProxyPaste("");
+    } catch (parseError) {
+      setAutoProxyError(parseError.message || "代理字符串解析失败");
+    }
+  }
+
+  async function saveAutoProxySettings(event) {
+    event.preventDefault();
+    setAutoProxyBusy(true);
+    setAutoProxyError("");
+    try {
+      const data = await apiFetch(token, "/api/auto-proxy", {
+        method: "POST",
+        body: JSON.stringify({
+          enabled: Boolean(autoProxyDraft.enabled),
+          protocol: autoProxyDraft.protocol,
+          host: autoProxyDraft.host.trim(),
+          port: autoProxyDraft.port.trim(),
+          username: autoProxyDraft.username.trim(),
+          password: autoProxyDraft.password,
+          region: autoProxyDraft.region.trim(),
+        }),
+      });
+      setAutoProxy(data);
+      setAutoProxyOpen(false);
+    } catch (requestError) {
+      setAutoProxyError(requestError.message);
+    } finally {
+      setAutoProxyBusy(false);
+    }
+  }
+
+  async function clearAutoProxySettings() {
+    setAutoProxyBusy(true);
+    setAutoProxyError("");
+    try {
+      const data = await apiFetch(token, "/api/auto-proxy/clear", { method: "POST" });
+      setAutoProxy(data);
+      setAutoProxyOpen(false);
+    } catch (requestError) {
+      setAutoProxyError(requestError.message);
+    } finally {
+      setAutoProxyBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!token) return;
@@ -1192,29 +1346,43 @@ function App() {
         <div className="provider-toolbar account-proxy-toolbar" aria-label="代理 IP 配置">
           <div className="provider-heading"><Globe2 size={17} /><strong>代理 IP</strong></div>
           <div className="account-proxy-input">
-            <label className="provider-field account-proxy-field" title="支持 http://、https://、socks5:// 和 socks5h://；用户名中包含 -sid- 时会自动轮换会话编号">
+            <label className="provider-field account-proxy-field" title="可选手动覆盖代理；支持 http://、https://、socks5:// 和 socks5h://，用户名包含 -sid- 或 -session- 时自动轮换；留空则使用 711Proxy 自动代理或本地 IP">
               <Globe2 size={15} aria-hidden="true" />
               <input
                 value={accountProxyUrl}
                 onChange={(event) => setAccountProxyUrl(event.target.value)}
-                placeholder="socks5h://用户名:密码@主机:端口"
+                placeholder={autoProxy.enabled && autoProxy.configured ? "留空默认使用 711Proxy 自动代理（可填手动代理覆盖）" : "socks5h://用户名:密码@主机:端口"}
                 spellCheck="false"
                 aria-label="代理 IP 地址"
               />
             </label>
           </div>
-          <span className={`provider-ready ${accountProxyUrl.trim() ? "" : "incomplete"}`}>
-            {accountProxyUrl.trim() ? <Check size={14} /> : <CircleAlert size={14} />}
-            {accountProxyUrl.trim() ? "已配置，按账号检测出口" : "未配置，使用本地 IP"}
+          <span className={`provider-ready ${accountProxyUrl.trim() || (autoProxy.enabled && autoProxy.configured) ? "" : "incomplete"}`}>
+            {accountProxyUrl.trim() || (autoProxy.enabled && autoProxy.configured) ? <Check size={14} /> : <CircleAlert size={14} />}
+            {accountProxyUrl.trim()
+              ? "已配置手动代理，优先使用"
+              : (autoProxy.enabled && autoProxy.configured
+                ? `已启用 711Proxy（${autoProxy.region || "全球"} · 随机 IP）`
+                : "未配置，使用本地 IP")}
           </span>
+          {features.autoProxy && (
+            <button
+              type="button"
+              className="secondary-button provider-settings-button"
+              onClick={openAutoProxySettings}
+              disabled={!token}
+            >
+              <Settings2 size={15} />711Proxy 自动代理
+            </button>
+          )}
           <a
             className="provider-external-link"
-            href="https://invite.zooproxy.com/share/ez2v2jdb7"
+            href="https://docs.711proxy.com/cn/dai-li-chan-pin/dong-tai-zhu-zhai-dai-li-ip/ru-he-shi-yong-nin-de-dong-tai-zhu-zhai-dai-li-ip"
             target="_blank"
             rel="noopener noreferrer"
           >
             <ExternalLink size={13} aria-hidden="true" />
-            点击获取代理 IP
+            711Proxy 文档
           </a>
         </div>
 
@@ -1580,6 +1748,133 @@ function App() {
               <button type="submit" className="primary-button" disabled={mailRequestSettingsSaving || !token}>
                 {mailRequestSettingsSaving ? <LoaderCircle className="spin" size={17} /> : <Check size={17} />}
                 保存配置
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {autoProxyOpen && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !autoProxyBusy) setAutoProxyOpen(false);
+        }}>
+          <form className="batch-dialog sub2api-settings-dialog" onSubmit={saveAutoProxySettings} role="dialog" aria-modal="true" aria-labelledby="auto-proxy-settings-title">
+            <div className="dialog-header">
+              <div>
+                <h2 id="auto-proxy-settings-title">711Proxy 自动代理配置</h2>
+                <span>动态住宅代理 - IP · 默认日本（JP），其他无限制，每次授权自动分配随机 IP</span>
+              </div>
+              <button type="button" className="icon-button" onClick={() => !autoProxyBusy && setAutoProxyOpen(false)} disabled={autoProxyBusy} title="关闭"><X size={18} /></button>
+            </div>
+            <div className="provider-config-grid sub2api-config-grid">
+              <label className="settings-field wide-settings-field sub2api-monitor-toggle">
+                <input
+                  type="checkbox"
+                  checked={Boolean(autoProxyDraft.enabled)}
+                  onChange={(event) => setAutoProxyDraft((current) => ({ ...current, enabled: event.target.checked }))}
+                />
+                <span>
+                  <strong>启用 711Proxy 自动代理</strong>
+                  <small>手动授权、重新授权与后台 401 自动重授权均默认生效；单次授权内固定同一 IP，风控自动换新 IP</small>
+                </span>
+              </label>
+              <label className="settings-field wide-settings-field">
+                <span>快速粘贴 711Proxy 代理字符串（可选）</span>
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <input
+                    type="text"
+                    value={autoProxyPaste}
+                    onChange={(event) => setAutoProxyPaste(event.target.value)}
+                    placeholder="host:port:username:password 或 http://username:password@host:port"
+                    spellCheck="false"
+                    style={{ flex: 1 }}
+                  />
+                  <button type="button" className="secondary-button" onClick={apply711ProxyPaste} disabled={!autoProxyPaste.trim() || autoProxyBusy}>解析填入</button>
+                </div>
+              </label>
+              <label className="settings-field">
+                <span>代理协议</span>
+                <select
+                  value={autoProxyDraft.protocol}
+                  onChange={(event) => setAutoProxyDraft((current) => ({ ...current, protocol: event.target.value }))}
+                >
+                  <option value="http">HTTP（推荐）</option>
+                  <option value="socks5h">SOCKS5H</option>
+                  <option value="socks5">SOCKS5</option>
+                  <option value="https">HTTPS</option>
+                </select>
+              </label>
+              <label className="settings-field">
+                <span>代理端口</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="65535"
+                  value={autoProxyDraft.port}
+                  onChange={(event) => setAutoProxyDraft((current) => ({ ...current, port: event.target.value }))}
+                  placeholder="20000（IP 套餐）/ 10000（GB 套餐）"
+                  required
+                />
+              </label>
+              <label className="settings-field wide-settings-field">
+                <span>代理主机（Proxy Host）</span>
+                <input
+                  type="text"
+                  value={autoProxyDraft.host}
+                  onChange={(event) => setAutoProxyDraft((current) => ({ ...current, host: event.target.value }))}
+                  placeholder="例如 global.711proxy.com 或 as.711proxy.com"
+                  spellCheck="false"
+                  required
+                />
+              </label>
+              <label className="settings-field">
+                <span>子账户用户名</span>
+                <input
+                  type="text"
+                  value={autoProxyDraft.username}
+                  onChange={(event) => setAutoProxyDraft((current) => ({ ...current, username: event.target.value }))}
+                  placeholder="711Proxy 子账户名"
+                  spellCheck="false"
+                  required
+                />
+              </label>
+              <label className="settings-field">
+                <span>国家 / 地区代码</span>
+                <input
+                  type="text"
+                  value={autoProxyDraft.region}
+                  onChange={(event) => setAutoProxyDraft((current) => ({ ...current, region: event.target.value.toUpperCase() }))}
+                  placeholder="默认 JP（留空则全球随机）"
+                  maxLength={2}
+                  spellCheck="false"
+                />
+              </label>
+              <label className="settings-field wide-settings-field">
+                <span>子账户密码</span>
+                <input
+                  type="password"
+                  value={autoProxyDraft.password}
+                  onChange={(event) => setAutoProxyDraft((current) => ({ ...current, password: event.target.value }))}
+                  placeholder={autoProxy.hasPassword ? "已加密保存（留空则保持原密码不变）" : "输入 711Proxy 子账户密码"}
+                  autoComplete="off"
+                  required={!autoProxy.hasPassword}
+                />
+              </label>
+            </div>
+            <div className="dialog-hint">
+              自动拼接 <code>-region-JP-session-&lt;8位随机数字&gt;</code>（其他州/城市无限制）；密码由服务端 AES-256-GCM 加密保存，不写入任务文件或日志。
+            </div>
+            {autoProxyError && <div className="error-banner">{autoProxyError}</div>}
+            <div className="dialog-actions">
+              {autoProxy.configured && (
+                <button type="button" className="danger-button" onClick={clearAutoProxySettings} disabled={autoProxyBusy}>
+                  清除配置
+                </button>
+              )}
+              <button type="button" className="secondary-button" onClick={() => setAutoProxyOpen(false)} disabled={autoProxyBusy}>
+                取消
+              </button>
+              <button type="submit" className="primary-button" disabled={autoProxyBusy}>
+                {autoProxyBusy ? "保存中..." : "保存配置"}
               </button>
             </div>
           </form>
