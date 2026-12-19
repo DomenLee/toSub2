@@ -1146,6 +1146,9 @@ function launchJob(job, options = {}) {
   job.runId = runId;
   job.runMode = mode;
   job.mailOtpRequestedAt = null;
+  if ((mode === "session_only" || mode === "full") && !job.emailChangeRemotePending && !job.pendingNewEmail) {
+    job.emailChangeError = null;
+  }
   const args = mode === "refresh"
     ? [
         PROTOCOL_SCRIPT,

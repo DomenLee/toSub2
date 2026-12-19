@@ -11,6 +11,7 @@ const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "tosub2-web-session-"))
 
 let scenario = "chunked";
 let passwordVerifyCalls = 0;
+let emailOtpValidateCalls = 0;
 let changeEmailEligibilityCalls = 0;
 let changeEmailBeginCalls = 0;
 
@@ -57,6 +58,24 @@ const server = http.createServer(async (req, res) => {
     if (scenario === "no_session") {
       return sendJson(res, 200, { continue_url: `${base}/interstitial-check` });
     }
+    if (scenario === "post_password_email_otp") {
+      return sendJson(res, 200, { continue_url: `${base}/email-verification?auth_page=post-pwd` });
+    }
+    if (scenario === "redirect_email_otp") {
+      return sendJson(res, 200, { continue_url: `${base}/post-login-redirect` });
+    }
+    return sendJson(res, 200, { continue_url: `${base}/web-callback` });
+  }
+  if (req.method === "GET" && url.pathname === "/post-login-redirect") {
+    res.statusCode = 302;
+    res.setHeader("location", `${base}/email-verification?auth_page=redirected`);
+    return res.end();
+  }
+  if (req.method === "GET" && url.pathname === "/email-verification") {
+    return sendText(res, 200, "<html><title>Check your inbox</title><body>Enter the code sent to your email</body></html>", "text/html");
+  }
+  if (req.method === "POST" && url.pathname === "/api/accounts/email-otp/validate") {
+    emailOtpValidateCalls += 1;
     return sendJson(res, 200, { continue_url: `${base}/web-callback` });
   }
   if (req.method === "GET" && url.pathname === "/interstitial-check") {
@@ -240,13 +259,59 @@ try {
   assert.equal(fallbackSaved.proxy_url, "http://fresh-random.example.invalid:8080/");
   assert.ok(fallbackSaved.cookies.some((c) => c.value === "fresh-chunk-zero"));
 
-  console.log("PASS: web session cookie detection, saved session reuse, reauth fallback, and change-email diagnostics");
+  // 7. Post-password /email-verification triggers Email OTP flow and completes session-only login
+  scenario = "post_password_email_otp";
+  passwordVerifyCalls = 0;
+  emailOtpValidateCalls = 0;
+  const postPwdOtpOut = path.join(tempRoot, "post-pwd-otp-session.json");
+  const postPwdOtp = await runProtocol([
+    "--email", "icloud-otp@example.com",
+    "--web-only",
+    "--output-mode", "session",
+    "--out", postPwdOtpOut,
+    "--checkpoint", path.join(tempRoot, "post-pwd-otp.checkpoint.json"),
+    "--chatgpt-base", baseUrl,
+    "--auth-base", baseUrl,
+  ], { CHATGPT_LOGIN_PASSWORD: "local-test-password" }, [
+    { pattern: /Email OTP \(r=resend, q=quit\):/, value: "654321" },
+  ]);
+  assert.equal(postPwdOtp.code, 0, postPwdOtp.output);
+  assert.equal(passwordVerifyCalls, 1);
+  assert.equal(emailOtpValidateCalls, 1);
+  assert.match(postPwdOtp.output, /Post-authentication email verification required/);
+  assert.match(postPwdOtp.output, /\[3\/5\] Email OTP page reached\./);
+  assert.match(postPwdOtp.output, /\[ok\] ChatGPT web session cookie received/);
+  const postPwdSaved = JSON.parse(await fs.readFile(postPwdOtpOut, "utf8"));
+  assert.ok(postPwdSaved.cookies.some((c) => c.name === "__Secure-next-auth.session-token.0"));
+
+  // 8. Redirect landing on /email-verification after password also triggers Email OTP flow
+  scenario = "redirect_email_otp";
+  passwordVerifyCalls = 0;
+  emailOtpValidateCalls = 0;
+  const redirectOtpOut = path.join(tempRoot, "redirect-otp-session.json");
+  const redirectOtp = await runProtocol([
+    "--email", "icloud-redirect@example.com",
+    "--web-only",
+    "--output-mode", "session",
+    "--out", redirectOtpOut,
+    "--checkpoint", path.join(tempRoot, "redirect-otp.checkpoint.json"),
+    "--chatgpt-base", baseUrl,
+    "--auth-base", baseUrl,
+  ], { CHATGPT_LOGIN_PASSWORD: "local-test-password" }, [
+    { pattern: /Email OTP \(r=resend, q=quit\):/, value: "654321" },
+  ]);
+  assert.equal(redirectOtp.code, 0, redirectOtp.output);
+  assert.equal(passwordVerifyCalls, 1);
+  assert.equal(emailOtpValidateCalls, 1);
+  assert.match(redirectOtp.output, /\[ok\] Saved web session:/);
+
+  console.log("PASS: web session cookie detection, saved session reuse, reauth fallback, post-auth email OTP, and change-email diagnostics");
 } finally {
   server.close();
   await fs.rm(tempRoot, { recursive: true, force: true });
 }
 
-function runProtocol(args, extraEnv = {}) {
+function runProtocol(args, extraEnv = {}, inputSteps = []) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(projectRoot, "src", "protocol-login.mjs"), ...args], {
       cwd: projectRoot,
@@ -262,14 +327,26 @@ function runProtocol(args, extraEnv = {}) {
         CHATGPT_NEW_MAIL_REQUEST_BODY: "",
         ...extraEnv,
       },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
     let output = "";
+    let stepIndex = 0;
+    let interactionTail = "";
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => { output += chunk; });
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+      interactionTail = `${interactionTail}${chunk}`.slice(-4_000);
+      const step = inputSteps[stepIndex];
+      if (step?.pattern.test(interactionTail)) {
+        child.stdin.write(`${step.value}\n`);
+        stepIndex += 1;
+        interactionTail = "";
+      }
+    });
     child.stderr.on("data", (chunk) => { output += chunk; });
+    if (inputSteps.length === 0) child.stdin.end();
     child.once("error", reject);
     child.once("close", (code, signal) => resolve({ code: code ?? 1, signal, output }));
   });

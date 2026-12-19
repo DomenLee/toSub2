@@ -1384,25 +1384,40 @@ async function loginChatgptWeb(client, { chatgptBase, authBase, email, rl, passw
     throw new Error(`UNEXPECTED_LOGIN_PAGE: Expected password or email verification, received ${pathname}`);
   }
 
-  const mfaRequired = isMfaChallengePayload(authenticated);
-  authenticated = await completeTotpMfaIfNeeded(client, {
+  let postAuth = await advancePostAuthSteps(client, {
     authBase,
     rl,
     deviceId,
-    payload: authenticated,
     totpSecret,
+    payload: authenticated,
     referer: authPage.finalUrl,
   });
-  authenticated = await completeAccountProfileIfNeeded(client, {
-    authBase,
-    deviceId,
-    payload: authenticated,
-  });
-  authenticated = await selectChatgptLoginWorkspaceIfNeeded(client, {
-    authBase,
-    payload: authenticated,
-  });
-  const callback = await continueFlow(client, authenticated);
+  authenticated = postAuth.payload;
+  let mfaRequired = postAuth.mfaRequired;
+  let callback = await continueFlow(client, authenticated);
+  if (callback?.finalUrl && isEmailVerificationPage(callback.finalUrl) && !client.jar.hasChatgptSession()) {
+    const requestStartedAt = new Date().toISOString();
+    console.log("[web] Post-authentication email verification required.");
+    console.log(`[email-otp-requested-at] ${requestStartedAt}`);
+    console.log("[3/5] Email OTP page reached. Enter code, or type r to resend.");
+    authenticated = await verifyEmailOtp(client, {
+      authBase,
+      rl,
+      deviceId,
+      referer: callback.finalUrl,
+    });
+    postAuth = await advancePostAuthSteps(client, {
+      authBase,
+      rl,
+      deviceId,
+      totpSecret,
+      payload: authenticated,
+      referer: callback.finalUrl,
+    });
+    authenticated = postAuth.payload;
+    mfaRequired = mfaRequired || postAuth.mfaRequired;
+    callback = await continueFlow(client, authenticated);
+  }
   if (!client.jar.hasChatgptSession()) {
     if (callback?.finalUrl) {
       console.log(`[warn] Web login did not establish a ChatGPT session cookie; landed on ${safeUrl(callback.finalUrl)}`);
@@ -1419,6 +1434,85 @@ async function loginChatgptWeb(client, { chatgptBase, authBase, email, rl, passw
     loginMethod,
     mfaVerified: mfaRequired,
   };
+}
+
+async function advancePostAuthSteps(client, { authBase, rl, deviceId, totpSecret, payload, referer }) {
+  let current = payload;
+  let mfaRequired = false;
+  let stepReferer = referer;
+  for (let step = 0; step < 6; step += 1) {
+    if (isMfaChallengePayload(current)) {
+      mfaRequired = true;
+      current = await completeTotpMfaIfNeeded(client, {
+        authBase,
+        rl,
+        deviceId,
+        payload: current,
+        totpSecret,
+        referer: stepReferer,
+      });
+      stepReferer = getContinueUrl(current) || stepReferer;
+      continue;
+    }
+    if (isEmailVerificationPayload(current)) {
+      current = await completeEmailVerificationIfNeeded(client, {
+        authBase,
+        rl,
+        deviceId,
+        payload: current,
+        referer: stepReferer,
+      });
+      stepReferer = getContinueUrl(current) || stepReferer;
+      continue;
+    }
+    if (isAccountProfileRequired(current)) {
+      current = await completeAccountProfileIfNeeded(client, {
+        authBase,
+        deviceId,
+        payload: current,
+      });
+      stepReferer = getContinueUrl(current) || stepReferer;
+      continue;
+    }
+    if (isWorkspaceSelectionPayload(current)) {
+      const next = await selectChatgptLoginWorkspaceIfNeeded(client, {
+        authBase,
+        payload: current,
+      });
+      if (next === current) break;
+      current = next;
+      stepReferer = getContinueUrl(current) || stepReferer;
+      continue;
+    }
+    break;
+  }
+  return { payload: current, mfaRequired };
+}
+
+function isEmailVerificationPayload(payload) {
+  const pageType = String(payload?.page?.type || "").toLowerCase();
+  if (pageType === "email_otp_verification" || pageType === "email_verification") return true;
+  return isEmailVerificationPage(getContinueUrl(payload));
+}
+
+async function completeEmailVerificationIfNeeded(client, { authBase, rl, deviceId, payload, referer }) {
+  if (!isEmailVerificationPayload(payload)) return payload;
+  const verifyUrl = getContinueUrl(payload) || `${authBase}/email-verification`;
+  const requestStartedAt = new Date().toISOString();
+  let verifyReferer = verifyUrl;
+  try {
+    const page = await client.follow(verifyUrl, { referer });
+    if (page?.finalUrl) verifyReferer = page.finalUrl;
+  } catch {}
+  console.log("[web] Post-authentication email verification required.");
+  console.log(`[email-otp-requested-at] ${requestStartedAt}`);
+  console.log("[3/5] Email OTP page reached. Enter code, or type r to resend.");
+  return verifyEmailOtp(client, {
+    authBase,
+    rl,
+    deviceId,
+    referer: verifyReferer,
+  });
 }
 
 async function requestPasswordLogin(client, { authBase, referer }) {
