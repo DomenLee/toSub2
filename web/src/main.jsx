@@ -1237,6 +1237,15 @@ function App() {
             setScreen("overview");
             requestAnimationFrame(() => syncSection.current?.focus());
           }} title={accountIssueCount ? `查看 ${accountIssueCount} 个待处理账号` : "查看同步状态"}>自动同步{accountIssueCount > 0 && <b>{accountIssueCount}</b>}</button>}
+          {features.autoProxy && <button
+            type="button"
+            className={`sync-entry proxy-entry ${autoProxy.enabled && autoProxy.configured ? "" : "inactive"}`}
+            onClick={openAutoProxySettings}
+            disabled={!token}
+            title={autoProxy.enabled && autoProxy.configured ? `已启用 711Proxy 自动代理（${autoProxy.region || "全球"} · 每次授权随机 IP）` : "配置 711Proxy 自动代理"}
+          >
+            {autoProxy.enabled && autoProxy.configured ? `自动代理 · ${autoProxy.region || "全球"}` : "自动代理"}
+          </button>}
         </div>
         <nav className="journal-nav" aria-label="工作台">{Object.entries(pages).filter(([key]) => {
           if (key === "smsPool") return features.smsCdkPool;

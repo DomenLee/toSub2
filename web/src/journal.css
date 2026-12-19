@@ -583,6 +583,7 @@
 }
 .sync-entry { white-space: nowrap; }
 .sync-entry b { background: #fcf0ed; color: #a24e40; border-radius: 10px; padding: 1px 6px; }
+.sync-entry.proxy-entry.inactive::before { background: #b5b5b5; }
 .account-summary-grid strong { font-size: 22px; }
 .account-summary-grid strong.metric-unknown { color: #81868f; font-size: 15px; font-weight: 500; }
 @media (max-width: 760px) {
