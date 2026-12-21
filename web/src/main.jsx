@@ -1004,10 +1004,25 @@ function App() {
           ...(showPool ? batchPool : {}),
         }),
       });
+      const createdCount = Number(data.created || 0);
+      const updatedCount = Number(data.updated || 0);
+      const returnedJobs = Array.isArray(data.jobs) ? data.jobs : [];
       setPage(1);
-      setJobs((current) => mergeJobs(data.jobs, current));
+      setJobs((current) => mergeJobs(returnedJobs, current));
       setScreen("tasks");
-      setFilters({ query: "", range: "all", status: "" });
+      if (createdCount === 0 && updatedCount > 0 && returnedJobs.length === 1) {
+        setFilters({ query: returnedJobs[0].email, range: "all", status: "", category: "all", batchKey: "" });
+        setUploadNotice(`账号 ${returnedJobs[0].email} 已存在，已沿用原任务并为你定位（如需重跑请点击重新授权或强制重新登录）`);
+      } else if (createdCount === 0 && updatedCount > 0) {
+        setFilters({ query: "", range: "all", status: "", category: "all", batchKey: "" });
+        setEmailFilter(returnedJobs.map((item) => item.email));
+        setUploadNotice(`本次提交的 ${updatedCount} 个账号均已存在，已筛选展示原任务（未重复创建）`);
+      } else {
+        setFilters({ query: "", range: "all", status: "", category: "all", batchKey: "" });
+        if (updatedCount > 0) {
+          setUploadNotice(`已新增 ${createdCount} 个任务，${updatedCount} 个已有账号已沿用原任务`);
+        }
+      }
       setBatchText("");
       setBatchSkipPool(false);
       setBatchSessionOnly(false);
