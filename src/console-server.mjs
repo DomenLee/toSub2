@@ -107,6 +107,53 @@ const emailPool = createEmailPool({ filePath: path.join(OUTPUT_ROOT, "email-pool
 const smsPool = createSmsPool({ filePath: path.join(OUTPUT_ROOT, "sms-pool.enc"), claimsDirectory: path.join(OUTPUT_ROOT, "sms-cards") });
 const autoProxy = createAutoProxyStore({ filePath: path.join(OUTPUT_ROOT, "auto-proxy.enc") });
 const consoleToken = crypto.randomBytes(24).toString("base64url");
+const INACTIVE_JOB_STATUSES = new Set(["queued", "completed", "failed", "reauth_required", "resume_available", "canceled"]);
+let externalBlockedJobIdsProvider = null;
+
+function getExternalBlockedJobIds() {
+  if (typeof externalBlockedJobIdsProvider !== "function") return new Set();
+  try {
+    const ids = externalBlockedJobIdsProvider();
+    return ids instanceof Set ? ids : new Set(Array.isArray(ids) ? ids : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function jobSortTimestamp(job) {
+  return Date.parse(job.lastOperationAt || job.createdAt) || 0;
+}
+
+function jobBatchKeyOf(job) {
+  if (!job?.skipPool && !job?.sessionOnly) return "";
+  if (typeof job.localBatchId === "string" && job.localBatchId) return job.localBatchId;
+  if (Number.isInteger(job.localBatchColor) && job.localBatchColor >= 0 && job.localBatchColor < LOCAL_BATCH_COLOR_COUNT) {
+    return `color-${job.localBatchColor}`;
+  }
+  return "";
+}
+
+function computeRecentBatchGroups(rows, limit = LOCAL_BATCH_COLOR_COUNT) {
+  const map = new Map();
+  for (const job of rows) {
+    const key = jobBatchKeyOf(job);
+    if (!key) continue;
+    const color = Number.isInteger(job.localBatchColor) && job.localBatchColor >= 0 && job.localBatchColor < LOCAL_BATCH_COLOR_COUNT
+      ? job.localBatchColor
+      : 0;
+    const created = Date.parse(job.createdAt) || 0;
+    let group = map.get(key);
+    if (!group) {
+      group = { key, color, count: 0, latestAt: created, jobIds: [] };
+      map.set(key, group);
+    }
+    group.count += 1;
+    group.jobIds.push(job.id);
+    if (created > group.latestAt) group.latestAt = created;
+  }
+  return [...map.values()].sort((a, b) => b.latestAt - a.latestAt).slice(0, limit);
+}
+
 const jobs = new Map();
 const deletedJobIds = new Set();
 const customSmsPoolPositions = new Map();
@@ -377,14 +424,35 @@ async function handleApi(req, res, requestUrl) {
 
   if (req.method === "GET" && requestUrl.pathname === "/api/jobs") {
     const requestedPage = Math.max(1, Number.parseInt(requestUrl.searchParams.get("page") || "1", 10) || 1);
-    await sendJobsPage(res, requestedPage);
+    const idsParam = requestUrl.searchParams.get("ids");
+    await sendJobsPage(res, requestedPage, {
+      query: requestUrl.searchParams.get("query") || "",
+      range: requestUrl.searchParams.get("range") || "all",
+      status: requestUrl.searchParams.get("status") || "",
+      category: requestUrl.searchParams.get("category") || "all",
+      batchKey: requestUrl.searchParams.get("batchKey") || "",
+      ids: idsParam ? idsParam.split(",").map((v) => v.trim()).filter(Boolean).slice(0, 200) : null,
+    });
     return;
   }
 
   if (req.method === "POST" && requestUrl.pathname === "/api/jobs/query") {
     const body = await readJson(req);
     const requestedPage = Math.max(1, Number.parseInt(body.page || "1", 10) || 1);
-    await sendJobsPage(res, requestedPage, normalizeEmailFilter(body.emails));
+    const hasFilterFields = ["query", "range", "status", "category", "batchKey", "ids", "blockedIds"].some((key) => Object.hasOwn(body, key));
+    const emailFilter = Object.hasOwn(body, "emails") && (Array.isArray(body.emails) && body.emails.length > 0 || !hasFilterFields)
+      ? normalizeEmailFilter(body.emails)
+      : null;
+    await sendJobsPage(res, requestedPage, {
+      emailFilter,
+      query: typeof body.query === "string" ? body.query : "",
+      range: typeof body.range === "string" ? body.range : "all",
+      status: typeof body.status === "string" ? body.status : "",
+      category: typeof body.category === "string" ? body.category : "all",
+      batchKey: typeof body.batchKey === "string" ? body.batchKey : "",
+      ids: Array.isArray(body.ids) ? body.ids.map((v) => String(v || "").trim()).filter(Boolean).slice(0, 200) : null,
+      blockedIds: Array.isArray(body.blockedIds) ? body.blockedIds.map((v) => String(v || "").trim()).filter(Boolean) : null,
+    });
     return;
   }
 
@@ -869,28 +937,76 @@ async function handleApi(req, res, requestUrl) {
   sendJson(res, 405, { error: "Method not allowed" });
 }
 
-async function sendJobsPage(res, requestedPage, emailFilter = null) {
+async function sendJobsPage(res, requestedPage, options = {}) {
   await syncCompletedOutputs();
-  const allJobs = listUniqueJobs();
+  const normalizedOptions = Array.isArray(options) ? { emailFilter: options } : (options || {});
+  const emailFilter = normalizedOptions.emailFilter || null;
+  const search = String(normalizedOptions.query || "").trim().toLowerCase();
+  const range = String(normalizedOptions.range || "all");
+  const status = String(normalizedOptions.status || "");
+  const category = String(normalizedOptions.category || "all");
+  const batchKey = String(normalizedOptions.batchKey || "");
+  const idSet = normalizedOptions.ids?.length ? new Set(normalizedOptions.ids) : null;
+
+  const allJobs = listUniqueJobs().sort((a, b) => jobSortTimestamp(b) - jobSortTimestamp(a));
+  const blockedSet = getExternalBlockedJobIds();
+  if (normalizedOptions.blockedIds?.length) {
+    for (const id of normalizedOptions.blockedIds) blockedSet.add(id);
+  }
+  for (const job of allJobs) {
+    if (job.autoRepairBlocked) blockedSet.add(job.id);
+  }
+
   const emailSet = emailFilter?.length ? new Set(emailFilter) : null;
-  const visibleJobs = emailSet
-    ? allJobs.filter((job) => emailSet.has(job.email.toLowerCase()))
-    : allJobs;
+  const day = 86_400_000;
+  const offset = 8 * 3_600_000;
+  const today = Math.floor((Date.now() + offset) / day) * day - offset;
+  const since = range === "today" ? today : range === "week" ? today - 6 * day : 0;
+
+  const visibleJobs = allJobs.filter((job) => {
+    if (idSet && !idSet.has(job.id)) return false;
+    if (emailSet && !emailSet.has(job.email.toLowerCase())) return false;
+    const isLocal = Boolean(job.skipPool || job.sessionOnly);
+    if (category === "pool" && isLocal) return false;
+    if (category === "local" && !isLocal) return false;
+    if (batchKey && jobBatchKeyOf(job) !== batchKey) return false;
+    if (search && ![job.email, job.id].some((value) => String(value || "").toLowerCase().includes(search))) return false;
+    if (status === "blocked") {
+      if (!blockedSet.has(job.id)) return false;
+    } else if (status === "active") {
+      if (INACTIVE_JOB_STATUSES.has(job.status) || isWaitingForManualEmail(job)) return false;
+    } else if (status && job.status !== status) {
+      return false;
+    }
+    if (since > 0 && jobSortTimestamp(job) < since) return false;
+    return true;
+  });
+
+  const poolCount = allJobs.filter((job) => !(job.skipPool || job.sessionOnly)).length;
+  const blockedJobIds = allJobs.filter((job) => blockedSet.has(job.id)).map((job) => job.id);
   const total = visibleJobs.length;
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const page = Math.min(requestedPage, totalPages);
+  const totalPages = idSet ? 1 : Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const page = idSet ? 1 : Math.min(requestedPage, totalPages);
   const start = (page - 1) * PAGE_SIZE;
+  const pageJobs = idSet ? visibleJobs : visibleJobs.slice(start, start + PAGE_SIZE);
+  const hasFilter = Boolean(emailSet || idSet || search || status || batchKey || range !== "all" || category !== "all");
+
   sendJson(res, 200, {
-    jobs: visibleJobs.slice(start, start + PAGE_SIZE).map(publicJob),
-    selection: visibleJobs.map(publicSelectionJob),
+    serverFiltered: true,
+    jobs: pageJobs.map(publicJob),
+    selection: (emailSet ? visibleJobs : allJobs).map(publicSelectionJob),
     pagination: { page, pageSize: PAGE_SIZE, total, totalPages, totalAll: allJobs.length },
-    filter: { active: Boolean(emailSet), requested: emailFilter?.length || 0, matched: total },
+    filter: { active: hasFilter, requested: emailFilter?.length || 0, matched: total },
     stats: {
       active: allJobs.filter(occupiesActiveSlot).length,
       waiting: allJobs.filter(isWaitingForManualEmail).length,
       queued: allJobs.filter((job) => job.status === "queued").length,
       completed: allJobs.filter((job) => job.status === "completed").length,
+      failed: allJobs.filter((job) => job.status === "failed").length,
     },
+    categories: { all: allJobs.length, pool: poolCount, local: allJobs.length - poolCount },
+    batchGroups: computeRecentBatchGroups(allJobs),
+    blocked: { count: blockedJobIds.length, jobIds: blockedJobIds },
   });
 }
 
@@ -4375,6 +4491,12 @@ function publicSelectionJob(job) {
     id: job.id,
     email: job.email,
     status: job.status,
+    skipPool: Boolean(job.skipPool),
+    sessionOnly: Boolean(job.sessionOnly),
+    sessionReady: Boolean(job.sessionReady),
+    autoRepairBlocked: Boolean(job.autoRepairBlocked),
+    createdAt: job.createdAt,
+    lastOperationAt: job.lastOperationAt || job.createdAt,
     canDownload: Boolean(job.resultSaved),
     canRetry: ["failed", "canceled", "reauth_required", "resume_available"].includes(job.status),
     canRegenerate: job.status === "completed" && job.resultSaved,

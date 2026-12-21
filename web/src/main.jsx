@@ -209,10 +209,24 @@ function App() {
   const [batchAction, setBatchAction] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const filteredRows = useMemo(() => journalRows(allRows, filters, linkedAccountDetails), [allRows, filters, linkedAccountDetails]);
-  const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize));
+  const [serverFiltered, setServerFiltered] = useState(false);
+  const [serverTotalPages, setServerTotalPages] = useState(1);
+  const [serverCategories, setServerCategories] = useState(null);
+  const [serverBatchGroups, setServerBatchGroups] = useState(null);
+  const [serverBlocked, setServerBlocked] = useState(null);
+  const [overviewIssueJobs, setOverviewIssueJobs] = useState([]);
+  const filteredRows = useMemo(
+    () => (serverFiltered ? allRows : journalRows(allRows, filters, linkedAccountDetails)),
+    [serverFiltered, allRows, filters, linkedAccountDetails],
+  );
+  const totalPages = serverFiltered
+    ? Math.max(1, serverTotalPages)
+    : Math.max(1, Math.ceil(filteredRows.length / pageSize));
   const currentPage = Math.min(page, totalPages);
-  const jobs = useMemo(() => filteredRows.slice((currentPage - 1) * pageSize, currentPage * pageSize), [filteredRows, currentPage, pageSize]);
+  const jobs = useMemo(
+    () => (serverFiltered ? allRows : filteredRows.slice((currentPage - 1) * pageSize, currentPage * pageSize)),
+    [serverFiltered, allRows, filteredRows, currentPage, pageSize],
+  );
   const visibleIds = useRef(new Set());
   useEffect(() => { visibleIds.current = new Set(jobs.map(job => job.id)); }, [jobs]);
   const [stats, setStats] = useState({ active: 0, queued: 0, completed: 0 });
@@ -521,32 +535,44 @@ function App() {
     let stopped = false;
     let timer;
     const controller = new AbortController();
-    const cache = new Map();
-    const readPage = page => emailFilter.length
-      ? apiFetch(token, "/api/jobs/query", { method: "POST", body: JSON.stringify({ page, emails: emailFilter }), signal: controller.signal })
-      : apiFetch(token, `/api/jobs?page=${page}`, { signal: controller.signal });
+    const queryText = filters.query.trim();
+    const params = new URLSearchParams();
+    params.set("page", String(page));
+    if (queryText) params.set("query", queryText);
+    if (filters.range && filters.range !== "all") params.set("range", filters.range);
+    if (filters.status) params.set("status", filters.status);
+    if (filters.category && filters.category !== "all") params.set("category", filters.category);
+    if (filters.batchKey) params.set("batchKey", filters.batchKey);
+    const readCurrentPage = () => emailFilter.length
+      ? apiFetch(token, "/api/jobs/query", {
+          method: "POST",
+          body: JSON.stringify({
+            page,
+            emails: emailFilter,
+            query: queryText,
+            range: filters.range,
+            status: filters.status,
+            category: filters.category,
+            batchKey: filters.batchKey,
+          }),
+          signal: controller.signal,
+        })
+      : apiFetch(token, `/api/jobs?${params.toString()}`, { signal: controller.signal });
     const poll = async () => {
       try {
-        const data = await readPage(1);
-        const index = data.selection || data.jobs;
-        const size = data.pagination?.pageSize || 20;
-        const rows = [...data.jobs];
-        // The selection index has no timestamps. Reuse inactive pages while
-        // keeping visible rows and changed index entries on the normal poll.
-        for (let n = 2; n <= (data.pagination?.totalPages || 1); n++) {
-          const entries = index.slice((n - 1) * size, n * size);
-          const key = entries.map(job => job.id + ":" + job.status).join(",");
-          let entry = cache.get(n);
-          if (!entry || entry.key !== key || entries.some(job => visibleIds.current.has(job.id)) || Date.now() - entry.at > 30_000) {
-            entry = { key, rows: (await readPage(n)).jobs, at: Date.now() };
-            cache.set(n, entry);
-          }
-          rows.push(...entry.rows);
-        }
+        const data = await readCurrentPage();
         if (!stopped) {
-          setJobs([...new Map(rows.map(job => [job.id, job])).values()]);
+          const isServerFiltered = data.serverFiltered === true;
+          const index = data.selection || data.jobs || [];
+          const size = data.pagination?.pageSize || 20;
+          setServerFiltered(isServerFiltered);
+          setJobs(Array.isArray(data.jobs) ? data.jobs : []);
           setJobSelectionIndex(index);
           setPageSize(size);
+          setServerTotalPages(Math.max(1, Number(data.pagination?.totalPages || 1)));
+          setServerCategories(data.categories || null);
+          setServerBatchGroups(Array.isArray(data.batchGroups) ? data.batchGroups : null);
+          setServerBlocked(data.blocked || null);
           setStats(data.stats || { active: 0, queued: 0, completed: 0 });
           setHasJobSnapshot(true);
           setJobReadError("");
@@ -563,7 +589,7 @@ function App() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [token, emailFilter]);
+  }, [token, emailFilter, page, filters.query, filters.range, filters.status, filters.category, filters.batchKey]);
 
   useEffect(() => {
     if (!token || !features.sub2apiMonitor) return undefined;
@@ -589,11 +615,49 @@ function App() {
   const linkedAccountIdKey = useMemo(() => jobSelectionIndex.map((job) => job.id).join(","), [jobSelectionIndex]);
   const linkedAccountStateKey = useMemo(() => jobSelectionIndex.map((job) => `${job.id}:${job.status}:${job.skipPool ? 1 : 0}`).join(","), [jobSelectionIndex]);
   const refreshLinkedAccounts = useCallback(() => setLinkedAccountRevision((current) => current + 1), []);
-  const issueRows = useMemo(() => journalRows(
-    allRows.filter(job => accountState(job, linkedAccountDetails[job.id]).attention),
-    { query: "", range: "all", status: "" }
-  ), [allRows, linkedAccountDetails]);
-  const accountIssueCount = issueRows.length;
+  const attentionJobIds = useMemo(() => {
+    const source = serverFiltered ? jobSelectionIndex : allRows;
+    return source
+      .filter((job) => accountState(job, linkedAccountDetails[job.id]).attention)
+      .map((job) => job.id);
+  }, [serverFiltered, jobSelectionIndex, allRows, linkedAccountDetails]);
+  const attentionJobIdsKey = useMemo(() => attentionJobIds.join(","), [attentionJobIds]);
+
+  useEffect(() => {
+    if (!token || !serverFiltered || screen !== "overview") return undefined;
+    if (!attentionJobIds.length) {
+      setOverviewIssueJobs([]);
+      return undefined;
+    }
+    const controller = new AbortController();
+    let stopped = false;
+    void apiFetch(token, "/api/jobs/query", {
+      method: "POST",
+      body: JSON.stringify({ ids: attentionJobIds }),
+      signal: controller.signal,
+    }).then((data) => {
+      if (!stopped && Array.isArray(data.jobs)) setOverviewIssueJobs(data.jobs);
+    }).catch(() => {});
+    return () => {
+      stopped = true;
+      controller.abort();
+    };
+  }, [token, serverFiltered, screen, attentionJobIdsKey, linkedAccountRevision]);
+
+  const issueRows = useMemo(() => {
+    if (serverFiltered) {
+      const byId = new Map();
+      for (const job of overviewIssueJobs) byId.set(job.id, job);
+      for (const job of allRows) if (!byId.has(job.id)) byId.set(job.id, job);
+      const matched = attentionJobIds.map((id) => byId.get(id)).filter(Boolean);
+      return journalRows(matched, { query: "", range: "all", status: "" });
+    }
+    return journalRows(
+      allRows.filter(job => accountState(job, linkedAccountDetails[job.id]).attention),
+      { query: "", range: "all", status: "" },
+    );
+  }, [serverFiltered, overviewIssueJobs, allRows, attentionJobIds, linkedAccountDetails]);
+  const accountIssueCount = serverFiltered ? attentionJobIds.length : issueRows.length;
   const smsProviderDefinitions = Array.isArray(features.smsProviders) ? features.smsProviders : [];
   const activeSmsProvider = useMemo(
     () => resolveSmsProvider(smsProviderDefinitions, smsSettings),
@@ -1245,10 +1309,14 @@ function App() {
   }
 
   const categoryCounts = useMemo(() => {
+    if (serverFiltered && serverCategories) return serverCategories;
     const pool = allRows.filter((job) => accountCategory(job) === "pool").length;
     return { all: allRows.length, pool, local: allRows.length - pool };
-  }, [allRows]);
-  const batchGroups = useMemo(() => recentBatchGroups(allRows), [allRows]);
+  }, [serverFiltered, serverCategories, allRows]);
+  const batchGroups = useMemo(
+    () => (serverFiltered && serverBatchGroups ? serverBatchGroups : recentBatchGroups(allRows)),
+    [serverFiltered, serverBatchGroups, allRows],
+  );
   useEffect(() => {
     if (filters.batchKey && !batchGroups.some((group) => group.key === filters.batchKey)) {
       setFilters((current) => ({ ...current, batchKey: "" }));
@@ -1258,13 +1326,17 @@ function App() {
     setSelectedJobIds(new Set(group.jobIds));
     setBulkActionsOpen(true);
   }
-  const blockedJobs = useMemo(
-    () => allRows.filter((job) => isBlockedJob(job, linkedAccountDetails[job.id])),
-    [allRows, linkedAccountDetails],
-  );
+  const blockedJobIds = useMemo(() => {
+    const ids = new Set(serverFiltered && Array.isArray(serverBlocked?.jobIds) ? serverBlocked.jobIds : []);
+    const source = serverFiltered ? jobSelectionIndex : allRows;
+    for (const job of source) {
+      if (isBlockedJob(job, linkedAccountDetails[job.id])) ids.add(job.id);
+    }
+    return [...ids];
+  }, [serverFiltered, serverBlocked, jobSelectionIndex, allRows, linkedAccountDetails]);
   function selectAllBlockedJobs() {
-    if (!blockedJobs.length) return;
-    setSelectedJobIds(new Set(blockedJobs.map((job) => job.id)));
+    if (!blockedJobIds.length) return;
+    setSelectedJobIds(new Set(blockedJobIds));
     setBulkActionsOpen(true);
   }
   const snapshotStatus = jobReadError ? "任务列表暂时不可用" : "正在读取任务列表…";
@@ -1467,7 +1539,7 @@ function App() {
               onSelectGroup={features.bulkActions ? selectBatchGroup : undefined}
             />
           )}
-          {blockedJobs.length > 0 && (
+          {blockedJobIds.length > 0 && (
             <div className="blocked-cleanup-bar" role="region" aria-label="已封禁账号快捷筛选与清理">
               <button
                 type="button"
@@ -1477,12 +1549,12 @@ function App() {
               >
                 <Ban size={13} aria-hidden="true" />
                 <span>已封禁 / 待清理</span>
-                <span className="tab-count">{blockedJobs.length}</span>
+                <span className="tab-count">{blockedJobIds.length}</span>
               </button>
               {filters.status === "blocked" && features.bulkActions && (
                 <button type="button" className="blocked-select-all" onClick={selectAllBlockedJobs}>
                   <Check size={13} aria-hidden="true" />
-                  全选待清理（{blockedJobs.length}）
+                  全选待清理（{blockedJobIds.length}）
                 </button>
               )}
               <span className="blocked-cleanup-hint">选中后可点击“批量删除”，按需勾选联动清理 Sub2API 关联账号</span>
@@ -2864,28 +2936,28 @@ function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded,
             )}
           </div>
         )}
-        {inputError && <div className="row-error" role="alert">{inputError}</div>}
+        {inputError && <div className="row-error" role="alert"><CircleAlert size={13} aria-hidden="true" /><span>{inputError}</span></div>}
         {job.lastError && job.status !== "completed" && !isRunning && !isQueued && extractResponseMessage(job.lastError) !== String(job.prompt || "").trim() && (
-          <div className="row-error">{extractResponseMessage(job.lastError)}</div>
+          <div className="row-error"><CircleAlert size={13} aria-hidden="true" /><span>{extractResponseMessage(job.lastError)}</span></div>
         )}
         {job.autoRepairBlocked && !isRunning && !isQueued && (
-          <div className="row-error">号池监控已永久跳过：{extractResponseMessage(job.autoRepairBlockedReason || "账号已不可用")}</div>
+          <div className="row-error"><CircleAlert size={13} aria-hidden="true" /><span>号池监控已永久跳过：{extractResponseMessage(job.autoRepairBlockedReason || "账号已不可用")}</span></div>
         )}
         {job.autoRetryPaused && job.status !== "completed" && !isRunning && !isQueued && !String(job.prompt || "").includes("不再自动重试") && (
-          <div className="row-error">{job.email} 已转人工处理，后续不再自动重试；请提交邮箱验证码，或手动重新授权。</div>
+          <div className="row-error"><CircleAlert size={13} aria-hidden="true" /><span>{job.email} 已转人工处理，后续不再自动重试；请提交邮箱验证码，或手动重新授权。</span></div>
         )}
         {job.totpSetupError && !isRunning && !isQueued && (
-          <div className="row-error">2FA：{extractResponseMessage(job.totpSetupError)}</div>
+          <div className="row-error"><CircleAlert size={13} aria-hidden="true" /><span>2FA：{extractResponseMessage(job.totpSetupError)}</span></div>
         )}
         {job.passwordAddError && !isRunning && !isQueued && (
-          <div className="row-error">添加密码：{extractResponseMessage(job.passwordAddError)}</div>
+          <div className="row-error"><CircleAlert size={13} aria-hidden="true" /><span>添加密码：{extractResponseMessage(job.passwordAddError)}</span></div>
         )}
         {job.emailChangeError && !isRunning && !isQueued && (
-          <div className="row-error" role={job.status === "change_email_otp" ? "alert" : undefined}>换绑邮箱：{extractResponseMessage(job.emailChangeError)}</div>
+          <div className="row-error" role={job.status === "change_email_otp" ? "alert" : undefined}><CircleAlert size={13} aria-hidden="true" /><span>换绑邮箱：{extractResponseMessage(job.emailChangeError)}</span></div>
         )}
         {job.emailChangeReviewAt && <EmailChangeWait key={job.emailChangeReviewAt} until={job.emailChangeReviewAt} />}
         {job.pendingNewEmail && <div className="phone-target"><Mail size={13} />正在换绑到：<strong>{job.pendingNewEmail}</strong></div>}
-        {job.mailApiError && job.status === "email_otp" && <div className="mail-error">{job.mailApiError}</div>}
+        {job.mailApiError && job.status === "email_otp" && <div className="mail-error"><CircleAlert size={13} aria-hidden="true" /><span>{job.mailApiError}</span></div>}
         {job.currentPhone && ["working", "phone", "phone_otp"].includes(job.status) && (
           <div className="phone-target">
             <Smartphone size={13} />当前手机号：<strong>{job.currentPhone}</strong>

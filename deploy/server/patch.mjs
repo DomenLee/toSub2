@@ -37,7 +37,8 @@ await replace("src/console-server.mjs", `const vite = await createViteServer({
   }),
 });
 accountSync.start();
-accountRepair.start();`);
+accountRepair.start();
+externalBlockedJobIdsProvider = () => new Set(accountRepair.status().items.filter((item) => item.status === "blocked").map((item) => item.id));`);
 await replace("src/console-server.mjs", "    enforceUtf8ContentType(res);", "    if (!await authorize(req, res)) return;\n    enforceUtf8ContentType(res);");
 await replace("src/console-server.mjs", 'const consoleToken = crypto.randomBytes(24).toString("base64url");', '');
 await replace("src/console-server.mjs", "      token: consoleToken,", "      token: req.consoleSession.token,");

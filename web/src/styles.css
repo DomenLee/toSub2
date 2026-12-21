@@ -648,13 +648,41 @@ tbody tr:last-child td { border-bottom: 0; }
 
 .step-cell { padding-top: 10px; padding-bottom: 10px; }
 .prompt-line { color: #44504c; font-size: 12px; }
-.row-error { margin-top: 5px; color: var(--danger); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
-.mail-error { margin-top: 5px; color: var(--amber); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.row-error,
+.phone-error {
+  margin-top: 6px;
+  padding: 5px 8px;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  border-radius: 6px;
+  border-left: 2.5px solid var(--danger);
+  background: #fff4f2;
+  color: #9f2f25;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.row-error svg,
+.phone-error svg { flex: 0 0 auto; margin-top: 2px; color: var(--danger); }
+.mail-error {
+  margin-top: 6px;
+  padding: 5px 8px;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  border-radius: 6px;
+  border-left: 2.5px solid #c2781a;
+  background: rgba(180, 108, 22, .07);
+  color: #7c4a0f;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.mail-error svg { flex: 0 0 auto; margin-top: 2px; color: #c2781a; }
 .phone-target { margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: #4f5e58; font-size: 11px; }
 .phone-target strong { color: var(--ink); font-variant-numeric: tabular-nums; }
 .sms-quota-meta { color: #5c6b65; font-variant-numeric: tabular-nums; }
-.phone-error { margin-top: 5px; display: flex; align-items: flex-start; gap: 5px; color: var(--danger); font-size: 11px; line-height: 1.4; }
-.phone-error svg { flex: 0 0 auto; margin-top: 1px; }
 .sms-status {
   margin-top: 6px;
   display: inline-flex;
