@@ -113,6 +113,13 @@ export function parse711ProxyString(raw) {
   };
 }
 
+export function fallback711Region(region) {
+  const normalized = String(region || "").trim().toUpperCase();
+  if (normalized === "JP") return "US";
+  if (normalized === "US") return "JP";
+  return null;
+}
+
 export function build711ProxyUrl(config, sessionId = random711SessionId()) {
   if (!config || !config.host || !config.username || !config.password) return null;
   const protocol = normalize711Protocol(config.protocol);
@@ -318,9 +325,13 @@ export function createAutoProxyStore({
       return publicSummary(null);
     }),
 
-    resolveProxyUrl() {
+    resolveProxyUrl(regionOverride = null) {
       if (!cached || !cached.enabled) return null;
-      return build711ProxyUrl(cached, random711SessionId());
+      const override = regionOverride ? String(regionOverride).trim().toUpperCase() : "";
+      const effectiveConfig = override && ALLOWED_REGIONS.has(override)
+        ? { ...cached, region: override }
+        : cached;
+      return build711ProxyUrl(effectiveConfig, random711SessionId());
     },
 
     isEnabled() {

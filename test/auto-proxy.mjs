@@ -8,6 +8,7 @@ import {
   createAutoProxyStore,
   DEFAULT_711_PORT,
   DEFAULT_711_REGION,
+  fallback711Region,
   normalize711BaseUsername,
   parse711ProxyString,
 } from "../src/auto-proxy.mjs";
@@ -152,6 +153,11 @@ try {
   assert.equal(updated.host, "global.711proxy.com");
   assert.equal(updated.hasPassword, true);
   assert.match(store.resolveProxyUrl(), /^http:\/\/user_jp-region-JP-session-\d{8}:super-secret-password@global\.711proxy\.com:20000$/);
+
+  assert.equal(fallback711Region("JP"), "US");
+  assert.equal(fallback711Region("US"), "JP");
+  assert.equal(fallback711Region("GB"), null);
+  assert.match(store.resolveProxyUrl("US"), /^http:\/\/user_jp-region-US-session-\d{8}:super-secret-password@global\.711proxy\.com:20000$/);
 
   // Reloading in a fresh store instance restores encrypted config
   const reloadedStore = createAutoProxyStore({ filePath, keyFile });

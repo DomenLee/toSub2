@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createRepair, isAuthFailure } from "./repair.mjs";
+import { createRepair, isAuthFailure, summarizeRepairFailure } from "./repair.mjs";
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "tosub2-repair-"));
 const account = { id: 212, platform: "openai", type: "oauth", status: "error", error_message: "HTTP 401 token invalidated", credentials: { email: "test@example.invalid", chatgpt_account_id: "workspace-a" } };
@@ -51,9 +51,17 @@ try {
   job.status = "mfa_otp";
   await monitor.check();
   assert.equal(monitor.status().items[0].status, "waiting");
+  assert.equal(summarizeRepairFailure({ lastError: "ProxyError: curl: (56) CONNECT tunnel failed, response 502" }), "代理连接异常（502/超时）");
+  assert.equal(summarizeRepairFailure({ lastError: "PROXY_RISK_CONTROL: cf-mitigated" }), "触发安全校验或风控");
+  assert.equal(summarizeRepairFailure({ autoRepairBlocked: true }), "账号已封禁或停用");
+  assert.equal(summarizeRepairFailure({ lastError: "failed https://secret:pass@proxy.invalid/path" }).includes("secret:pass"), false);
+
   job.status = "failed";
+  job.lastError = "ProxyError: curl: (56) CONNECT tunnel failed, response 502";
   await monitor.check();
   assert.equal(monitor.status().items[0].status, "failed");
+  assert.equal(monitor.status().items[0].reason, "代理连接异常（502/超时）");
+  assert.match(monitor.status().items[0].message, /代理连接异常/);
 
   const restored = await createRepair(options);
   await restored.check();

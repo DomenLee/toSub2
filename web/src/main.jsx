@@ -33,7 +33,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { pages, Profile, TaskBody, TaskTools, CategoryTabs, BatchColorFilter, PoolList, SmsPoolList, cardStates, copyTextToClipboard, downloadCdkText, useRowMenu, journalTime, journalRows, accountCategory, recentBatchGroups } from "./Journal.jsx";
+import { pages, Profile, TaskBody, TaskTools, CategoryTabs, BatchColorFilter, PoolList, SmsPoolList, cardStates, copyTextToClipboard, downloadCdkText, useRowMenu, journalTime, journalRows, isBlockedJob, accountCategory, recentBatchGroups } from "./Journal.jsx";
 import "./styles.css";
 import "./journal.css";
 
@@ -209,7 +209,7 @@ function App() {
   const [batchAction, setBatchAction] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const filteredRows = useMemo(() => journalRows(allRows, filters), [allRows, filters]);
+  const filteredRows = useMemo(() => journalRows(allRows, filters, linkedAccountDetails), [allRows, filters, linkedAccountDetails]);
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize));
   const currentPage = Math.min(page, totalPages);
   const jobs = useMemo(() => filteredRows.slice((currentPage - 1) * pageSize, currentPage * pageSize), [filteredRows, currentPage, pageSize]);
@@ -1258,6 +1258,15 @@ function App() {
     setSelectedJobIds(new Set(group.jobIds));
     setBulkActionsOpen(true);
   }
+  const blockedJobs = useMemo(
+    () => allRows.filter((job) => isBlockedJob(job, linkedAccountDetails[job.id])),
+    [allRows, linkedAccountDetails],
+  );
+  function selectAllBlockedJobs() {
+    if (!blockedJobs.length) return;
+    setSelectedJobIds(new Set(blockedJobs.map((job) => job.id)));
+    setBulkActionsOpen(true);
+  }
   const snapshotStatus = jobReadError ? "任务列表暂时不可用" : "正在读取任务列表…";
   const failedJobCount = jobSelectionIndex.filter(job => job.status === "failed").length;
   const taskSummary = hasJobSnapshot ? (
@@ -1457,6 +1466,27 @@ function App() {
               onChange={(value) => changeFilter("batchKey", value)}
               onSelectGroup={features.bulkActions ? selectBatchGroup : undefined}
             />
+          )}
+          {blockedJobs.length > 0 && (
+            <div className="blocked-cleanup-bar" role="region" aria-label="已封禁账号快捷筛选与清理">
+              <button
+                type="button"
+                className={`blocked-filter-chip${filters.status === "blocked" ? " active" : ""}`}
+                aria-pressed={filters.status === "blocked"}
+                onClick={() => changeFilter("status", filters.status === "blocked" ? "" : "blocked")}
+              >
+                <Ban size={13} aria-hidden="true" />
+                <span>已封禁 / 待清理</span>
+                <span className="tab-count">{blockedJobs.length}</span>
+              </button>
+              {filters.status === "blocked" && features.bulkActions && (
+                <button type="button" className="blocked-select-all" onClick={selectAllBlockedJobs}>
+                  <Check size={13} aria-hidden="true" />
+                  全选待清理（{blockedJobs.length}）
+                </button>
+              )}
+              <span className="blocked-cleanup-hint">选中后可点击“批量删除”，按需勾选联动清理 Sub2API 关联账号</span>
+            </div>
           )}
           <TaskTools {...filters} change={changeFilter} view={view} setView={setPreferredView} />
         {features.bulkActions && jobs.length > 0 && (

@@ -212,6 +212,7 @@ export class TlsFingerprintTransport {
           timeoutMs: PROXY_EXIT_PROBE_TIMEOUT_MS,
           discardBody: false,
           retryRiskControl: false,
+          retryProxyConnection: false,
           headers: {
             "user-agent": identity.userAgent,
             accept: "text/plain,*/*;q=0.8",
@@ -259,7 +260,7 @@ export class TlsFingerprintTransport {
       try {
         result = await this.send(request);
       } catch (error) {
-        if (options.retryRiskControl && this.hasConfiguredProxy() && isRetryableProxyConnectionError(error)) {
+        if (options.retryProxyConnection !== false && this.hasConfiguredProxy() && isRetryableProxyConnectionError(error)) {
           throw new Error(
             `PROXY_CONNECTION_RETRY: ${method} ${safeRequestTarget(url)} failed: ` +
               redactProxyError(error?.message || "proxy connection failed"),

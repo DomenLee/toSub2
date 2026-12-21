@@ -67,7 +67,14 @@ export function recentBatchGroups(rows, limit = 7) {
   return [...map.values()].sort((a, b) => b.latestAt - a.latestAt).slice(0, limit);
 }
 
-export function journalRows(rows, { query, range, status, category = "all", batchKey = "" }) {
+export function isBlockedJob(job, detail = null) {
+  if (job?.autoRepairBlocked) return true;
+  if (detail?.repair?.status === "blocked") return true;
+  const err = String(detail?.account?.error_message || detail?.repair?.message || "");
+  return /account_(?:deactivated|deleted|suspended|disabled)|已确认封禁|永久停用/i.test(err);
+}
+
+export function journalRows(rows, { query, range, status, category = "all", batchKey = "" }, details = null) {
   const search = query.trim().toLowerCase();
   const day = 86_400_000;
   const offset = 8 * 3_600_000;
@@ -79,8 +86,13 @@ export function journalRows(rows, { query, range, status, category = "all", batc
     if (category === "local" && accountCategory(job) !== "local") return false;
     if (batchKey && jobBatchKey(job) !== batchKey) return false;
     if (search && ![job.email, job.id].some(value => value.toLowerCase().includes(search))) return false;
-    if (status === "active" && (inactive.has(job.status) || job.manualEmailWaiting)) return false;
-    if (status && status !== "active" && job.status !== status) return false;
+    if (status === "blocked") {
+      if (!isBlockedJob(job, details?.[job.id])) return false;
+    } else if (status === "active") {
+      if (inactive.has(job.status) || job.manualEmailWaiting) return false;
+    } else if (status && job.status !== status) {
+      return false;
+    }
     return time(job) >= since;
   }).sort((a, b) => time(b) - time(a));
 }
@@ -152,7 +164,7 @@ export function Filter({ label, value, options, onChange }) {
 }
 
 const ranges = [["all", "全部时间"], ["week", "近 7 天"], ["today", "今天"]];
-const statuses = [["", "全部状态"], ["completed", "已完成"], ["failed", "失败"], ["queued", "排队中"], ["active", "进行中"], ["reauth_required", "待重新授权"], ["canceled", "已取消"]];
+const statuses = [["", "全部状态"], ["completed", "已完成"], ["failed", "失败"], ["blocked", "已封禁 / 待清理"], ["queued", "排队中"], ["active", "进行中"], ["reauth_required", "待重新授权"], ["canceled", "已取消"]];
 function SearchField({ name, label, value, onChange }) {
   const editing = useRef(false);
   function change(event) {

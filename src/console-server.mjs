@@ -14,7 +14,7 @@ import { emailChangeStatusText } from "./change-email.mjs";
 import { createCredentialStore } from "./credential-store.mjs";
 import { createEmailPool } from "./email-pool.mjs";
 import { createSmsPool } from "./sms-pool.mjs";
-import { createAutoProxyStore } from "./auto-proxy.mjs";
+import { createAutoProxyStore, fallback711Region } from "./auto-proxy.mjs";
 import {
   fetchMailboxOtpCandidates,
   filterMailboxOtpCandidatesByRequestTime,
@@ -1225,7 +1225,7 @@ function launchJob(job, options = {}) {
         job.checkpointPath,
         "--verbose",
       ];
-  const effectiveProxyUrl = job.proxyUrl || autoProxy.resolveProxyUrl() || "";
+  const effectiveProxyUrl = job.proxyUrl || autoProxy.resolveProxyUrl(job.proxyRegionOverride) || "";
   job.activeProxyUrl = effectiveProxyUrl || null;
   if (effectiveProxyUrl) {
     job.proxyProtected = true;
@@ -1239,7 +1239,7 @@ function launchJob(job, options = {}) {
     const regionMatch = /-region-([A-Z]{2})(?=-|$)/.exec(decodeURIComponent(new URL(effectiveProxyUrl).username));
     appendJobLog(
       job,
-      `[proxy] 已启用 711Proxy 自动代理（地区：${regionMatch ? regionMatch[1] : "全球随机"}，本次授权使用独立随机 IP 会话）。\n`,
+      `[proxy] 已启用 711Proxy 自动代理（地区：${regionMatch ? regionMatch[1] : "全球随机"}${job.proxyRegionOverride ? "，备用地区回退" : ""}，本次授权使用独立随机 IP 会话）。\n`,
     );
   }
   const child = spawn(process.execPath, args, {
@@ -2579,6 +2579,21 @@ async function restartAfterProxyRisk(job, options = {}) {
           `代理连接连续失败 ${MAX_PROXY_CONNECTION_FAILURES} 次，已停止自动重试`,
         );
         return;
+      }
+    }
+
+    if (!job.proxyUrl && autoProxy.isEnabled()) {
+      const totalFailures = (job.proxyRiskRetryCount || 0) + (job.proxyConnectionFailureCount || 0);
+      if (totalFailures >= 2 && totalFailures % 2 === 0) {
+        const currentRegion = job.proxyRegionOverride || autoProxy.getRegion() || "JP";
+        const nextRegion = fallback711Region(currentRegion);
+        if (nextRegion) {
+          job.proxyRegionOverride = nextRegion === autoProxy.getRegion() ? null : nextRegion;
+          appendJobLog(
+            job,
+            `[proxy] 当前地区 ${currentRegion} 连续触发风控或连接异常，本次自动切换至备用地区 ${nextRegion} 重试。\n`,
+          );
+        }
       }
     }
 

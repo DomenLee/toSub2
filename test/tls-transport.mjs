@@ -139,6 +139,21 @@ try {
   await fallbackExitTransport.prepareProxy("http://user-region-US-session-12345678:pass@proxy.example:20000", "http://127.0.0.1:9999/");
   assert.deepEqual(fallbackExitTransport.lastProxyExit, { ip: null, country: "US" });
 
+  const proxy502Transport = new TlsFingerprintTransport({ enabled: true, profile: "chrome146" });
+  proxy502Transport.configuredProxy = "http://user-region-JP-session-12345678:pass@proxy.example:20000";
+  proxy502Transport.configuredProfile = "chrome146";
+  proxy502Transport.send = async () => {
+    throw new Error("ProxyError: Failed to perform, curl: (56) CONNECT tunnel failed, response 502");
+  };
+  await assert.rejects(
+    () => proxy502Transport.request("POST", "https://auth.openai.com/api/accounts/authorize"),
+    /PROXY_CONNECTION_RETRY/,
+  );
+  await assert.rejects(
+    () => proxy502Transport.request("GET", "https://auth.openai.com/cdn-cgi/trace", { retryProxyConnection: false }),
+    /CONNECT tunnel failed/,
+  );
+
   const sameProxyRetry = new TlsFingerprintTransport({
     enabled: true,
     sameProxyRiskRetries: 3,
