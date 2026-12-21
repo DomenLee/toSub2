@@ -10,7 +10,7 @@ export async function testLocalOnlyUI(directory) {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: "https://console.example.invalid", runScripts: "outside-only", pretendToBeVisual: true });
   const document = dom.window.document;
   dom.window.Response = Response;
-  const job = { id: "11111111-1111-4111-8111-111111111111", email: "local@example.invalid", status: "completed", skipPool: true, canDownload: true, proxyProtected: true, proxyIp: "203.0.113.42", proxyCountry: "JP", createdAt: new Date().toISOString(), attempt: 1 };
+  const job = { id: "11111111-1111-4111-8111-111111111111", email: "local@example.invalid", status: "completed", skipPool: true, canDownload: true, proxyProtected: true, proxyIp: "203.0.113.42", proxyCountry: "JP", autoRetryPaused: true, lastError: "old transient error", createdAt: new Date().toISOString(), attempt: 1 };
   const submissions = [];
   let groupReads = 0;
   const exports = [];
@@ -52,6 +52,7 @@ export async function testLocalOnlyUI(directory) {
     assert.match(proxyLineText, /代理保护中/);
     assert.match(proxyLineText, /203\.0\.113\.42/);
     assert.match(proxyLineText, /JP/);
+    assert.equal(document.querySelector(".job-row .step-cell .row-error"), null, "completed job must not show stale paused/lastError banners");
     document.querySelector(".batch-add-button").click();
     await until(() => document.querySelector(".batch-pool-option input"));
     const checkbox = document.querySelector(".batch-pool-option input");

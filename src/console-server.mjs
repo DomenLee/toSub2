@@ -1391,6 +1391,12 @@ async function retryJob(job, options = {}) {
     ? "正在使用已有登录状态重试手机号绑定"
     : "正在重新建立登录会话";
   job.lastError = null;
+  job.mailApiError = null;
+  job.smsError = null;
+  job.totpSetupError = null;
+  job.passwordAddError = null;
+  if (!job.emailChangeRemotePending && !job.pendingNewEmail) job.emailChangeError = null;
+  job.proxyRegionOverride = null;
   job.parserTail = "";
   job.completedAt = null;
   job.currentPhone = resumingCheckpoint ? (job.currentPhone || job.smsNumber) : null;
@@ -1429,6 +1435,12 @@ async function regenerateJob(job, options = {}) {
     await saveStoredLoginCredentials(job.email, job);
   }
   job.lastError = null;
+  job.mailApiError = null;
+  job.smsError = null;
+  job.totpSetupError = null;
+  job.passwordAddError = null;
+  if (!job.emailChangeRemotePending && !job.pendingNewEmail) job.emailChangeError = null;
+  job.proxyRegionOverride = null;
   job.parserTail = "";
   job.currentPhone = null;
   job.phoneError = null;
@@ -1471,6 +1483,12 @@ async function forceReloginJob(job, options = {}, context = {}) {
   ]);
   job.loginCheckpointAvailable = false;
   job.lastError = null;
+  job.mailApiError = null;
+  job.smsError = null;
+  job.totpSetupError = null;
+  job.passwordAddError = null;
+  if (!job.emailChangeRemotePending && !job.pendingNewEmail) job.emailChangeError = null;
+  job.proxyRegionOverride = null;
   job.parserTail = "";
   job.completedAt = null;
   job.currentPhone = null;
@@ -1566,6 +1584,12 @@ async function startTotpSetup(job, options = {}) {
   job.proxySessionAttemptIds.clear();
   job.proxyAttemptParserTail = "";
   job.lastError = null;
+  job.mailApiError = null;
+  job.smsError = null;
+  job.totpSetupError = null;
+  job.passwordAddError = null;
+  if (!job.emailChangeRemotePending && !job.pendingNewEmail) job.emailChangeError = null;
+  job.proxyRegionOverride = null;
   job.parserTail = "";
   recordJobOperation(job, "setup_2fa");
   appendJobLog(job, `\n[2fa] 开始第 ${job.totpSetupAttempt} 次 2FA 设置，原授权文件保持不变。\n`);
@@ -1604,6 +1628,12 @@ async function startPasswordAdd(job, options = {}) {
   job.proxySessionAttemptIds.clear();
   job.proxyAttemptParserTail = "";
   job.lastError = null;
+  job.mailApiError = null;
+  job.smsError = null;
+  job.totpSetupError = null;
+  job.passwordAddError = null;
+  if (!job.emailChangeRemotePending && !job.pendingNewEmail) job.emailChangeError = null;
+  job.proxyRegionOverride = null;
   job.parserTail = "";
   recordJobOperation(job, "add_password");
   appendJobLog(job, "\n[password-add] 开始为无密码账号添加密码，新密码不会写入协议日志。\n");
@@ -1811,6 +1841,12 @@ async function startEmailChange(job, body = {}) {
   job.proxySessionAttemptIds.clear();
   job.proxyAttemptParserTail = "";
   job.lastError = null;
+  job.mailApiError = null;
+  job.smsError = null;
+  job.totpSetupError = null;
+  job.passwordAddError = null;
+  if (!job.emailChangeRemotePending && !job.pendingNewEmail) job.emailChangeError = null;
+  job.proxyRegionOverride = null;
   job.parserTail = "";
   await reloadMissingJobCredentials(job);
   if (!job.password) throw httpError(409, "换绑使用已保存的密码和 2FA 登录网页，当前账号没有可用密码");
@@ -2160,6 +2196,12 @@ async function fallbackFromRefresh(job) {
   job.status = "starting";
   job.prompt = "已有授权状态已过期，正在重新进行邮箱登录";
   job.lastError = null;
+  job.mailApiError = null;
+  job.smsError = null;
+  job.totpSetupError = null;
+  job.passwordAddError = null;
+  if (!job.emailChangeRemotePending && !job.pendingNewEmail) job.emailChangeError = null;
+  job.proxyRegionOverride = null;
   job.parserTail = "";
   job.currentPhone = null;
   job.phoneError = null;
@@ -5821,6 +5863,12 @@ function restartJobAfterConfigurationUpdate(job) {
   job.child?.kill("SIGTERM");
   job.child = null;
   job.lastError = null;
+  job.mailApiError = null;
+  job.smsError = null;
+  job.totpSetupError = null;
+  job.passwordAddError = null;
+  if (!job.emailChangeRemotePending && !job.pendingNewEmail) job.emailChangeError = null;
+  job.proxyRegionOverride = null;
   job.parserTail = "";
   job.currentPhone = null;
   job.phoneError = null;

@@ -2865,16 +2865,24 @@ function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded,
           </div>
         )}
         {inputError && <div className="row-error" role="alert">{inputError}</div>}
-        {job.lastError && <div className="row-error">{extractResponseMessage(job.lastError)}</div>}
-        {job.autoRepairBlocked && (
+        {job.lastError && job.status !== "completed" && !isRunning && !isQueued && extractResponseMessage(job.lastError) !== String(job.prompt || "").trim() && (
+          <div className="row-error">{extractResponseMessage(job.lastError)}</div>
+        )}
+        {job.autoRepairBlocked && !isRunning && !isQueued && (
           <div className="row-error">号池监控已永久跳过：{extractResponseMessage(job.autoRepairBlockedReason || "账号已不可用")}</div>
         )}
-        {job.autoRetryPaused && (
+        {job.autoRetryPaused && job.status !== "completed" && !isRunning && !isQueued && !String(job.prompt || "").includes("不再自动重试") && (
           <div className="row-error">{job.email} 已转人工处理，后续不再自动重试；请提交邮箱验证码，或手动重新授权。</div>
         )}
-        {job.totpSetupError && <div className="row-error">2FA：{extractResponseMessage(job.totpSetupError)}</div>}
-        {job.passwordAddError && <div className="row-error">添加密码：{extractResponseMessage(job.passwordAddError)}</div>}
-        {job.emailChangeError && <div className="row-error" role={job.status === "change_email_otp" ? "alert" : undefined}>换绑邮箱：{extractResponseMessage(job.emailChangeError)}</div>}
+        {job.totpSetupError && !isRunning && !isQueued && (
+          <div className="row-error">2FA：{extractResponseMessage(job.totpSetupError)}</div>
+        )}
+        {job.passwordAddError && !isRunning && !isQueued && (
+          <div className="row-error">添加密码：{extractResponseMessage(job.passwordAddError)}</div>
+        )}
+        {job.emailChangeError && !isRunning && !isQueued && (
+          <div className="row-error" role={job.status === "change_email_otp" ? "alert" : undefined}>换绑邮箱：{extractResponseMessage(job.emailChangeError)}</div>
+        )}
         {job.emailChangeReviewAt && <EmailChangeWait key={job.emailChangeReviewAt} until={job.emailChangeReviewAt} />}
         {job.pendingNewEmail && <div className="phone-target"><Mail size={13} />正在换绑到：<strong>{job.pendingNewEmail}</strong></div>}
         {job.mailApiError && job.status === "email_otp" && <div className="mail-error">{job.mailApiError}</div>}
