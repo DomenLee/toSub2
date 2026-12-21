@@ -61,6 +61,7 @@ const AUTO_PROXY_REGIONS = [
   { value: "JP", label: "日本（JP）", shortLabel: "日本" },
   { value: "US", label: "美国（US）", shortLabel: "美国" },
 ];
+const NURTURE_PRESET_TAGS = ["pix", "upi", "gp", "已接码", "未接码", "Plus", "Free", "高活跃"];
 
 function normalizeAutoProxyRegionOption(value) {
   const code = String(value || "").trim().toUpperCase();
@@ -181,6 +182,8 @@ function App() {
   const [batchSkipPool, setBatchSkipPool] = useState(false);
   const [batchSessionOnly, setBatchSessionOnly] = useState(false);
   const [batchNurture, setBatchNurture] = useState(false);
+  const [batchNurtureTags, setBatchNurtureTags] = useState([]);
+  const [batchCustomTag, setBatchCustomTag] = useState("");
   const [batchPool, setBatchPool] = useState({});
   const showPool = features.poolOptions && !batchSkipPool && !batchSessionOnly && !batchNurture;
   const emptyGroups = showPool && batchPool.poolGroupIds?.length === 0;
@@ -214,7 +217,9 @@ function App() {
   const [serverTotalPages, setServerTotalPages] = useState(1);
   const [serverCategories, setServerCategories] = useState(null);
   const [serverNurtureStats, setServerNurtureStats] = useState({ total: 0, alive: 0, expired: 0, relogin: 0, pending: 0, error: 0 });
+  const [serverNurtureTags, setServerNurtureTags] = useState([]);
   const [nurtureStatusFilter, setNurtureStatusFilter] = useState("");
+  const [nurtureTagFilter, setNurtureTagFilter] = useState("");
   const [serverBatchGroups, setServerBatchGroups] = useState(null);
   const [serverBlocked, setServerBlocked] = useState(null);
   const [overviewIssueJobs, setOverviewIssueJobs] = useState([]);
@@ -222,8 +227,8 @@ function App() {
   const filteredRows = useMemo(
     () => (serverFiltered
       ? allRows
-      : journalRows(allRows, { ...filters, category: activeQueryCategory, nurtureStatus: screen === "nurture" ? nurtureStatusFilter : "" }, linkedAccountDetails)),
-    [serverFiltered, allRows, filters, activeQueryCategory, screen, nurtureStatusFilter, linkedAccountDetails],
+      : journalRows(allRows, { ...filters, category: activeQueryCategory, nurtureStatus: screen === "nurture" ? nurtureStatusFilter : "", tag: screen === "nurture" ? nurtureTagFilter : "" }, linkedAccountDetails)),
+    [serverFiltered, allRows, filters, activeQueryCategory, screen, nurtureStatusFilter, nurtureTagFilter, linkedAccountDetails],
   );
   const totalPages = serverFiltered
     ? Math.max(1, serverTotalPages)
@@ -544,12 +549,14 @@ function App() {
     const queryText = filters.query.trim();
     const requestCategory = screen === "nurture" ? "nurture" : filters.category;
     const requestNurtureStatus = screen === "nurture" ? nurtureStatusFilter : "";
+    const requestTag = screen === "nurture" ? nurtureTagFilter : "";
     const params = new URLSearchParams();
     params.set("page", String(page));
     if (queryText) params.set("query", queryText);
     if (filters.range && filters.range !== "all") params.set("range", filters.range);
     if (filters.status && screen !== "nurture") params.set("status", filters.status);
     if (requestNurtureStatus) params.set("nurtureStatus", requestNurtureStatus);
+    if (requestTag) params.set("tag", requestTag);
     if (requestCategory && requestCategory !== "all") params.set("category", requestCategory);
     if (filters.batchKey) params.set("batchKey", filters.batchKey);
     const readCurrentPage = () => emailFilter.length
@@ -562,6 +569,7 @@ function App() {
             range: filters.range,
             status: screen === "nurture" ? "" : filters.status,
             nurtureStatus: requestNurtureStatus,
+            tag: requestTag,
             category: requestCategory,
             batchKey: filters.batchKey,
           }),
@@ -582,6 +590,7 @@ function App() {
           setServerTotalPages(Math.max(1, Number(data.pagination?.totalPages || 1)));
           setServerCategories(data.categories || null);
           if (data.nurtureStats) setServerNurtureStats(data.nurtureStats);
+          if (Array.isArray(data.nurtureTags)) setServerNurtureTags(data.nurtureTags);
           setServerBatchGroups(Array.isArray(data.batchGroups) ? data.batchGroups : null);
           setServerBlocked(data.blocked || null);
           setStats(data.stats || { active: 0, queued: 0, completed: 0 });
@@ -600,7 +609,7 @@ function App() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [token, emailFilter, page, screen, filters.query, filters.range, filters.status, filters.category, filters.batchKey, nurtureStatusFilter]);
+  }, [token, emailFilter, page, screen, filters.query, filters.range, filters.status, filters.category, filters.batchKey, nurtureStatusFilter, nurtureTagFilter]);
 
   useEffect(() => {
     if (!token || !features.sub2apiMonitor) return undefined;
@@ -1003,6 +1012,32 @@ function App() {
     }
   }
 
+  function toggleBatchNurtureTag(tag) {
+    const clean = String(tag || "").trim().slice(0, 24);
+    if (!clean) return;
+    setBatchNurtureTags((current) => {
+      const exists = current.some((item) => item.toLowerCase() === clean.toLowerCase());
+      if (exists) return current.filter((item) => item.toLowerCase() !== clean.toLowerCase());
+      const next = current.filter((item) => {
+        if (clean === "已接码" && item === "未接码") return false;
+        if (clean === "未接码" && item === "已接码") return false;
+        return true;
+      });
+      return next.length >= 12 ? next : [...next, clean];
+    });
+  }
+
+  function addBatchCustomTag() {
+    const clean = batchCustomTag.trim().slice(0, 24);
+    if (!clean) return;
+    setBatchNurtureTags((current) => (
+      current.some((item) => item.toLowerCase() === clean.toLowerCase()) || current.length >= 12
+        ? current
+        : [...current, clean]
+    ));
+    setBatchCustomTag("");
+  }
+
   async function createBatch(event) {
     event.preventDefault();
     if (!batchText.trim() || batchBusy || emptyGroups) return;
@@ -1015,6 +1050,7 @@ function App() {
           text: batchText,
           proxyUrl: accountProxyUrl.trim(),
           nurture: batchNurture,
+          ...(batchNurture && batchNurtureTags.length ? { nurtureTags: batchNurtureTags } : {}),
           skipPool: batchNurture ? true : batchSkipPool,
           sessionOnly: batchNurture ? true : batchSessionOnly,
           ...(showPool ? batchPool : {}),
@@ -1044,6 +1080,8 @@ function App() {
       setBatchSkipPool(false);
       setBatchSessionOnly(false);
       setBatchNurture(false);
+      setBatchNurtureTags([]);
+      setBatchCustomTag("");
       setBatchPool({});
       setBatchError("");
       setBatchOpen(false);
@@ -1613,6 +1651,33 @@ function App() {
               onSelectGroup={features.bulkActions ? selectBatchGroup : undefined}
             />
           )}
+          {screen === "nurture" && serverNurtureTags.length > 0 && (
+            <div className="batch-color-filter nurture-tag-filter" role="group" aria-label="养号标签筛选">
+              <span className="batch-color-label">标签筛选</span>
+              <div className="batch-color-chips">
+                <button
+                  type="button"
+                  className="batch-color-chip"
+                  aria-pressed={!nurtureTagFilter}
+                  onClick={() => { setNurtureTagFilter(""); setPage(1); }}
+                >
+                  全部标签
+                </button>
+                {serverNurtureTags.map((item) => (
+                  <button
+                    key={item.tag}
+                    type="button"
+                    className="batch-color-chip"
+                    aria-pressed={nurtureTagFilter === item.tag}
+                    onClick={() => { setNurtureTagFilter(nurtureTagFilter === item.tag ? "" : item.tag); setPage(1); }}
+                  >
+                    <span>{item.tag}</span>
+                    <span className="tab-count">{item.count}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {screen === "tasks" && blockedJobIds.length > 0 && (
             <div className="blocked-cleanup-bar" role="region" aria-label="已封禁账号快捷筛选与清理">
               <button
@@ -1775,7 +1840,7 @@ function App() {
             </thead>
             <TaskBody cards={view === "cards"}>
               {!hasJobSnapshot && <tr><td colSpan="8" role="status">{snapshotStatus}</td></tr>}
-              {hasJobSnapshot && !jobs.length && <EmptyState nurture={screen === "nurture"} filtered={Boolean(emailFilter.length || filters.query || (screen === "nurture" ? nurtureStatusFilter : filters.status) || filters.range !== "all" || (screen === "tasks" && filters.category !== "all") || filters.batchKey)} />}
+              {hasJobSnapshot && !jobs.length && <EmptyState nurture={screen === "nurture"} filtered={Boolean(emailFilter.length || filters.query || (screen === "nurture" ? (nurtureStatusFilter || nurtureTagFilter) : filters.status) || filters.range !== "all" || (screen === "tasks" && filters.category !== "all") || filters.batchKey)} />}
               {jobs.map(renderJob)}
             </TaskBody>
           </table>
@@ -2449,7 +2514,71 @@ function App() {
                 : "每行一个账号：自动识别邮箱、密码、邮件 API 和 2FA，字段顺序不限"}
             </p></details>
             {batchNurture ? (
-              <p className="batch-mode">当前模式 · 养号保活（自动分批次，登录后保留 Session，每 5 小时保活，会话失效自动密码+2FA重登）</p>
+              <>
+                <p className="batch-mode">当前模式 · 养号保活（自动分批次，登录后保留 Session，每 5 小时保活，会话失效自动密码+2FA重登）</p>
+                <div className="nurture-tag-picker">
+                  <div className="nurture-tag-picker-head">
+                    <strong>账号标签（可选，可多选）</strong>
+                    <small>本批导入账号统一打标，支持在养号列表按标签筛选</small>
+                  </div>
+                  <div className="nurture-preset-tags" role="group" aria-label="预置养号标签">
+                    {NURTURE_PRESET_TAGS.map((tag) => {
+                      const active = batchNurtureTags.some((item) => item.toLowerCase() === tag.toLowerCase());
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          className={`nurture-preset-tag${active ? " active" : ""}`}
+                          aria-pressed={active}
+                          disabled={batchBusy}
+                          onClick={() => toggleBatchNurtureTag(tag)}
+                        >
+                          {active && <Check size={12} aria-hidden="true" />}
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {batchNurtureTags.filter((tag) => !NURTURE_PRESET_TAGS.some((p) => p.toLowerCase() === tag.toLowerCase())).length > 0 && (
+                    <div className="nurture-custom-selected">
+                      {batchNurtureTags
+                        .filter((tag) => !NURTURE_PRESET_TAGS.some((p) => p.toLowerCase() === tag.toLowerCase()))
+                        .map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            className="nurture-preset-tag active"
+                            disabled={batchBusy}
+                            onClick={() => toggleBatchNurtureTag(tag)}
+                            title="点击移除标签"
+                          >
+                            {tag}
+                            <X size={11} aria-hidden="true" />
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                  <div className="nurture-custom-tag-row">
+                    <input
+                      type="text"
+                      value={batchCustomTag}
+                      disabled={batchBusy}
+                      maxLength={24}
+                      placeholder="输入自定义标签后回车或点击添加…"
+                      onChange={(event) => setBatchCustomTag(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          addBatchCustomTag();
+                        }
+                      }}
+                    />
+                    <button type="button" className="secondary-button" disabled={batchBusy || !batchCustomTag.trim()} onClick={addBatchCustomTag}>
+                      添加标签
+                    </button>
+                  </div>
+                </div>
+              </>
             ) : (
               <>
                 <p className="batch-mode">{batchSessionOnly ? "当前模式 · 仅获取 Session" : batchSkipPool ? "当前模式 · 完成授权，跳过号池同步" : "默认模式 · 完成授权后自动同步到号池"}</p>
@@ -3020,6 +3149,18 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onEnablePool, job, tok
           <span className="card-operation">· {operationLabel(job.lastOperationType)}</span>
           {/* journal-weekly-tag */}
         </div>
+        {job.nurture && Array.isArray(job.nurtureTags) && job.nurtureTags.length > 0 && (
+          <div className="nurture-row-tags" aria-label="账号标签">
+            {job.nurtureTags.map((tag) => (
+              <span
+                key={tag}
+                className={`nurture-row-tag${tag === "已接码" ? " verified" : tag === "未接码" ? " unverified" : ""}`}
+              >
+                {tag}
+              </span>
+            ))}
+          </div>
+        )}
       </td>
       <td data-label="状态"><StatusBadge status={job.status} /></td>
       <td data-label={job.nurture ? "保活状态" : "号池状态"}>{job.nurture ? <NurtureHealth job={job} /> : linkedAccountEnabled ? <AccountHealth job={job} item={linkedAccount} loading={linkedAccountLoading} /> : "—"}</td>

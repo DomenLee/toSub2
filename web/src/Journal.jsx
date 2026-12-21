@@ -74,8 +74,9 @@ export function isBlockedJob(job, detail = null) {
   return /account_(?:deactivated|deleted|suspended|disabled)|已确认封禁|永久停用/i.test(err);
 }
 
-export function journalRows(rows, { query, range, status, nurtureStatus = "", category = "all", batchKey = "" }, details = null) {
+export function journalRows(rows, { query, range, status, nurtureStatus = "", tag = "", category = "all", batchKey = "" }, details = null) {
   const search = query.trim().toLowerCase();
+  const tagFilter = String(tag || "").trim().toLowerCase();
   const day = 86_400_000;
   const offset = 8 * 3_600_000;
   const today = Math.floor((Date.now() + offset) / day) * day - offset;
@@ -90,7 +91,8 @@ export function journalRows(rows, { query, range, status, nurtureStatus = "", ca
     if (category === "pool" && accountCategory(job) !== "pool") return false;
     if (category === "local" && accountCategory(job) !== "local") return false;
     if (batchKey && jobBatchKey(job) !== batchKey) return false;
-    if (search && ![job.email, job.id].some(value => value.toLowerCase().includes(search))) return false;
+    if (search && ![job.email, job.id, ...(Array.isArray(job.nurtureTags) ? job.nurtureTags : [])].some(value => String(value || "").toLowerCase().includes(search))) return false;
+    if (tagFilter && !(Array.isArray(job.nurtureTags) && job.nurtureTags.some(t => String(t).toLowerCase() === tagFilter))) return false;
     if (nurtureStatus) {
       const effectiveNurture = job.nurtureStatus || (job.sessionReady ? "alive" : "pending");
       if (effectiveNurture !== nurtureStatus) return false;

@@ -588,6 +588,113 @@ tbody tr:last-child td { border-bottom: 0; }
 .account-health { margin-top: 6px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .nurture-health .account-health-pill { gap: 4px; }
 .nurture-meta { color: #68717e; font-size: 11px; font-variant-numeric: tabular-nums; line-height: 1.4; }
+.nurture-tag-picker {
+  margin-top: 12px;
+  padding: 11px 12px;
+  border: 1px solid #d9e2de;
+  border-radius: 8px;
+  background: #f8fbfa;
+  display: grid;
+  gap: 9px;
+}
+.nurture-tag-picker-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.nurture-tag-picker-head strong { color: var(--ink); font-size: 12px; }
+.nurture-tag-picker-head small { color: var(--muted); font-size: 11px; }
+.nurture-preset-tags,
+.nurture-custom-selected {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.nurture-preset-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid #cbd6d1;
+  border-radius: 999px;
+  background: #fff;
+  color: #46534e;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color .15s ease, background-color .15s ease, color .15s ease;
+}
+.nurture-preset-tag:hover:not(:disabled) {
+  border-color: #9dc2b5;
+  background: #f2faf7;
+  color: var(--green-strong);
+}
+.nurture-preset-tag.active {
+  border-color: var(--green);
+  background: #e6f5ef;
+  color: var(--green-strong);
+  font-weight: 650;
+}
+.nurture-custom-tag-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.nurture-custom-tag-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #cdd5d1;
+  border-radius: 5px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 12px;
+  outline: 0;
+}
+.nurture-custom-tag-row input:focus {
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px rgba(18, 113, 91, .1);
+}
+.nurture-custom-tag-row .secondary-button {
+  flex: 0 0 auto;
+  height: 34px;
+  padding: 0 12px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.nurture-row-tags {
+  margin-top: 5px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.nurture-row-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid #d5dde6;
+  border-radius: 4px;
+  background: #f2f5f9;
+  color: #3f4f63;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.nurture-row-tag.verified {
+  border-color: #bfe3d5;
+  background: #edf8f3;
+  color: #0f766e;
+}
+.nurture-row-tag.unverified {
+  border-color: #ebd6b5;
+  background: #fdf6ea;
+  color: #935b14;
+}
 .account-health-pill, .account-quota-chip, .account-health-pending {
   min-height: 20px;
   padding: 2px 6px;

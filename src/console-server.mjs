@@ -134,6 +134,38 @@ function jobBatchKeyOf(job) {
   return "";
 }
 
+function normalizeNurtureTags(value) {
+  const rawList = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? value.split(/[,，\n]+/)
+      : [];
+  const seen = new Set();
+  const result = [];
+  for (const item of rawList) {
+    const tag = String(item || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 24);
+    if (!tag) continue;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(tag);
+    if (result.length >= 12) break;
+  }
+  return result;
+}
+
+function computeNurtureTagSummary(rows) {
+  const counts = new Map();
+  for (const job of rows) {
+    for (const tag of Array.isArray(job.nurtureTags) ? job.nurtureTags : []) {
+      const entry = counts.get(tag) || { tag, count: 0 };
+      entry.count += 1;
+      counts.set(tag, entry);
+    }
+  }
+  return [...counts.values()].sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, "zh-CN"));
+}
+
 function computeRecentBatchGroups(rows, limit = LOCAL_BATCH_COLOR_COUNT) {
   const map = new Map();
   for (const job of rows) {
@@ -442,6 +474,7 @@ async function handleApi(req, res, requestUrl) {
       range: requestUrl.searchParams.get("range") || "all",
       status: requestUrl.searchParams.get("status") || "",
       nurtureStatus: requestUrl.searchParams.get("nurtureStatus") || "",
+      tag: requestUrl.searchParams.get("tag") || "",
       category: requestUrl.searchParams.get("category") || "all",
       batchKey: requestUrl.searchParams.get("batchKey") || "",
       ids: idsParam ? idsParam.split(",").map((v) => v.trim()).filter(Boolean).slice(0, 200) : null,
@@ -462,6 +495,7 @@ async function handleApi(req, res, requestUrl) {
       range: typeof body.range === "string" ? body.range : "all",
       status: typeof body.status === "string" ? body.status : "",
       nurtureStatus: typeof body.nurtureStatus === "string" ? body.nurtureStatus : "",
+      tag: typeof body.tag === "string" ? body.tag : "",
       category: typeof body.category === "string" ? body.category : "all",
       batchKey: typeof body.batchKey === "string" ? body.batchKey : "",
       ids: Array.isArray(body.ids) ? body.ids.map((v) => String(v || "").trim()).filter(Boolean).slice(0, 200) : null,
@@ -515,6 +549,7 @@ async function handleApi(req, res, requestUrl) {
     if (body.sessionOnly !== undefined && typeof body.sessionOnly !== "boolean") throw httpError(400, "仅获取 Session 选项必须为布尔值");
     if (body.nurture !== undefined && typeof body.nurture !== "boolean") throw httpError(400, "养号模式选项必须为布尔值");
     const nurture = body.nurture === true;
+    const nurtureTags = nurture ? normalizeNurtureTags(body.nurtureTags) : [];
     const skipPool = nurture ? true : body.skipPool === true;
     const sessionOnly = nurture ? true : body.sessionOnly === true;
     if (!nurture && skipPool && sessionOnly) throw httpError(400, "仅获取 Session 与不导入到号池不能同时勾选");
@@ -532,10 +567,15 @@ async function handleApi(req, res, requestUrl) {
       const existing = findJobByEmail(entry.email);
       checkMode(existing);
       if (existing) {
+        if (nurture && nurtureTags.length) {
+          existing.nurtureTags = normalizeNurtureTags([...(existing.nurtureTags || []), ...nurtureTags]);
+          touch(existing);
+          await saveJobMetadata(existing);
+        }
         await updateJobCredentials(existing, entry, { proxyUrl, hasProxyUpdate: true });
         return { job: existing, updated: true };
       }
-      return { job: await startJob(entry.email, entry, proxyUrl, { nurture, skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
+      return { job: await startJob(entry.email, entry, proxyUrl, { nurture, nurtureTags, skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
     })));
     sendJson(res, 201, {
       jobs: results.map((item) => publicJob(item.job)),
@@ -1005,6 +1045,7 @@ async function sendJobsPage(res, requestedPage, options = {}) {
   const range = String(normalizedOptions.range || "all");
   const status = String(normalizedOptions.status || "");
   const nurtureStatus = String(normalizedOptions.nurtureStatus || "");
+  const tagFilter = String(normalizedOptions.tag || "").trim().toLowerCase();
   const category = String(normalizedOptions.category || "all");
   const batchKey = String(normalizedOptions.batchKey || "");
   const idSet = normalizedOptions.ids?.length ? new Set(normalizedOptions.ids) : null;
@@ -1034,7 +1075,8 @@ async function sendJobsPage(res, requestedPage, options = {}) {
     if (category === "pool" && isLocal) return false;
     if (category === "local" && !isLocal) return false;
     if (batchKey && jobBatchKeyOf(job) !== batchKey) return false;
-    if (search && ![job.email, job.id].some((value) => String(value || "").toLowerCase().includes(search))) return false;
+    if (search && ![job.email, job.id, ...(Array.isArray(job.nurtureTags) ? job.nurtureTags : [])].some((value) => String(value || "").toLowerCase().includes(search))) return false;
+    if (tagFilter && !(Array.isArray(job.nurtureTags) && job.nurtureTags.some((t) => String(t).toLowerCase() === tagFilter))) return false;
     if (nurtureStatus) {
       const effectiveNurtureStatus = job.nurtureStatus || (job.sessionReady ? "alive" : "pending");
       if (effectiveNurtureStatus !== nurtureStatus) return false;
@@ -1082,6 +1124,7 @@ async function sendJobsPage(res, requestedPage, options = {}) {
       error: nurtureJobs.filter((job) => job.nurtureStatus === "error").length,
     },
     categories: { all: taskJobs.length, pool: poolCount, local: taskJobs.length - poolCount, nurture: nurtureJobs.length },
+    nurtureTags: computeNurtureTagSummary(nurtureJobs),
     batchGroups: computeRecentBatchGroups(category === "nurture" ? nurtureJobs : taskJobs),
     blocked: { count: blockedJobIds.length, jobIds: blockedJobIds },
   });
@@ -1176,6 +1219,7 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     lastOperationAt: createdAt,
     lastOperationType: options.nurture ? "nurture" : options.sessionOnly ? "session_only" : "initial_authorization",
     nurture: options.nurture === true,
+    nurtureTags: options.nurture === true ? normalizeNurtureTags(options.nurtureTags) : [],
     nurtureStatus: options.nurture === true ? "pending" : null,
     nurtureLastKeepaliveAt: null,
     nurtureNextKeepaliveAt: null,
@@ -4530,6 +4574,7 @@ function publicJob(job) {
     lastError: job.lastError,
     canDownload: Boolean(job.resultSaved),
     nurture: Boolean(job.nurture),
+    nurtureTags: Array.isArray(job.nurtureTags) ? job.nurtureTags : [],
     nurtureStatus: job.nurture ? (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) : null,
     nurtureLastKeepaliveAt: job.nurtureLastKeepaliveAt || null,
     nurtureNextKeepaliveAt: job.nurtureNextKeepaliveAt || null,
@@ -4597,6 +4642,7 @@ function publicSelectionJob(job) {
     email: job.email,
     status: job.status,
     nurture: Boolean(job.nurture),
+    nurtureTags: Array.isArray(job.nurtureTags) ? job.nurtureTags : [],
     nurtureStatus: job.nurture ? (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) : null,
     skipPool: Boolean(job.skipPool),
     sessionOnly: Boolean(job.sessionOnly),
@@ -4933,6 +4979,7 @@ async function syncCompletedOutputs(force = false) {
             parserTail: "",
             resultSaved: false,
             nurture: metadata.nurture === true,
+            nurtureTags: metadata.nurture === true ? normalizeNurtureTags(metadata.nurture_tags) : [],
             nurtureStatus: metadata.nurture === true ? (metadata.nurture_status || "alive") : null,
             nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || restoredAt,
             nurtureNextKeepaliveAt: metadata.nurture_next_keepalive_at || (metadata.nurture === true ? sessionKeepalive.nextKeepaliveAt() : null),
@@ -5141,6 +5188,7 @@ async function syncCompletedOutputs(force = false) {
           parserTail: "",
           resultSaved: false,
           nurture: metadata.nurture === true,
+          nurtureTags: metadata.nurture === true ? normalizeNurtureTags(metadata.nurture_tags) : [],
           nurtureStatus: metadata.nurture === true ? (metadata.nurture_status || "pending") : null,
           nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || null,
           nurtureNextKeepaliveAt: metadata.nurture_next_keepalive_at || null,
@@ -5256,6 +5304,7 @@ async function syncCompletedOutputs(force = false) {
           parserTail: "",
           resultSaved: false,
           nurture: metadata.nurture === true,
+          nurtureTags: metadata.nurture === true ? normalizeNurtureTags(metadata.nurture_tags) : [],
           nurtureStatus: metadata.nurture === true ? (metadata.nurture_status || "pending") : null,
           nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || null,
           nurtureNextKeepaliveAt: metadata.nurture_next_keepalive_at || null,
@@ -6145,6 +6194,7 @@ async function saveJobMetadata(job) {
         last_error: job.lastError || null,
         result_saved: Boolean(job.resultSaved),
         nurture: Boolean(job.nurture),
+        nurture_tags: Array.isArray(job.nurtureTags) ? job.nurtureTags : [],
         nurture_status: job.nurture ? (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) : null,
         nurture_last_keepalive_at: job.nurtureLastKeepaliveAt || null,
         nurture_next_keepalive_at: job.nurtureNextKeepaliveAt || null,
