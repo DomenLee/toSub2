@@ -33,7 +33,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { pages, Profile, TaskBody, TaskTools, CategoryTabs, BatchColorFilter, PoolList, SmsPoolList, cardStates, copyTextToClipboard, downloadCdkText, useRowMenu, journalTime, journalRows, isBlockedJob, accountCategory, recentBatchGroups } from "./Journal.jsx";
+import { pages, Profile, TaskBody, TaskTools, NurtureTools, CategoryTabs, BatchColorFilter, PoolList, SmsPoolList, cardStates, copyTextToClipboard, downloadCdkText, useRowMenu, journalTime, journalRows, isBlockedJob, accountCategory, recentBatchGroups } from "./Journal.jsx";
 import "./styles.css";
 import "./journal.css";
 
@@ -180,8 +180,9 @@ function App() {
   const [batchText, setBatchText] = useState("");
   const [batchSkipPool, setBatchSkipPool] = useState(false);
   const [batchSessionOnly, setBatchSessionOnly] = useState(false);
+  const [batchNurture, setBatchNurture] = useState(false);
   const [batchPool, setBatchPool] = useState({});
-  const showPool = features.poolOptions && !batchSkipPool && !batchSessionOnly;
+  const showPool = features.poolOptions && !batchSkipPool && !batchSessionOnly && !batchNurture;
   const emptyGroups = showPool && batchPool.poolGroupIds?.length === 0;
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchError, setBatchError] = useState("");
@@ -212,12 +213,17 @@ function App() {
   const [serverFiltered, setServerFiltered] = useState(false);
   const [serverTotalPages, setServerTotalPages] = useState(1);
   const [serverCategories, setServerCategories] = useState(null);
+  const [serverNurtureStats, setServerNurtureStats] = useState({ total: 0, alive: 0, expired: 0, relogin: 0, pending: 0, error: 0 });
+  const [nurtureStatusFilter, setNurtureStatusFilter] = useState("");
   const [serverBatchGroups, setServerBatchGroups] = useState(null);
   const [serverBlocked, setServerBlocked] = useState(null);
   const [overviewIssueJobs, setOverviewIssueJobs] = useState([]);
+  const activeQueryCategory = screen === "nurture" ? "nurture" : filters.category;
   const filteredRows = useMemo(
-    () => (serverFiltered ? allRows : journalRows(allRows, filters, linkedAccountDetails)),
-    [serverFiltered, allRows, filters, linkedAccountDetails],
+    () => (serverFiltered
+      ? allRows
+      : journalRows(allRows, { ...filters, category: activeQueryCategory, nurtureStatus: screen === "nurture" ? nurtureStatusFilter : "" }, linkedAccountDetails)),
+    [serverFiltered, allRows, filters, activeQueryCategory, screen, nurtureStatusFilter, linkedAccountDetails],
   );
   const totalPages = serverFiltered
     ? Math.max(1, serverTotalPages)
@@ -536,12 +542,15 @@ function App() {
     let timer;
     const controller = new AbortController();
     const queryText = filters.query.trim();
+    const requestCategory = screen === "nurture" ? "nurture" : filters.category;
+    const requestNurtureStatus = screen === "nurture" ? nurtureStatusFilter : "";
     const params = new URLSearchParams();
     params.set("page", String(page));
     if (queryText) params.set("query", queryText);
     if (filters.range && filters.range !== "all") params.set("range", filters.range);
-    if (filters.status) params.set("status", filters.status);
-    if (filters.category && filters.category !== "all") params.set("category", filters.category);
+    if (filters.status && screen !== "nurture") params.set("status", filters.status);
+    if (requestNurtureStatus) params.set("nurtureStatus", requestNurtureStatus);
+    if (requestCategory && requestCategory !== "all") params.set("category", requestCategory);
     if (filters.batchKey) params.set("batchKey", filters.batchKey);
     const readCurrentPage = () => emailFilter.length
       ? apiFetch(token, "/api/jobs/query", {
@@ -551,8 +560,9 @@ function App() {
             emails: emailFilter,
             query: queryText,
             range: filters.range,
-            status: filters.status,
-            category: filters.category,
+            status: screen === "nurture" ? "" : filters.status,
+            nurtureStatus: requestNurtureStatus,
+            category: requestCategory,
             batchKey: filters.batchKey,
           }),
           signal: controller.signal,
@@ -571,6 +581,7 @@ function App() {
           setPageSize(size);
           setServerTotalPages(Math.max(1, Number(data.pagination?.totalPages || 1)));
           setServerCategories(data.categories || null);
+          if (data.nurtureStats) setServerNurtureStats(data.nurtureStats);
           setServerBatchGroups(Array.isArray(data.batchGroups) ? data.batchGroups : null);
           setServerBlocked(data.blocked || null);
           setStats(data.stats || { active: 0, queued: 0, completed: 0 });
@@ -589,7 +600,7 @@ function App() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [token, emailFilter, page, filters.query, filters.range, filters.status, filters.category, filters.batchKey]);
+  }, [token, emailFilter, page, screen, filters.query, filters.range, filters.status, filters.category, filters.batchKey, nurtureStatusFilter]);
 
   useEffect(() => {
     if (!token || !features.sub2apiMonitor) return undefined;
@@ -687,7 +698,11 @@ function App() {
   const passwordAddSelectedCount = selectedJobs.filter((job) => job.canAddPassword).length;
   const canAddPasswordSelected = selectedJobs.length > 0 && selectedJobs.length === selectedJobIds.size
     && passwordAddSelectedCount > 0;
-  const enablePoolEligibleSelected = selectedJobs.filter((job) => job.skipPool && !job.sessionOnly);
+  const enablePoolEligibleSelected = selectedJobs.filter((job) => (
+    (job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status))
+    || (job.skipPool && !job.sessionOnly)
+  ));
+  const keepaliveEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady);
 
   useEffect(() => {
     if (!token || !features.linkedAccounts) return undefined;
@@ -999,8 +1014,9 @@ function App() {
         body: JSON.stringify({
           text: batchText,
           proxyUrl: accountProxyUrl.trim(),
-          skipPool: batchSkipPool,
-          sessionOnly: batchSessionOnly,
+          nurture: batchNurture,
+          skipPool: batchNurture ? true : batchSkipPool,
+          sessionOnly: batchNurture ? true : batchSessionOnly,
           ...(showPool ? batchPool : {}),
         }),
       });
@@ -1009,7 +1025,8 @@ function App() {
       const returnedJobs = Array.isArray(data.jobs) ? data.jobs : [];
       setPage(1);
       setJobs((current) => mergeJobs(returnedJobs, current));
-      setScreen("tasks");
+      setScreen(batchNurture ? "nurture" : "tasks");
+      if (batchNurture) setNurtureStatusFilter("");
       if (createdCount === 0 && updatedCount > 0 && returnedJobs.length === 1) {
         setFilters({ query: returnedJobs[0].email, range: "all", status: "", category: "all", batchKey: "" });
         setUploadNotice(`账号 ${returnedJobs[0].email} 已存在，已沿用原任务并为你定位（如需重跑请点击重新授权或强制重新登录）`);
@@ -1026,6 +1043,7 @@ function App() {
       setBatchText("");
       setBatchSkipPool(false);
       setBatchSessionOnly(false);
+      setBatchNurture(false);
       setBatchPool({});
       setBatchError("");
       setBatchOpen(false);
@@ -1276,6 +1294,29 @@ function App() {
     }
   }
 
+  async function triggerKeepalive(ids) {
+    if (!ids.length || batchAction) return;
+    setBatchAction("keepalive");
+    setError("");
+    try {
+      const data = await apiFetch(token, "/api/jobs/keepalive", {
+        method: "POST",
+        body: JSON.stringify({ ids }),
+      });
+      const updatedMap = new Map((data.jobs || []).map((job) => [job.id, job]));
+      setJobs((current) => current.map((job) => updatedMap.get(job.id) || job));
+      const parts = [];
+      if (data.succeeded) parts.push(`保活成功 ${data.succeeded} 个`);
+      if (data.relogins) parts.push(`已触发自动重登 ${data.relogins} 个`);
+      if (data.failed?.length) parts.push(`未成功 ${data.failed.length} 个`);
+      setUploadNotice(parts.length ? `保活同步完成：${parts.join("，")}` : "已触发保活同步");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBatchAction("");
+    }
+  }
+
   function locateTask(id) {
     setFilters({ query: id, range: "all", status: "", category: "all", batchKey: "" });
     setSelectedJobIds(new Set());
@@ -1301,7 +1342,8 @@ function App() {
           gptpluschSmsAutomatic={Boolean(features.gptpluschSmsAutomatic)}
           smsProvider={activeSmsProvider}
           onUpload={() => uploadSelected([job.id])}
-          onEnablePool={job.skipPool && !job.sessionOnly ? () => openEnablePool([job]) : undefined}
+          onKeepalive={job.nurture && job.sessionReady ? () => triggerKeepalive([job.id]) : undefined}
+          onEnablePool={(job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status)) || (job.skipPool && !job.sessionOnly) ? () => openEnablePool([job]) : undefined}
           sub2apiUploadAvailable={Boolean(features.sub2apiUpload && sub2apiSettings.baseUrl && sub2apiSettings.adminApiKey)}
           totpSetupAvailable={Boolean(features.totpSetup)}
           passwordAddAvailable={Boolean(features.passwordAdd)}
@@ -1365,6 +1407,15 @@ function App() {
       <span>失败 {failedJobCount} 条</span>
     </span>
   ) : snapshotStatus;
+  const nurtureSummary = hasJobSnapshot ? (
+    <span className="task-summary-items">
+      <span>共 {serverNurtureStats.total ?? jobSelectionIndex.length} 个养号</span>
+      <span>保活正常 {serverNurtureStats.alive ?? 0}</span>
+      <span>会话失效 {serverNurtureStats.expired ?? 0}</span>
+      {serverNurtureStats.relogin > 0 && <span>自动重登中 {serverNurtureStats.relogin}</span>}
+      <span>每 5 小时自动同步保活</span>
+    </span>
+  ) : snapshotStatus;
 
   return (
     <main className="app-shell">
@@ -1386,9 +1437,15 @@ function App() {
         </div>
         <nav className="journal-nav" aria-label="工作台">{Object.entries(pages).filter(([key]) => {
           if (key === "smsPool") return features.smsCdkPool;
+          if (key === "nurture") return Boolean(features.nurture);
           return key === "tasks" || (key === "pool" ? features.emailChange : features.linkedAccounts);
         }).map(([key,title]) =>
           <button key={key} data-screen={key} type="button" aria-current={screen === key ? "page" : undefined} onClick={() => {
+            if (key !== screen) {
+              setSelectedJobIds(new Set());
+              setPage(1);
+              setFilters((current) => ({ ...current, query: "", batchKey: "" }));
+            }
             setScreen(key);
             if (key === "pool") refreshEmailPool();
           }}>{title}</button>)}</nav>
@@ -1400,9 +1457,11 @@ function App() {
         {screen === "smsPool" ? <SmsPool token={token} /> : <div className="section-heading">
           <div><h1>{pages[screen]}</h1><p>{screen === "tasks"
             ? taskSummary
+            : screen === "nurture" ? nurtureSummary
             : screen === "overview" ? "账号调度状态与待处理事项" : screen === "usage" ? "当前托管账号的已有额度快照" : `可用邮箱 ${emailPool.available ?? "—"} 个`}</p></div>
           {screen === "pool" ? <button className="primary-button" onClick={() => { setEmailPoolError(""); setEmailPoolNotice(""); setEmailPoolOpen(true); }}><Plus size={16} />导入邮箱</button>
-            : <button className="primary-button batch-add-button" onClick={() => { setBatchError(""); setBatchOpen(true); }} disabled={!token}><ListPlus size={16} />批量添加任务</button>}
+            : screen === "nurture" ? <button className="primary-button batch-add-button" onClick={() => { setBatchError(""); setBatchNurture(true); setBatchSkipPool(true); setBatchSessionOnly(true); setBatchOpen(true); }} disabled={!token}><ListPlus size={16} />批量导入养号</button>
+            : <button className="primary-button batch-add-button" onClick={() => { setBatchError(""); setBatchNurture(false); setBatchOpen(true); }} disabled={!token}><ListPlus size={16} />批量添加任务</button>}
         </div>}
         {error && (
           <div className="global-error" role="alert">
@@ -1544,9 +1603,9 @@ function App() {
           </div>
         )}
 
-        {screen === "tasks" && <>
-          <CategoryTabs value={filters.category} counts={categoryCounts} onChange={(value) => changeFilter("category", value)} />
-          {filters.category !== "pool" && (
+        {(screen === "tasks" || screen === "nurture") && <>
+          {screen === "tasks" && <CategoryTabs value={filters.category} counts={categoryCounts} onChange={(value) => changeFilter("category", value)} />}
+          {(screen === "nurture" || filters.category !== "pool") && (
             <BatchColorFilter
               groups={batchGroups}
               value={filters.batchKey}
@@ -1554,7 +1613,7 @@ function App() {
               onSelectGroup={features.bulkActions ? selectBatchGroup : undefined}
             />
           )}
-          {blockedJobIds.length > 0 && (
+          {screen === "tasks" && blockedJobIds.length > 0 && (
             <div className="blocked-cleanup-bar" role="region" aria-label="已封禁账号快捷筛选与清理">
               <button
                 type="button"
@@ -1575,7 +1634,18 @@ function App() {
               <span className="blocked-cleanup-hint">选中后可点击“批量删除”，按需勾选联动清理 Sub2API 关联账号</span>
             </div>
           )}
-          <TaskTools {...filters} change={changeFilter} view={view} setView={setPreferredView} />
+          {screen === "nurture" ? (
+            <NurtureTools
+              query={filters.query}
+              nurtureStatus={nurtureStatusFilter}
+              onQueryChange={(value) => changeFilter("query", value)}
+              onNurtureStatusChange={(value) => { setNurtureStatusFilter(value); setPage(1); }}
+              view={view}
+              setView={setPreferredView}
+            />
+          ) : (
+            <TaskTools {...filters} change={changeFilter} view={view} setView={setPreferredView} />
+          )}
         {features.bulkActions && jobs.length > 0 && (
           <div className={`selection-toolbar${selectedJobIds.size ? "" : " no-selection"}`}>
             <div className="selection-summary">
@@ -1624,6 +1694,17 @@ function App() {
                   <button type="button" className="secondary-button bulk-button" onClick={() => exportSelectedSource()} disabled={!selectedJobIds.size || Boolean(batchAction)}>
                     {batchAction === "source" ? <LoaderCircle className="spin" size={16} /> : <FileText size={16} />}
                     导出原始信息
+                  </button>
+                )}
+                {screen === "nurture" && keepaliveEligibleSelected.length > 0 && (
+                  <button
+                    type="button"
+                    className="secondary-button bulk-button"
+                    onClick={() => triggerKeepalive(keepaliveEligibleSelected.map((job) => job.id))}
+                    disabled={Boolean(batchAction)}
+                  >
+                    {batchAction === "keepalive" ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
+                    立即保活（{keepaliveEligibleSelected.length}）
                   </button>
                 )}
                 {enablePoolEligibleSelected.length > 0 && (
@@ -1688,13 +1769,13 @@ function App() {
                     aria-label="选择当前页全部任务"
                   />
                 </th>
-                <th>账号</th><th>登录方式</th><th>任务状态</th><th>号池状态</th><th>最近操作</th><th>时间</th>
+                <th>账号</th><th>登录方式</th><th>任务状态</th><th>{screen === "nurture" ? "保活状态" : "号池状态"}</th><th>最近操作</th><th>时间</th>
                 <th className="actions-heading">操作</th>
               </tr>
             </thead>
             <TaskBody cards={view === "cards"}>
               {!hasJobSnapshot && <tr><td colSpan="8" role="status">{snapshotStatus}</td></tr>}
-              {hasJobSnapshot && !jobs.length && <EmptyState filtered={Boolean(emailFilter.length || filters.query || filters.status || filters.range !== "all" || filters.category !== "all" || filters.batchKey)} />}
+              {hasJobSnapshot && !jobs.length && <EmptyState nurture={screen === "nurture"} filtered={Boolean(emailFilter.length || filters.query || (screen === "nurture" ? nurtureStatusFilter : filters.status) || filters.range !== "all" || (screen === "tasks" && filters.category !== "all") || filters.batchKey)} />}
               {jobs.map(renderJob)}
             </TaskBody>
           </table>
@@ -2343,7 +2424,14 @@ function App() {
         </Dialog>
       )}
       {batchOpen && (
-        <Dialog title="批量添加任务" subtitle={`${countBatchLines(batchText)} 条，超出并发上限后自动排队`} busy={batchBusy} onClose={() => setBatchOpen(false)} onSubmit={createBatch} initialFocus="#batch-input">
+        <Dialog
+          title={batchNurture ? "批量导入养号账号" : "批量添加任务"}
+          subtitle={batchNurture ? `${countBatchLines(batchText)} 条 · 网页登录后保留 Session，每 5 小时自动同 IP/同地区保活` : `${countBatchLines(batchText)} 条，超出并发上限后自动排队`}
+          busy={batchBusy}
+          onClose={() => { setBatchOpen(false); setBatchNurture(false); }}
+          onSubmit={createBatch}
+          initialFocus="#batch-input"
+        >
             <label className="batch-label" htmlFor="batch-input">账号列表 <span>{countBatchLines(batchText)} / 500 条</span></label>
             <textarea
               id="batch-input"
@@ -2360,30 +2448,36 @@ function App() {
                 ? "每行：邮箱----编码请求体，或 邮箱----密码----编码请求体；邮箱及可识别字段顺序不限"
                 : "每行一个账号：自动识别邮箱、密码、邮件 API 和 2FA，字段顺序不限"}
             </p></details>
-            <p className="batch-mode">{batchSessionOnly ? "当前模式 · 仅获取 Session" : batchSkipPool ? "当前模式 · 完成授权，跳过号池同步" : "默认模式 · 完成授权后自动同步到号池"}</p>
-            <label className="batch-pool-option">
-              <input type="checkbox" checked={batchSkipPool} disabled={batchBusy} onChange={(event) => {
-                const checked = event.target.checked;
-                setBatchSkipPool(checked);
-                if (checked) setBatchSessionOnly(false);
-              }} />
-              <span><strong>不导入到号池</strong><small>只完成授权，不自动同步；可批量导出账密、2FA 和邮件接码资料。已有任务保持原设置。</small></span>
-            </label>
-            <label className="batch-pool-option session-only-option">
-              <input type="checkbox" checked={batchSessionOnly} disabled={batchBusy} onChange={(event) => {
-                const checked = event.target.checked;
-                setBatchSessionOnly(checked);
-                if (checked) setBatchSkipPool(false);
-              }} />
-              <span><strong>仅获取 Session</strong><small>仅通过网页授权获取最新 Session JSON，保存后可复制；不执行 Codex 授权，也不导入号池。</small></span>
-            </label>
-            {showPool && <PoolOptions token={token} value={batchPool} onChange={setBatchPool} busy={batchBusy} />}
+            {batchNurture ? (
+              <p className="batch-mode">当前模式 · 养号保活（自动分批次，登录后保留 Session，每 5 小时保活，会话失效自动密码+2FA重登）</p>
+            ) : (
+              <>
+                <p className="batch-mode">{batchSessionOnly ? "当前模式 · 仅获取 Session" : batchSkipPool ? "当前模式 · 完成授权，跳过号池同步" : "默认模式 · 完成授权后自动同步到号池"}</p>
+                <label className="batch-pool-option">
+                  <input type="checkbox" checked={batchSkipPool} disabled={batchBusy} onChange={(event) => {
+                    const checked = event.target.checked;
+                    setBatchSkipPool(checked);
+                    if (checked) setBatchSessionOnly(false);
+                  }} />
+                  <span><strong>不导入到号池</strong><small>只完成授权，不自动同步；可批量导出账密、2FA 和邮件接码资料。已有任务保持原设置。</small></span>
+                </label>
+                <label className="batch-pool-option session-only-option">
+                  <input type="checkbox" checked={batchSessionOnly} disabled={batchBusy} onChange={(event) => {
+                    const checked = event.target.checked;
+                    setBatchSessionOnly(checked);
+                    if (checked) setBatchSkipPool(false);
+                  }} />
+                  <span><strong>仅获取 Session</strong><small>仅通过网页授权获取最新 Session JSON，保存后可复制；不执行 Codex 授权，也不导入号池。</small></span>
+                </label>
+                {showPool && <PoolOptions token={token} value={batchPool} onChange={setBatchPool} busy={batchBusy} />}
+              </>
+            )}
             {batchError && <div className="dialog-error" role="alert" ref={batchAlert}><CircleAlert size={15} />{batchError}</div>}
             <div className="dialog-footer">
-              <button type="button" className="cancel-button" onClick={() => setBatchOpen(false)} disabled={batchBusy}>取消</button>
+              <button type="button" className="cancel-button" onClick={() => { setBatchOpen(false); setBatchNurture(false); }} disabled={batchBusy}>取消</button>
               <button type="submit" className="primary-button" disabled={!batchText.trim() || batchBusy || emptyGroups || countBatchLines(batchText) > 500}>
                 {batchBusy ? <LoaderCircle className="spin" size={17} /> : <ListPlus size={17} />}
-                {batchBusy ? "正在创建…" : countBatchLines(batchText) ? `创建 ${countBatchLines(batchText)} 条任务` : "创建任务"}
+                {batchBusy ? "正在创建…" : countBatchLines(batchText) ? `创建 ${countBatchLines(batchText)} 条${batchNurture ? "养号" : ""}任务` : "创建任务"}
               </button>
             </div>
         </Dialog>
@@ -2396,7 +2490,11 @@ function App() {
           onClose={() => { if (!enablePoolBusy) setEnablePoolJobs(null); }}
           onSubmit={submitEnablePool}
         >
-          <p className="dialog-hint">转入后将归类为“号池账号”，已完成授权的账号会立即自动同步到 Sub2API；未完成授权的账号会在授权完成后自动同步。</p>
+          <p className="dialog-hint">
+            {enablePoolJobs.some((job) => job.nurture)
+              ? "养号账号转入号池后，将停止 5 小时保活并立即自动排队执行 Codex OAuth 授权，授权完成后自动同步到所选 Sub2API 分组。"
+              : "转入后将归类为“号池账号”，已完成授权的账号会立即自动同步到 Sub2API；未完成授权的账号会在授权完成后自动同步。"}
+          </p>
           {enablePoolSkippedCount > 0 && (
             <p className="dialog-hint">已自动跳过 {enablePoolSkippedCount} 个已是号池账号或仅获取 Session 的任务。</p>
           )}
@@ -2451,14 +2549,14 @@ function App() {
   );
 }
 
-function EmptyState({ filtered = false }) {
+function EmptyState({ filtered = false, nurture = false }) {
   return (
     <tr>
       <td colSpan="8">
         <div className="empty-state">
           <div><Mail size={24} /></div>
-          <h3>{filtered ? "没有匹配账号" : "暂无授权任务"}</h3>
-          <p>{filtered ? "试试其他邮箱、任务编号或筛选条件。" : "点击“批量添加任务”添加账号。"}</p>
+          <h3>{filtered ? "没有匹配账号" : nurture ? "暂无养号账号" : "暂无授权任务"}</h3>
+          <p>{filtered ? "试试其他邮箱、任务编号或筛选条件。" : nurture ? "点击“批量导入养号”添加账号，登录后每 5 小时自动同步保活。" : "点击“批量添加任务”添加账号。"}</p>
         </div>
       </td>
     </tr>
@@ -2560,7 +2658,36 @@ function JobRow(props) {
   return <TaskRow {...props} />;
 }
 
-function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
+function NurtureHealth({ job }) {
+  const status = job.nurtureStatus || (job.sessionReady ? "alive" : "pending");
+  const labels = {
+    alive: ["保活正常", "online"],
+    expired: ["会话失效", "offline"],
+    relogin: ["自动重登中", "pending"],
+    error: ["同步异常", "reauth"],
+    pending: ["待登录", "pending"],
+  };
+  const [label, kind] = labels[status] || labels.pending;
+  const lastAt = job.nurtureLastKeepaliveAt ? journalTime(job.nurtureLastKeepaliveAt).slice(5) : "";
+  const nextAt = job.nurtureNextKeepaliveAt ? journalTime(job.nurtureNextKeepaliveAt).slice(5) : "";
+  return (
+    <div className="account-health nurture-health">
+      <span className={`account-health-pill ${kind}`}>
+        {(job.nurtureKeepaliveBusy || status === "relogin") && <LoaderCircle size={11} className="spin" />}
+        {job.nurtureKeepaliveBusy ? "保活同步中" : label}
+      </span>
+      {job.nurtureKeepaliveCount > 0 && <span className="nurture-meta">已保活 {job.nurtureKeepaliveCount} 次</span>}
+      {(lastAt || nextAt) && (
+        <span className="nurture-meta">
+          {lastAt ? `上次 ${lastAt}` : ""}{lastAt && nextAt ? " · " : ""}{nextAt ? `下次 ${nextAt}` : ""}
+        </span>
+      )}
+      {job.nurtureLastError && <p className="account-issue" role="status">{job.nurtureLastError}</p>}
+    </div>
+  );
+}
+
+function TaskRow({ accountActions, onLocate, onKeepalive, onEnablePool, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
   const terminal = ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
   const [value, setValue] = useState("");
   const [smsCdk, setSmsCdk] = useState("");
@@ -2886,7 +3013,8 @@ function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded,
       </td>
       <td data-label="登录方式">
         <div className="login-meta">
-          {job.sessionOnly ? <span className="local-account-tag">仅获取 Session</span>
+          {job.nurture ? <span className="local-account-tag">养号保活</span>
+            : job.sessionOnly ? <span className="local-account-tag">仅获取 Session</span>
             : job.skipPool ? <span className="local-account-tag">仅授权 · 不入池</span>
             : <LoginMethodBadge job={job} />}
           <span className="card-operation">· {operationLabel(job.lastOperationType)}</span>
@@ -2894,7 +3022,7 @@ function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded,
         </div>
       </td>
       <td data-label="状态"><StatusBadge status={job.status} /></td>
-      <td data-label="号池状态">{linkedAccountEnabled ? <AccountHealth job={job} item={linkedAccount} loading={linkedAccountLoading} /> : "—"}</td>
+      <td data-label={job.nurture ? "保活状态" : "号池状态"}>{job.nurture ? <NurtureHealth job={job} /> : linkedAccountEnabled ? <AccountHealth job={job} item={linkedAccount} loading={linkedAccountLoading} /> : "—"}</td>
       <td className="step-cell" data-label="当前操作">
         <div className="step-header">
           <span className="operation-kind">{operationLabel(job.lastOperationType)}</span>
@@ -3183,6 +3311,11 @@ function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded,
         }}>
           {onLocate && <button type="button" onClick={onLocate}>定位授权任务</button>}
           {accountActions && <button type="button" className="account-detail-button" onClick={accountActions.detail}>账号详情</button>}
+          {onKeepalive && (
+            <button type="button" className="keepalive-button" onClick={onKeepalive} disabled={submitting || job.nurtureKeepaliveBusy} title="立即使用当前 Session 与同地区 IP 同步保活">
+              <RefreshCw size={16} className={job.nurtureKeepaliveBusy ? "spin" : ""} />立即保活
+            </button>
+          )}
           {onEnablePool && (
             <button type="button" className="enable-pool-button" onClick={onEnablePool} disabled={submitting} title="转为号池账号并触发同步">
               <Send size={16} />转入号池
@@ -3521,6 +3654,8 @@ function shortId(id) {
 function operationLabel(type) {
   return ({
     initial_authorization: "首次授权",
+    nurture: "养号登录",
+    session_only: "仅获取 Session",
     reauthorize: "重新授权",
     relogin: "重新登录并授权",
     automatic_relogin: "号池自动重登并授权",

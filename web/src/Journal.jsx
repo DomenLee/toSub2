@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Copy, Download, LayoutGrid, List, RefreshCw, Search, Trash2 } from "lucide-react";
 
-export const pages = { overview: "账号概览", tasks: "授权任务", usage: "分组额度", pool: "邮箱池", smsPool: "接码 CDK 池" };
+export const pages = { overview: "账号概览", tasks: "授权任务", nurture: "养号列表", usage: "分组额度", pool: "邮箱池", smsPool: "接码 CDK 池" };
 
 const inactive = new Set(["queued", "completed", "failed", "reauth_required", "resume_available", "canceled"]);
 
@@ -74,7 +74,7 @@ export function isBlockedJob(job, detail = null) {
   return /account_(?:deactivated|deleted|suspended|disabled)|已确认封禁|永久停用/i.test(err);
 }
 
-export function journalRows(rows, { query, range, status, category = "all", batchKey = "" }, details = null) {
+export function journalRows(rows, { query, range, status, nurtureStatus = "", category = "all", batchKey = "" }, details = null) {
   const search = query.trim().toLowerCase();
   const day = 86_400_000;
   const offset = 8 * 3_600_000;
@@ -82,10 +82,19 @@ export function journalRows(rows, { query, range, status, category = "all", batc
   const since = range === "today" ? today : range === "week" ? today - 6 * day : 0;
   const time = job => Date.parse(job.lastOperationAt || job.createdAt) || 0;
   return rows.filter(job => {
+    if (category === "nurture") {
+      if (!job.nurture) return false;
+    } else if (job.nurture) {
+      return false;
+    }
     if (category === "pool" && accountCategory(job) !== "pool") return false;
     if (category === "local" && accountCategory(job) !== "local") return false;
     if (batchKey && jobBatchKey(job) !== batchKey) return false;
     if (search && ![job.email, job.id].some(value => value.toLowerCase().includes(search))) return false;
+    if (nurtureStatus) {
+      const effectiveNurture = job.nurtureStatus || (job.sessionReady ? "alive" : "pending");
+      if (effectiveNurture !== nurtureStatus) return false;
+    }
     if (status === "blocked") {
       if (!isBlockedJob(job, details?.[job.id])) return false;
     } else if (status === "active") {
@@ -252,6 +261,23 @@ export function BatchColorFilter({ groups, value, onChange, onSelectGroup }) {
         </button>
       )}
     </div>
+  </div>;
+}
+
+const nurtureStatuses = [
+  ["", "全部保活状态"],
+  ["alive", "保活正常"],
+  ["expired", "会话失效"],
+  ["relogin", "自动重登中"],
+  ["pending", "待登录"],
+  ["error", "同步异常"],
+];
+
+export function NurtureTools({ query, nurtureStatus, onQueryChange, onNurtureStatusChange, view, setView }) {
+  return <div className="journal-tools">
+    <SearchField name="nurture-filter" label="搜索养号邮箱或任务编号" value={query} onChange={onQueryChange} />
+    <Filter label="保活状态" value={nurtureStatus} options={nurtureStatuses} onChange={onNurtureStatusChange} />
+    <div className="journal-switch">{[["list", List, "列表视图"], ["cards", LayoutGrid, "卡片视图"]].map(([key, Icon, title]) => <button key={key} type="button" aria-label={title} title={title} aria-pressed={view === key} onClick={() => setView(key)}><Icon size={16} /></button>)}</div>
   </div>;
 }
 

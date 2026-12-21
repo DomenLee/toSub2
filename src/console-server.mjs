@@ -15,6 +15,7 @@ import { createCredentialStore } from "./credential-store.mjs";
 import { createEmailPool } from "./email-pool.mjs";
 import { createSmsPool } from "./sms-pool.mjs";
 import { createAutoProxyStore, fallback711Region } from "./auto-proxy.mjs";
+import { createSessionKeepalive } from "./session-keepalive.mjs";
 import {
   fetchMailboxOtpCandidates,
   filterMailboxOtpCandidatesByRequestTime,
@@ -155,6 +156,15 @@ function computeRecentBatchGroups(rows, limit = LOCAL_BATCH_COLOR_COUNT) {
 }
 
 const jobs = new Map();
+const sessionKeepalive = createSessionKeepalive({
+  jobs,
+  autoProxy,
+  reloginJob: (job) => forceReloginJob(job, {}),
+  saveJobMetadata,
+  touch,
+  appendJobLog,
+  intervalMs: readIntegerEnv("TOSUB2_NURTURE_KEEPALIVE_MS", 5 * 60 * 60_000, 60_000),
+});
 const deletedJobIds = new Set();
 const customSmsPoolPositions = new Map();
 const emailJobLocks = new Map();
@@ -213,6 +223,7 @@ await autoProxy.load();
 await loadSub2ApiMonitorConfiguration();
 if (GPTPLUSCH_SMS_AUTO) await smsPool.recover();
 await syncCompletedOutputs(true);
+sessionKeepalive.start();
 scheduleQueuedJobs();
 scheduleSub2ApiMonitor();
 
@@ -313,6 +324,7 @@ async function handleApi(req, res, requestUrl) {
         tlsFingerprint: true,
         totpSetup: true,
         passwordAdd: true,
+        nurture: true,
         emailChange: true,
         forceRelogin: true,
         autoProxy: true,
@@ -429,6 +441,7 @@ async function handleApi(req, res, requestUrl) {
       query: requestUrl.searchParams.get("query") || "",
       range: requestUrl.searchParams.get("range") || "all",
       status: requestUrl.searchParams.get("status") || "",
+      nurtureStatus: requestUrl.searchParams.get("nurtureStatus") || "",
       category: requestUrl.searchParams.get("category") || "all",
       batchKey: requestUrl.searchParams.get("batchKey") || "",
       ids: idsParam ? idsParam.split(",").map((v) => v.trim()).filter(Boolean).slice(0, 200) : null,
@@ -448,6 +461,7 @@ async function handleApi(req, res, requestUrl) {
       query: typeof body.query === "string" ? body.query : "",
       range: typeof body.range === "string" ? body.range : "all",
       status: typeof body.status === "string" ? body.status : "",
+      nurtureStatus: typeof body.nurtureStatus === "string" ? body.nurtureStatus : "",
       category: typeof body.category === "string" ? body.category : "all",
       batchKey: typeof body.batchKey === "string" ? body.batchKey : "",
       ids: Array.isArray(body.ids) ? body.ids.map((v) => String(v || "").trim()).filter(Boolean).slice(0, 200) : null,
@@ -499,15 +513,19 @@ async function handleApi(req, res, requestUrl) {
     const proxyUrl = normalizeProxyUrl(body.proxyUrl);
     if (body.skipPool !== undefined && typeof body.skipPool !== "boolean") throw httpError(400, "不导入到号池选项必须为布尔值");
     if (body.sessionOnly !== undefined && typeof body.sessionOnly !== "boolean") throw httpError(400, "仅获取 Session 选项必须为布尔值");
-    const skipPool = body.skipPool === true;
-    const sessionOnly = body.sessionOnly === true;
-    if (skipPool && sessionOnly) throw httpError(400, "仅获取 Session 与不导入到号池不能同时勾选");
+    if (body.nurture !== undefined && typeof body.nurture !== "boolean") throw httpError(400, "养号模式选项必须为布尔值");
+    const nurture = body.nurture === true;
+    const skipPool = nurture ? true : body.skipPool === true;
+    const sessionOnly = nurture ? true : body.sessionOnly === true;
+    if (!nurture && skipPool && sessionOnly) throw httpError(400, "仅获取 Session 与不导入到号池不能同时勾选");
     const checkMode = (existing) => {
-      if (existing && (Boolean(existing.skipPool) !== skipPool || Boolean(existing.sessionOnly) !== sessionOnly)) throw httpError(409, `${existing.email} 已有任务的授权模式不同，请从本批移除此邮箱，或使用与原任务相同的选项`);
+      if (existing && (Boolean(existing.nurture) !== nurture || Boolean(existing.skipPool) !== skipPool || Boolean(existing.sessionOnly) !== sessionOnly)) {
+        throw httpError(409, `${existing.email} 已有任务的授权模式不同，请从本批移除此邮箱，或使用与原任务相同的选项`);
+      }
     };
     entries.forEach((entry) => checkMode(findJobByEmail(entry.email)));
     const poolOptions = await readPoolOptions(body);
-    const hasNewLocalEntry = (skipPool || sessionOnly) && entries.some((entry) => !findJobByEmail(entry.email));
+    const hasNewLocalEntry = (nurture || skipPool || sessionOnly) && entries.some((entry) => !findJobByEmail(entry.email));
     const localBatchColor = hasNewLocalEntry ? allocateLocalBatchColor() : null;
     const localBatchId = hasNewLocalEntry ? crypto.randomUUID() : null;
     const results = await Promise.all(entries.map((entry) => withEmailJobLock(entry.email, async () => {
@@ -517,7 +535,7 @@ async function handleApi(req, res, requestUrl) {
         await updateJobCredentials(existing, entry, { proxyUrl, hasProxyUpdate: true });
         return { job: existing, updated: true };
       }
-      return { job: await startJob(entry.email, entry, proxyUrl, { skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
+      return { job: await startJob(entry.email, entry, proxyUrl, { nurture, skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
     })));
     sendJson(res, 201, {
       jobs: results.map((item) => publicJob(item.job)),
@@ -548,6 +566,26 @@ async function handleApi(req, res, requestUrl) {
     return;
   }
 
+  if (req.method === "POST" && requestUrl.pathname === "/api/jobs/keepalive") {
+    const body = await readJson(req);
+    const selected = resolveSelectedJobs(body.ids);
+    const results = await Promise.all(selected.map(async (job) => {
+      if (!job.nurture) return { id: job.id, email: job.email, ok: false, error: "仅养号列表账号支持保活同步" };
+      const outcome = await sessionKeepalive.trigger(job);
+      return { id: job.id, email: job.email, ...outcome };
+    }));
+    const succeeded = results.filter((item) => item.ok).length;
+    const relogins = results.filter((item) => item.reloginStarted).length;
+    sendJson(res, 200, {
+      jobs: selected.map(publicJob),
+      results,
+      succeeded,
+      relogins,
+      failed: results.filter((item) => !item.ok && !item.reloginStarted),
+    });
+    return;
+  }
+
   if (req.method === "POST" && requestUrl.pathname === "/api/jobs/enable-pool") {
     const body = await readJson(req);
     const selected = resolveSelectedJobs(body.ids);
@@ -557,14 +595,27 @@ async function handleApi(req, res, requestUrl) {
     });
     const validate = (job) => {
       if (job.deleted || jobs.get(job.id) !== job) throw httpError(409, `${job.email} 任务状态已变化，请刷新后重试`);
-      if (job.sessionOnly) throw httpError(409, `${job.email} 为仅获取 Session 模式，没有 Codex 授权文件，无法直接转入号池`);
-      if (!job.skipPool) throw httpError(409, `${job.email} 已是号池账号，无需重复转入`);
+      if (job.sessionOnly && !job.nurture) throw httpError(409, `${job.email} 为仅获取 Session 模式，没有 Codex 授权文件，无法直接转入号池`);
+      if (job.nurture && isActive(job.status)) throw httpError(409, `${job.email} 当前正在执行登录任务，请等待完成后再转入号池`);
+      if (!job.skipPool && !job.nurture) throw httpError(409, `${job.email} 已是号池账号，无需重复转入`);
       assertPoolEnableAllowed(job);
     };
     selected.forEach(validate);
     const settled = await Promise.allSettled(selected.map((job) => withEmailJobLock(job.email, async () => {
       validate(job);
+      const fromNurture = Boolean(job.nurture);
+      if (fromNurture) {
+        await reloadMissingJobCredentials(job);
+        if (!job.password && !job.hasPasswordCredential && !job.mailApiUrl) {
+          throw httpError(409, `${job.email} 缺少登录密码或收码配置，无法自动执行 Codex OAuth 入池`);
+        }
+      }
       const previous = {
+        nurture: job.nurture,
+        nurtureStatus: job.nurtureStatus,
+        nurtureNextKeepaliveAt: job.nurtureNextKeepaliveAt,
+        nurtureLastError: job.nurtureLastError,
+        sessionOnly: job.sessionOnly,
         skipPool: job.skipPool,
         localBatchColor: job.localBatchColor,
         localBatchId: job.localBatchId,
@@ -574,6 +625,11 @@ async function handleApi(req, res, requestUrl) {
         lastOperationAt: job.lastOperationAt,
         updatedAt: job.updatedAt,
       };
+      job.nurture = false;
+      job.nurtureStatus = null;
+      job.nurtureNextKeepaliveAt = null;
+      job.nurtureLastError = null;
+      if (fromNurture) job.sessionOnly = false;
       job.skipPool = false;
       job.localBatchColor = null;
       job.localBatchId = null;
@@ -587,7 +643,11 @@ async function handleApi(req, res, requestUrl) {
         Object.assign(job, previous);
         throw error;
       }
-      return job;
+      if (fromNurture) {
+        appendJobLog(job, "[nurture] 已从养号列表转入号池，立即自动排队执行 Codex OAuth 授权并入池。\n");
+        await forceReloginJob(job, {});
+      }
+      return { job, fromNurture };
     })));
     const updated = [];
     const failed = [];
@@ -599,9 +659,9 @@ async function handleApi(req, res, requestUrl) {
       const firstError = settled.find((item) => item.status === "rejected")?.reason;
       throw firstError || httpError(409, "选中的账号均无法转入号池");
     }
-    updated.forEach((job) => { syncEnabledPoolJob(job); });
+    updated.forEach(({ job, fromNurture }) => { if (!fromNurture) syncEnabledPoolJob(job); });
     scheduleQueuedJobs();
-    sendJson(res, 200, { jobs: updated.map(publicJob), updated: updated.length, failed });
+    sendJson(res, 200, { jobs: updated.map(({ job }) => publicJob(job)), updated: updated.length, failed });
     return;
   }
 
@@ -944,16 +1004,19 @@ async function sendJobsPage(res, requestedPage, options = {}) {
   const search = String(normalizedOptions.query || "").trim().toLowerCase();
   const range = String(normalizedOptions.range || "all");
   const status = String(normalizedOptions.status || "");
+  const nurtureStatus = String(normalizedOptions.nurtureStatus || "");
   const category = String(normalizedOptions.category || "all");
   const batchKey = String(normalizedOptions.batchKey || "");
   const idSet = normalizedOptions.ids?.length ? new Set(normalizedOptions.ids) : null;
 
   const allJobs = listUniqueJobs().sort((a, b) => jobSortTimestamp(b) - jobSortTimestamp(a));
+  const nurtureJobs = allJobs.filter((job) => job.nurture === true);
+  const taskJobs = allJobs.filter((job) => !job.nurture);
   const blockedSet = getExternalBlockedJobIds();
   if (normalizedOptions.blockedIds?.length) {
     for (const id of normalizedOptions.blockedIds) blockedSet.add(id);
   }
-  for (const job of allJobs) {
+  for (const job of taskJobs) {
     if (job.autoRepairBlocked) blockedSet.add(job.id);
   }
 
@@ -963,7 +1026,8 @@ async function sendJobsPage(res, requestedPage, options = {}) {
   const today = Math.floor((Date.now() + offset) / day) * day - offset;
   const since = range === "today" ? today : range === "week" ? today - 6 * day : 0;
 
-  const visibleJobs = allJobs.filter((job) => {
+  const scopeJobs = idSet ? allJobs : (category === "nurture" ? nurtureJobs : taskJobs);
+  const visibleJobs = scopeJobs.filter((job) => {
     if (idSet && !idSet.has(job.id)) return false;
     if (emailSet && !emailSet.has(job.email.toLowerCase())) return false;
     const isLocal = Boolean(job.skipPool || job.sessionOnly);
@@ -971,6 +1035,10 @@ async function sendJobsPage(res, requestedPage, options = {}) {
     if (category === "local" && !isLocal) return false;
     if (batchKey && jobBatchKeyOf(job) !== batchKey) return false;
     if (search && ![job.email, job.id].some((value) => String(value || "").toLowerCase().includes(search))) return false;
+    if (nurtureStatus) {
+      const effectiveNurtureStatus = job.nurtureStatus || (job.sessionReady ? "alive" : "pending");
+      if (effectiveNurtureStatus !== nurtureStatus) return false;
+    }
     if (status === "blocked") {
       if (!blockedSet.has(job.id)) return false;
     } else if (status === "active") {
@@ -982,30 +1050,39 @@ async function sendJobsPage(res, requestedPage, options = {}) {
     return true;
   });
 
-  const poolCount = allJobs.filter((job) => !(job.skipPool || job.sessionOnly)).length;
-  const blockedJobIds = allJobs.filter((job) => blockedSet.has(job.id)).map((job) => job.id);
+  const poolCount = taskJobs.filter((job) => !(job.skipPool || job.sessionOnly)).length;
+  const blockedJobIds = taskJobs.filter((job) => blockedSet.has(job.id)).map((job) => job.id);
   const total = visibleJobs.length;
   const totalPages = idSet ? 1 : Math.max(1, Math.ceil(total / PAGE_SIZE));
   const page = idSet ? 1 : Math.min(requestedPage, totalPages);
   const start = (page - 1) * PAGE_SIZE;
   const pageJobs = idSet ? visibleJobs : visibleJobs.slice(start, start + PAGE_SIZE);
-  const hasFilter = Boolean(emailSet || idSet || search || status || batchKey || range !== "all" || category !== "all");
+  const hasFilter = Boolean(emailSet || idSet || search || status || nurtureStatus || batchKey || range !== "all" || (category !== "all" && category !== "nurture"));
+  const selectionSource = emailSet ? visibleJobs : (category === "nurture" ? nurtureJobs : taskJobs);
 
   sendJson(res, 200, {
     serverFiltered: true,
     jobs: pageJobs.map(publicJob),
-    selection: (emailSet ? visibleJobs : allJobs).map(publicSelectionJob),
-    pagination: { page, pageSize: PAGE_SIZE, total, totalPages, totalAll: allJobs.length },
+    selection: selectionSource.map(publicSelectionJob),
+    pagination: { page, pageSize: PAGE_SIZE, total, totalPages, totalAll: scopeJobs.length },
     filter: { active: hasFilter, requested: emailFilter?.length || 0, matched: total },
     stats: {
       active: allJobs.filter(occupiesActiveSlot).length,
       waiting: allJobs.filter(isWaitingForManualEmail).length,
       queued: allJobs.filter((job) => job.status === "queued").length,
-      completed: allJobs.filter((job) => job.status === "completed").length,
-      failed: allJobs.filter((job) => job.status === "failed").length,
+      completed: taskJobs.filter((job) => job.status === "completed").length,
+      failed: taskJobs.filter((job) => job.status === "failed").length,
     },
-    categories: { all: allJobs.length, pool: poolCount, local: allJobs.length - poolCount },
-    batchGroups: computeRecentBatchGroups(allJobs),
+    nurtureStats: {
+      total: nurtureJobs.length,
+      alive: nurtureJobs.filter((job) => (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) === "alive").length,
+      expired: nurtureJobs.filter((job) => job.nurtureStatus === "expired").length,
+      relogin: nurtureJobs.filter((job) => job.nurtureStatus === "relogin").length,
+      pending: nurtureJobs.filter((job) => !job.sessionReady && job.nurtureStatus !== "expired" && job.nurtureStatus !== "relogin").length,
+      error: nurtureJobs.filter((job) => job.nurtureStatus === "error").length,
+    },
+    categories: { all: taskJobs.length, pool: poolCount, local: taskJobs.length - poolCount, nurture: nurtureJobs.length },
+    batchGroups: computeRecentBatchGroups(category === "nurture" ? nurtureJobs : taskJobs),
     blocked: { count: blockedJobIds.length, jobIds: blockedJobIds },
   });
 }
@@ -1097,11 +1174,18 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     createdAt,
     updatedAt: createdAt,
     lastOperationAt: createdAt,
-    lastOperationType: options.sessionOnly ? "session_only" : "initial_authorization",
-    skipPool: options.skipPool === true || options.sessionOnly === true,
-    localBatchColor: (options.skipPool === true || options.sessionOnly === true) ? normalizeLocalBatchColor(options.localBatchColor) : null,
-    localBatchId: (options.skipPool === true || options.sessionOnly === true) ? normalizeLocalBatchId(options.localBatchId) : null,
-    sessionOnly: options.sessionOnly === true,
+    lastOperationType: options.nurture ? "nurture" : options.sessionOnly ? "session_only" : "initial_authorization",
+    nurture: options.nurture === true,
+    nurtureStatus: options.nurture === true ? "pending" : null,
+    nurtureLastKeepaliveAt: null,
+    nurtureNextKeepaliveAt: null,
+    nurtureKeepaliveCount: 0,
+    nurtureLastError: null,
+    nurtureLastAutoReloginAt: null,
+    skipPool: options.nurture === true || options.skipPool === true || options.sessionOnly === true,
+    localBatchColor: (options.nurture === true || options.skipPool === true || options.sessionOnly === true) ? normalizeLocalBatchColor(options.localBatchColor) : null,
+    localBatchId: (options.nurture === true || options.skipPool === true || options.sessionOnly === true) ? normalizeLocalBatchId(options.localBatchId) : null,
+    sessionOnly: options.nurture === true || options.sessionOnly === true,
     poolGroupIds: options.poolGroupIds,
     forcePriority: options.forcePriority === true,
     sessionReady: false,
@@ -1426,12 +1510,25 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
     if (code === 0 && job.sessionReady && (await fileExists(job.sessionPath))) {
       job.loginCheckpointAvailable = false;
       job.status = "completed";
-      job.prompt = "Session 获取完成，可以复制 Session JSON";
-      job.completedAt = new Date().toISOString();
+      const completedAt = new Date().toISOString();
+      job.completedAt = completedAt;
+      if (job.nurture) {
+        job.nurtureStatus = "alive";
+        job.nurtureLastKeepaliveAt = completedAt;
+        job.nurtureNextKeepaliveAt = sessionKeepalive.nextKeepaliveAt();
+        job.nurtureLastError = null;
+        job.prompt = "养号会话已就绪，每 5 小时自动同步保活";
+      } else {
+        job.prompt = "Session 获取完成，可以复制 Session JSON";
+      }
       touch(job);
       await saveJobMetadata(job);
       scheduleQueuedJobs();
       return;
+    }
+    if (job.nurture && job.nurtureStatus === "relogin") {
+      job.nurtureStatus = "expired";
+      job.nurtureLastError = "后台自动重登未完成，请手动重新登录";
     }
     if (job.status !== "failed") failJob(job, signal ? `网页登录进程被 ${signal} 终止` : `网页登录进程退出，代码 ${code ?? "未知"}`);
     scheduleQueuedJobs();
@@ -4044,6 +4141,7 @@ async function runSub2ApiMonitor(trigger = "scheduled") {
     };
     try {
       await syncCompletedOutputs(true);
+sessionKeepalive.start();
       await retryPendingSub2ApiUploads(config, summary);
       if (shuttingDown) throw httpError(503, "服务正在关闭，已停止号池巡检");
       const remoteAccounts = await listSub2ApiErrorAccounts(config);
@@ -4431,6 +4529,13 @@ function publicJob(job) {
     completedAt: job.completedAt,
     lastError: job.lastError,
     canDownload: Boolean(job.resultSaved),
+    nurture: Boolean(job.nurture),
+    nurtureStatus: job.nurture ? (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) : null,
+    nurtureLastKeepaliveAt: job.nurtureLastKeepaliveAt || null,
+    nurtureNextKeepaliveAt: job.nurtureNextKeepaliveAt || null,
+    nurtureKeepaliveCount: Number(job.nurtureKeepaliveCount || 0),
+    nurtureLastError: job.nurtureLastError || null,
+    nurtureKeepaliveBusy: sessionKeepalive.isInFlight(job.id),
     sessionOnly: Boolean(job.sessionOnly),
     sessionReady: Boolean(job.sessionReady),
     loginMode: job.loginMode || (job.mailApiUrl ? "email_otp" : "manual"),
@@ -4491,6 +4596,8 @@ function publicSelectionJob(job) {
     id: job.id,
     email: job.email,
     status: job.status,
+    nurture: Boolean(job.nurture),
+    nurtureStatus: job.nurture ? (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) : null,
     skipPool: Boolean(job.skipPool),
     sessionOnly: Boolean(job.sessionOnly),
     sessionReady: Boolean(job.sessionReady),
@@ -4825,6 +4932,13 @@ async function syncCompletedOutputs(force = false) {
             child: null,
             parserTail: "",
             resultSaved: false,
+            nurture: metadata.nurture === true,
+            nurtureStatus: metadata.nurture === true ? (metadata.nurture_status || "alive") : null,
+            nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || restoredAt,
+            nurtureNextKeepaliveAt: metadata.nurture_next_keepalive_at || (metadata.nurture === true ? sessionKeepalive.nextKeepaliveAt() : null),
+            nurtureKeepaliveCount: Number(metadata.nurture_keepalive_count || 0),
+            nurtureLastError: metadata.nurture_last_error || null,
+            nurtureLastAutoReloginAt: metadata.nurture_last_auto_relogin_at || null,
             sessionOnly: true,
             sessionReady: true,
             skipPool: true,
@@ -5026,7 +5140,14 @@ async function syncCompletedOutputs(force = false) {
           child: null,
           parserTail: "",
           resultSaved: false,
-          sessionOnly: metadata.session_only === true,
+          nurture: metadata.nurture === true,
+          nurtureStatus: metadata.nurture === true ? (metadata.nurture_status || "pending") : null,
+          nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || null,
+          nurtureNextKeepaliveAt: metadata.nurture_next_keepalive_at || null,
+          nurtureKeepaliveCount: Number(metadata.nurture_keepalive_count || 0),
+          nurtureLastError: metadata.nurture_last_error || null,
+          nurtureLastAutoReloginAt: metadata.nurture_last_auto_relogin_at || null,
+          sessionOnly: metadata.session_only === true || metadata.nurture === true,
           sessionReady: false,
           loginMode: metadata.login_mode === "password" || storedCredentials.password ? "password" : (mailApiUrl ? "email_otp" : metadata.login_mode || "manual"),
           password: storedCredentials.password,
@@ -5134,7 +5255,14 @@ async function syncCompletedOutputs(force = false) {
           child: null,
           parserTail: "",
           resultSaved: false,
-          sessionOnly: metadata.session_only === true,
+          nurture: metadata.nurture === true,
+          nurtureStatus: metadata.nurture === true ? (metadata.nurture_status || "pending") : null,
+          nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || null,
+          nurtureNextKeepaliveAt: metadata.nurture_next_keepalive_at || null,
+          nurtureKeepaliveCount: Number(metadata.nurture_keepalive_count || 0),
+          nurtureLastError: metadata.nurture_last_error || null,
+          nurtureLastAutoReloginAt: metadata.nurture_last_auto_relogin_at || null,
+          sessionOnly: metadata.session_only === true || metadata.nurture === true,
           sessionReady: false,
           loginMode: metadata.login_mode === "password" || storedCredentials.password ? "password" : (mailApiUrl ? "email_otp" : metadata.login_mode || "manual"),
           password: storedCredentials.password,
@@ -6016,6 +6144,13 @@ async function saveJobMetadata(job) {
         prompt: job.prompt || null,
         last_error: job.lastError || null,
         result_saved: Boolean(job.resultSaved),
+        nurture: Boolean(job.nurture),
+        nurture_status: job.nurture ? (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) : null,
+        nurture_last_keepalive_at: job.nurtureLastKeepaliveAt || null,
+        nurture_next_keepalive_at: job.nurtureNextKeepaliveAt || null,
+        nurture_keepalive_count: Number(job.nurtureKeepaliveCount || 0),
+        nurture_last_error: job.nurtureLastError || null,
+        nurture_last_auto_relogin_at: job.nurtureLastAutoReloginAt || null,
         skip_pool: Boolean(job.skipPool),
         local_batch_color: (job.skipPool || job.sessionOnly) ? normalizeLocalBatchColor(job.localBatchColor) : null,
         local_batch_id: (job.skipPool || job.sessionOnly) ? normalizeLocalBatchId(job.localBatchId) : null,
@@ -6348,6 +6483,7 @@ async function shutdown() {
   shutdownPromise = (async () => {
     shuttingDown = true;
     queueSchedulingPaused = true;
+    await sessionKeepalive.stop();
     if (sub2ApiMonitorTimer) {
       clearInterval(sub2ApiMonitorTimer);
       sub2ApiMonitorTimer = null;
