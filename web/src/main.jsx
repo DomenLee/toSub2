@@ -218,8 +218,11 @@ function App() {
   const [serverCategories, setServerCategories] = useState(null);
   const [serverNurtureStats, setServerNurtureStats] = useState({ total: 0, alive: 0, expired: 0, relogin: 0, pending: 0, error: 0 });
   const [serverNurtureTags, setServerNurtureTags] = useState([]);
+  const [serverQuickCounts, setServerQuickCounts] = useState(null);
   const [nurtureStatusFilter, setNurtureStatusFilter] = useState("");
   const [nurtureTagFilter, setNurtureTagFilter] = useState("");
+  const [exportStateFilter, setExportStateFilter] = useState("");
+  const [healthFilter, setHealthFilter] = useState("");
   const [serverBatchGroups, setServerBatchGroups] = useState(null);
   const [serverBlocked, setServerBlocked] = useState(null);
   const [overviewIssueJobs, setOverviewIssueJobs] = useState([]);
@@ -227,8 +230,8 @@ function App() {
   const filteredRows = useMemo(
     () => (serverFiltered
       ? allRows
-      : journalRows(allRows, { ...filters, category: activeQueryCategory, nurtureStatus: screen === "nurture" ? nurtureStatusFilter : "", tag: screen === "nurture" ? nurtureTagFilter : "" }, linkedAccountDetails)),
-    [serverFiltered, allRows, filters, activeQueryCategory, screen, nurtureStatusFilter, nurtureTagFilter, linkedAccountDetails],
+      : journalRows(allRows, { ...filters, category: activeQueryCategory, nurtureStatus: screen === "nurture" ? nurtureStatusFilter : "", tag: screen === "nurture" ? nurtureTagFilter : "", exportState: exportStateFilter, health: healthFilter }, linkedAccountDetails)),
+    [serverFiltered, allRows, filters, activeQueryCategory, screen, nurtureStatusFilter, nurtureTagFilter, exportStateFilter, healthFilter, linkedAccountDetails],
   );
   const totalPages = serverFiltered
     ? Math.max(1, serverTotalPages)
@@ -557,6 +560,8 @@ function App() {
     if (filters.status && screen !== "nurture") params.set("status", filters.status);
     if (requestNurtureStatus) params.set("nurtureStatus", requestNurtureStatus);
     if (requestTag) params.set("tag", requestTag);
+    if (exportStateFilter) params.set("exportState", exportStateFilter);
+    if (healthFilter) params.set("health", healthFilter);
     if (requestCategory && requestCategory !== "all") params.set("category", requestCategory);
     if (filters.batchKey) params.set("batchKey", filters.batchKey);
     const readCurrentPage = () => emailFilter.length
@@ -570,6 +575,8 @@ function App() {
             status: screen === "nurture" ? "" : filters.status,
             nurtureStatus: requestNurtureStatus,
             tag: requestTag,
+            exportState: exportStateFilter,
+            health: healthFilter,
             category: requestCategory,
             batchKey: filters.batchKey,
           }),
@@ -589,6 +596,7 @@ function App() {
           setPageSize(size);
           setServerTotalPages(Math.max(1, Number(data.pagination?.totalPages || 1)));
           setServerCategories(data.categories || null);
+          if (data.quickCounts) setServerQuickCounts(data.quickCounts);
           if (data.nurtureStats) setServerNurtureStats(data.nurtureStats);
           if (Array.isArray(data.nurtureTags)) setServerNurtureTags(data.nurtureTags);
           setServerBatchGroups(Array.isArray(data.batchGroups) ? data.batchGroups : null);
@@ -609,7 +617,7 @@ function App() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [token, emailFilter, page, screen, filters.query, filters.range, filters.status, filters.category, filters.batchKey, nurtureStatusFilter, nurtureTagFilter]);
+  }, [token, emailFilter, page, screen, filters.query, filters.range, filters.status, filters.category, filters.batchKey, nurtureStatusFilter, nurtureTagFilter, exportStateFilter, healthFilter]);
 
   useEffect(() => {
     if (!token || !features.sub2apiMonitor) return undefined;
@@ -1236,6 +1244,42 @@ function App() {
     }
   }
 
+  async function copySelectedCredentials() {
+    if (!selectedJobIds.size || batchAction) return;
+    setBatchAction("copy-credentials");
+    try {
+      const ids = [...selectedJobIds];
+      const response = await fetch("/api/jobs/export-source", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-console-token": token },
+        body: JSON.stringify({ ids, format: "credentials" }),
+      });
+      if (!response.ok) throw new Error((await response.json()).error || "批量复制账密失败");
+      const text = (await response.text()).replace(/^\uFEFF/, "").trimEnd();
+      await copyTextToClipboard(text);
+      const idSet = new Set(ids);
+      const nowIso = new Date().toISOString();
+      setJobs((current) => current.map((job) => (
+        idSet.has(job.id)
+          ? {
+              ...job,
+              exported: true,
+              exportedAt: nowIso,
+              ...(job.nurture
+                ? { nurtureTags: [...new Set([...(job.nurtureTags || []), "已导出"])] }
+                : {}),
+            }
+          : job
+      )));
+      setUploadNotice(`已批量复制 ${ids.length} 个账号（账密----2FA 格式），并已标记“已导出”标签`);
+      setError("");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBatchAction("");
+    }
+  }
+
   async function exportSelectedSource(format) {
     if (!selectedJobIds.size || batchAction) return;
     setBatchAction("source");
@@ -1482,6 +1526,8 @@ function App() {
             if (key !== screen) {
               setSelectedJobIds(new Set());
               setPage(1);
+              setExportStateFilter("");
+              setHealthFilter("");
               setFilters((current) => ({ ...current, query: "", batchKey: "" }));
             }
             setScreen(key);
@@ -1643,6 +1689,44 @@ function App() {
 
         {(screen === "tasks" || screen === "nurture") && <>
           {screen === "tasks" && <CategoryTabs value={filters.category} counts={categoryCounts} onChange={(value) => changeFilter("category", value)} />}
+          <div className="quick-state-filter" role="group" aria-label="快捷状态筛选">
+            <button
+              type="button"
+              className={`quick-state-chip${!exportStateFilter && !healthFilter ? " active" : ""}`}
+              aria-pressed={!exportStateFilter && !healthFilter}
+              onClick={() => { setExportStateFilter(""); setHealthFilter(""); setPage(1); }}
+            >
+              <span>全部</span>
+              {serverQuickCounts && <span className="tab-count">{serverQuickCounts.all ?? 0}</span>}
+            </button>
+            <button
+              type="button"
+              className={`quick-state-chip${exportStateFilter === "unexported" ? " active" : ""}`}
+              aria-pressed={exportStateFilter === "unexported"}
+              onClick={() => { setExportStateFilter((current) => current === "unexported" ? "" : "unexported"); setPage(1); }}
+            >
+              <span>未导出</span>
+              {serverQuickCounts && <span className="tab-count">{serverQuickCounts.unexported ?? 0}</span>}
+            </button>
+            <button
+              type="button"
+              className={`quick-state-chip alive${healthFilter === "alive" ? " active" : ""}`}
+              aria-pressed={healthFilter === "alive"}
+              onClick={() => { setHealthFilter((current) => current === "alive" ? "" : "alive"); setPage(1); }}
+            >
+              <span>存活账号</span>
+              {serverQuickCounts && <span className="tab-count">{serverQuickCounts.alive ?? 0}</span>}
+            </button>
+            <button
+              type="button"
+              className={`quick-state-chip dead${healthFilter === "dead" ? " active" : ""}`}
+              aria-pressed={healthFilter === "dead"}
+              onClick={() => { setHealthFilter((current) => current === "dead" ? "" : "dead"); setPage(1); }}
+            >
+              <span>失活账号</span>
+              {serverQuickCounts && <span className="tab-count">{serverQuickCounts.dead ?? 0}</span>}
+            </button>
+          </div>
           {(screen === "nurture" || filters.category !== "pool") && (
             <BatchColorFilter
               groups={batchGroups}
@@ -1735,6 +1819,18 @@ function App() {
                 </button>
               )}
               {!!selectedJobIds.size && <>
+              {features.sourceExport && (
+                <button
+                  type="button"
+                  className="secondary-button bulk-copy-button"
+                  onClick={copySelectedCredentials}
+                  disabled={!selectedJobIds.size || Boolean(batchAction)}
+                  title="一行一个 账号----密码----2FA密钥 复制到剪贴板，并自动打上“已导出”标签"
+                >
+                  {batchAction === "copy-credentials" ? <LoaderCircle className="spin" size={16} /> : <Copy size={16} />}
+                  批量复制账密 / 2FA
+                </button>
+              )}
               <button type="button" className="download-button" onClick={downloadSelected} disabled={!canDownloadSelected || Boolean(batchAction)}>
                 {batchAction === "download" ? <LoaderCircle className="spin" size={16} /> : <Download size={16} />}
                 批量下载
@@ -3154,11 +3250,16 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onEnablePool, job, tok
             {job.nurtureTags.map((tag) => (
               <span
                 key={tag}
-                className={`nurture-row-tag${tag === "已接码" ? " verified" : tag === "未接码" ? " unverified" : ""}`}
+                className={`nurture-row-tag${tag === "已接码" ? " verified" : tag === "未接码" ? " unverified" : tag === "已导出" ? " exported" : ""}`}
               >
                 {tag}
               </span>
             ))}
+          </div>
+        )}
+        {!job.nurture && job.exported && (
+          <div className="nurture-row-tags" aria-label="导出状态">
+            <span className="nurture-row-tag exported">已导出</span>
           </div>
         )}
       </td>

@@ -695,6 +695,52 @@ tbody tr:last-child td { border-bottom: 0; }
   background: #fdf6ea;
   color: #935b14;
 }
+.nurture-row-tag.exported {
+  border-color: #bfd6f0;
+  background: #eef5fd;
+  color: #1d5799;
+}
+.quick-state-filter {
+  margin-bottom: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.quick-state-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid #d5ddd9;
+  border-radius: 999px;
+  background: #fff;
+  color: #46534e;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color .15s ease, background-color .15s ease, color .15s ease;
+}
+.quick-state-chip:hover {
+  border-color: #a4c6ba;
+  background: #f5fbf8;
+  color: var(--green-strong);
+}
+.quick-state-chip.active {
+  border-color: var(--green);
+  background: #e7f6f0;
+  color: var(--green-strong);
+  font-weight: 650;
+}
+.quick-state-chip.dead.active {
+  border-color: #c84b3c;
+  background: #fdf0ee;
+  color: #a63427;
+}
+.bulk-copy-button {
+  white-space: nowrap;
+}
 .account-health-pill, .account-quota-chip, .account-health-pending {
   min-height: 20px;
   padding: 2px 6px;

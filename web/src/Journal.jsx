@@ -74,7 +74,7 @@ export function isBlockedJob(job, detail = null) {
   return /account_(?:deactivated|deleted|suspended|disabled)|已确认封禁|永久停用/i.test(err);
 }
 
-export function journalRows(rows, { query, range, status, nurtureStatus = "", tag = "", category = "all", batchKey = "" }, details = null) {
+export function journalRows(rows, { query, range, status, nurtureStatus = "", tag = "", exportState = "", health = "", category = "all", batchKey = "" }, details = null) {
   const search = query.trim().toLowerCase();
   const tagFilter = String(tag || "").trim().toLowerCase();
   const day = 86_400_000;
@@ -93,6 +93,18 @@ export function journalRows(rows, { query, range, status, nurtureStatus = "", ta
     if (batchKey && jobBatchKey(job) !== batchKey) return false;
     if (search && ![job.email, job.id, ...(Array.isArray(job.nurtureTags) ? job.nurtureTags : [])].some(value => String(value || "").toLowerCase().includes(search))) return false;
     if (tagFilter && !(Array.isArray(job.nurtureTags) && job.nurtureTags.some(t => String(t).toLowerCase() === tagFilter))) return false;
+    const exported = Boolean(job.exported || job.exportedAt || (Array.isArray(job.nurtureTags) && job.nurtureTags.includes("已导出")));
+    if (exportState === "unexported" && exported) return false;
+    if (exportState === "exported" && !exported) return false;
+    if (health === "alive") {
+      const alive = job.nurture
+        ? (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) === "alive" && !isBlockedJob(job, details?.[job.id])
+        : job.status === "completed" && !isBlockedJob(job, details?.[job.id]);
+      if (!alive) return false;
+    } else if (health === "dead") {
+      const dead = isBlockedJob(job, details?.[job.id]) || (job.nurture ? (job.nurtureStatus === "expired" || job.status === "failed") : (job.status === "failed" || job.status === "reauth_required"));
+      if (!dead) return false;
+    }
     if (nurtureStatus) {
       const effectiveNurture = job.nurtureStatus || (job.sessionReady ? "alive" : "pending");
       if (effectiveNurture !== nurtureStatus) return false;
