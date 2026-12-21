@@ -2,6 +2,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
+import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -1007,6 +1008,8 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     hasTotpCredential: Boolean(totpSecret),
     proxyUrl,
     proxyProtected: Boolean(proxyUrl || autoProxy.isEnabled()),
+    proxyIp: null,
+    proxyCountry: extractProxyRegionFromUrl(proxyUrl) || (proxyUrl ? null : autoProxy.getRegion()),
     mailApiUrl,
     mailRequestBody,
     mailSeenCandidateKeys: new Set(),
@@ -1224,7 +1227,14 @@ function launchJob(job, options = {}) {
       ];
   const effectiveProxyUrl = job.proxyUrl || autoProxy.resolveProxyUrl() || "";
   job.activeProxyUrl = effectiveProxyUrl || null;
-  if (effectiveProxyUrl) job.proxyProtected = true;
+  if (effectiveProxyUrl) {
+    job.proxyProtected = true;
+    job.proxyIp = null;
+    job.proxyCountry = extractProxyRegionFromUrl(effectiveProxyUrl) || null;
+  } else if (mode !== "change_email") {
+    job.proxyIp = null;
+    job.proxyCountry = null;
+  }
   if (!job.proxyUrl && effectiveProxyUrl) {
     const regionMatch = /-region-([A-Z]{2})(?=-|$)/.exec(decodeURIComponent(new URL(effectiveProxyUrl).username));
     appendJobLog(
@@ -2201,6 +2211,33 @@ function consumeOutput(job, rawText) {
   const mailRequestMarkers = [...scan.matchAll(/\[email-otp-requested-at\]\s+(\S+)/g)];
   const latestMailRequestAt = Date.parse(mailRequestMarkers.at(-1)?.[1] || "");
   if (Number.isFinite(latestMailRequestAt)) job.mailOtpRequestedAt = latestMailRequestAt;
+
+  const proxyExitMarkers = [...scan.matchAll(/\[proxy-exit\]\s+(\{[^\r\n]+\})/g)];
+  if (proxyExitMarkers.length > 0) {
+    let proxyUpdated = false;
+    for (const match of proxyExitMarkers) {
+      try {
+        const parsed = JSON.parse(match[1]);
+        const nextIp = normalizeProxyIp(parsed?.ip);
+        const nextCountry = normalizeProxyCountry(parsed?.country);
+        if (!job.proxyProtected) {
+          job.proxyProtected = true;
+          proxyUpdated = true;
+        }
+        if (nextIp && job.proxyIp !== nextIp) {
+          job.proxyIp = nextIp;
+          proxyUpdated = true;
+        }
+        if (nextCountry && job.proxyCountry !== nextCountry) {
+          job.proxyCountry = nextCountry;
+          proxyUpdated = true;
+        }
+      } catch {
+        // Ignore malformed proxy-exit log lines.
+      }
+    }
+    if (proxyUpdated) touch(job);
+  }
   if (scan.includes("[checkpoint] Saved verified email login state.")
     || scan.includes("[checkpoint] Updated verified login state after adding the password.")
     || scan.includes("[checkpoint] Updated verified login state after setting 2FA.")
@@ -4260,7 +4297,9 @@ function publicJob(job) {
     canAddPassword: canAddPassword(job),
     restartRequired: job.restartRequired,
     proxyConfigured: Boolean(job.proxyUrl || job.activeProxyUrl || autoProxy.isEnabled()),
-    proxyProtected: Boolean(job.proxyUrl || job.activeProxyUrl || job.proxyProtected),
+    proxyProtected: Boolean(job.proxyUrl || job.activeProxyUrl || job.proxyProtected || job.proxyIp),
+    proxyIp: job.proxyIp || null,
+    proxyCountry: job.proxyCountry || null,
     autoRepairEligible: autoRepair.eligible,
     autoRetryPaused: Boolean(job.autoRetryPaused),
     autoRepairEligibilityReason: autoRepair.reason,
@@ -4619,7 +4658,9 @@ async function syncCompletedOutputs(force = false) {
             mailApiUrl: validateMailApiUrl(metadata.mail_api_url) ? metadata.mail_api_url : null,
             mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
             proxyUrl: storedCredentials.proxyUrl,
-          proxyProtected: Boolean(storedCredentials.proxyUrl || metadata.proxy_protected),
+            proxyProtected: Boolean(storedCredentials.proxyUrl || metadata.proxy_protected || metadata.proxy_ip),
+            proxyIp: normalizeProxyIp(metadata.proxy_ip),
+            proxyCountry: normalizeProxyCountry(metadata.proxy_country) || extractProxyRegionFromUrl(storedCredentials.proxyUrl),
             mailSeenCandidateKeys: new Set(),
             mailCandidateCounts: new Map(),
             mailStatus: "manual",
@@ -4705,7 +4746,9 @@ async function syncCompletedOutputs(force = false) {
           mailApiUrl,
           mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
           proxyUrl: storedCredentials.proxyUrl,
-          proxyProtected: Boolean(storedCredentials.proxyUrl || metadata.proxy_protected),
+          proxyProtected: Boolean(storedCredentials.proxyUrl || metadata.proxy_protected || metadata.proxy_ip),
+          proxyIp: normalizeProxyIp(metadata.proxy_ip),
+          proxyCountry: normalizeProxyCountry(metadata.proxy_country) || extractProxyRegionFromUrl(storedCredentials.proxyUrl),
           mailSeenCandidateKeys: new Set(),
           mailCandidateCounts: new Map(),
           mailStatus: mailApiUrl ? "ready" : "manual",
@@ -4818,7 +4861,9 @@ async function syncCompletedOutputs(force = false) {
           mailApiUrl,
           mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
           proxyUrl: storedCredentials.proxyUrl,
-          proxyProtected: Boolean(storedCredentials.proxyUrl || metadata.proxy_protected),
+          proxyProtected: Boolean(storedCredentials.proxyUrl || metadata.proxy_protected || metadata.proxy_ip),
+          proxyIp: normalizeProxyIp(metadata.proxy_ip),
+          proxyCountry: normalizeProxyCountry(metadata.proxy_country) || extractProxyRegionFromUrl(storedCredentials.proxyUrl),
           mailSeenCandidateKeys: new Set(),
           mailCandidateCounts: new Map(),
           mailStatus: mailApiUrl ? "ready" : "manual",
@@ -4924,7 +4969,9 @@ async function syncCompletedOutputs(force = false) {
           mailApiUrl,
           mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
           proxyUrl: storedCredentials.proxyUrl,
-          proxyProtected: Boolean(storedCredentials.proxyUrl || metadata.proxy_protected),
+          proxyProtected: Boolean(storedCredentials.proxyUrl || metadata.proxy_protected || metadata.proxy_ip),
+          proxyIp: normalizeProxyIp(metadata.proxy_ip),
+          proxyCountry: normalizeProxyCountry(metadata.proxy_country) || extractProxyRegionFromUrl(storedCredentials.proxyUrl),
           mailSeenCandidateKeys: new Set(),
           mailCandidateCounts: new Map(),
           mailStatus: mailApiUrl ? "baseline" : "manual",
@@ -5144,6 +5191,29 @@ function isEmail(value) {
   const topLevelDomain = labels.at(-1);
   if (!/^(?:[A-Z]{2,63}|XN--[A-Z0-9-]{2,59})$/i.test(topLevelDomain)) return false;
   return true;
+}
+
+function normalizeProxyIp(value) {
+  const text = String(value || "").trim();
+  if (!text || text.length > 64) return null;
+  return isIP(text) ? text : null;
+}
+
+function normalizeProxyCountry(value) {
+  const code = String(value || "").trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code) || code === "XX" || code === "T1") return null;
+  return code;
+}
+
+function extractProxyRegionFromUrl(proxyUrl) {
+  if (!proxyUrl) return null;
+  try {
+    const username = decodeURIComponent(new URL(proxyUrl).username || "");
+    const match = /(?:^|-)region-([A-Za-z]{2})(?=-|$)/i.exec(username);
+    return match ? normalizeProxyCountry(match[1]) : null;
+  } catch {
+    return null;
+  }
 }
 
 function normalizeProxyUrl(value) {
@@ -5799,7 +5869,9 @@ async function saveJobMetadata(job) {
         proxy_risk_retry_count: Number(job.proxyRiskRetryCount || 0),
         proxy_connection_failure_count: Number(job.proxyConnectionFailureCount || 0),
         proxy_configured: Boolean(job.proxyUrl),
-        proxy_protected: Boolean(job.proxyUrl || job.activeProxyUrl || job.proxyProtected),
+        proxy_protected: Boolean(job.proxyUrl || job.activeProxyUrl || job.proxyProtected || job.proxyIp),
+        proxy_ip: job.proxyIp || null,
+        proxy_country: job.proxyCountry || null,
         sms_provider_id: job.smsProviderId || null,
         sms_provider_name: job.smsProviderName || null,
         sms_service_label: job.smsServiceLabel || null,

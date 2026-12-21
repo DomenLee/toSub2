@@ -10,7 +10,7 @@ export async function testLocalOnlyUI(directory) {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: "https://console.example.invalid", runScripts: "outside-only", pretendToBeVisual: true });
   const document = dom.window.document;
   dom.window.Response = Response;
-  const job = { id: "11111111-1111-4111-8111-111111111111", email: "local@example.invalid", status: "completed", skipPool: true, canDownload: true, createdAt: new Date().toISOString(), attempt: 1 };
+  const job = { id: "11111111-1111-4111-8111-111111111111", email: "local@example.invalid", status: "completed", skipPool: true, canDownload: true, proxyProtected: true, proxyIp: "203.0.113.42", proxyCountry: "JP", createdAt: new Date().toISOString(), attempt: 1 };
   const submissions = [];
   let groupReads = 0;
   const exports = [];
@@ -47,6 +47,11 @@ export async function testLocalOnlyUI(directory) {
     await until(() => document.querySelector(".job-row"));
     assert.ok(document.querySelector(".job-row.pool-unlinked"));
     assert.match(document.querySelector(".job-row").textContent, /仅授权.*不入池/);
+    assert.doesNotMatch(document.querySelector(".job-row .account-meta")?.textContent || "", /代理保护中/);
+    const proxyLineText = document.querySelector(".job-row .step-cell .proxy-protected-line")?.textContent || "";
+    assert.match(proxyLineText, /代理保护中/);
+    assert.match(proxyLineText, /203\.0\.113\.42/);
+    assert.match(proxyLineText, /JP/);
     document.querySelector(".batch-add-button").click();
     await until(() => document.querySelector(".batch-pool-option input"));
     const checkbox = document.querySelector(".batch-pool-option input");

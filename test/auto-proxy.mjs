@@ -116,6 +116,30 @@ try {
   }
   assert.ok(seenSessions.size >= 8, `Expected random sessions, got ${seenSessions.size}`);
 
+  // Updating region to US works and unsupported region is rejected
+  const updatedUs = await store.save({
+    host: "global.711proxy.com",
+    port: 20000,
+    username: "user_jp",
+    password: "",
+    region: "US",
+    enabled: true,
+  });
+  assert.equal(updatedUs.region, "US");
+  assert.match(store.resolveProxyUrl(), /^http:\/\/user_jp-region-US-session-\d{8}:super-secret-password@global\.711proxy\.com:20000$/);
+
+  await assert.rejects(
+    () => store.save({
+      host: "global.711proxy.com",
+      port: 20000,
+      username: "user_jp",
+      password: "",
+      region: "GB",
+      enabled: true,
+    }),
+    /日本（JP）或美国（US）/,
+  );
+
   // Updating without password keeps encrypted password
   const updated = await store.save({
     host: "global.711proxy.com",

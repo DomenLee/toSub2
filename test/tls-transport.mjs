@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   browserIdentityForTlsProfile,
   DirectTlsProfileProbe,
+  parseCloudflareTrace,
   proxySupportsSessionRotation,
   rotateProxySession,
   TlsFingerprintTransport,
@@ -106,6 +107,37 @@ try {
   const fixed = "socks5h://user:password@proxy.example:5000";
   assert.equal(proxySupportsSessionRotation(fixed), false);
   assert.equal(rotateProxySession(fixed), fixed);
+
+  assert.deepEqual(parseCloudflareTrace("fl=123\nip=203.0.113.42\nloc=jp\n"), { ip: "203.0.113.42", country: "JP" });
+  assert.deepEqual(parseCloudflareTrace("ip=2001:db8::1\nloc=XX\n"), { ip: "2001:db8::1", country: null });
+  assert.deepEqual(parseCloudflareTrace("ip=not-an-ip\nloc=T1\n"), { ip: null, country: null });
+
+  const probeExitTransport = new TlsFingerprintTransport({ enabled: true, profile: "chrome146" });
+  probeExitTransport.send = async (message) => {
+    if (message.operation === "configure") return { profile: "chrome146", identityProfile: "chrome146" };
+    if (message.operation === "request" && message.url === "http://127.0.0.1:9999/cdn-cgi/trace") {
+      return {
+        status: 200,
+        headers: [["content-type", "text/plain"]],
+        body: Buffer.from("h=127.0.0.1\nip=203.0.113.42\nloc=JP\n").toString("base64"),
+        cookies: [],
+      };
+    }
+    return { status: 200, headers: [["content-type", "text/html"]], body: Buffer.from("ok").toString("base64"), cookies: [] };
+  };
+  await probeExitTransport.prepareProxy("http://user-region-US-session-12345678:pass@proxy.example:20000", "http://127.0.0.1:9999/");
+  assert.deepEqual(probeExitTransport.lastProxyExit, { ip: "203.0.113.42", country: "JP" });
+
+  const fallbackExitTransport = new TlsFingerprintTransport({ enabled: true, profile: "chrome146" });
+  fallbackExitTransport.send = async (message) => {
+    if (message.operation === "configure") return { profile: "chrome146", identityProfile: "chrome146" };
+    if (message.operation === "request" && message.url.endsWith("/cdn-cgi/trace")) {
+      return { status: 404, headers: [], body: "", cookies: [] };
+    }
+    return { status: 200, headers: [["content-type", "text/html"]], body: Buffer.from("ok").toString("base64"), cookies: [] };
+  };
+  await fallbackExitTransport.prepareProxy("http://user-region-US-session-12345678:pass@proxy.example:20000", "http://127.0.0.1:9999/");
+  assert.deepEqual(fallbackExitTransport.lastProxyExit, { ip: null, country: "US" });
 
   const sameProxyRetry = new TlsFingerprintTransport({
     enabled: true,

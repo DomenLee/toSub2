@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -7,6 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKER_SCRIPT = path.join(__dirname, "tls_transport.py");
 const DEFAULT_PROFILE = "chrome146";
 const DEFAULT_TIMEOUT_MS = 30_000;
+const PROXY_EXIT_PROBE_TIMEOUT_MS = 5_000;
 const PROFILE_PROBE_TIMEOUT_MS = 15_000;
 const PROFILE_PROBE_TOTAL_TIMEOUT_MS = 300_000;
 const PROFILE_PROBE_CONCURRENCY = 4;
@@ -66,6 +68,7 @@ export class TlsFingerprintTransport {
     this.nextId = 1;
     this.configuredProxy = UNCONFIGURED;
     this.configuredProfile = null;
+    this.lastProxyExit = null;
     this.closed = false;
     this.remainingProxySessionAttempts = normalizeProxyAttemptLimit(maxProxySessionAttempts);
     this.sameProxyRiskRetries = normalizeRetryLimit(sameProxyRiskRetries, DEFAULT_SAME_PROXY_RISK_RETRIES);
@@ -155,7 +158,15 @@ export class TlsFingerprintTransport {
         if (canRotate) console.log(`[proxy-session-attempt] ${randomUUID()}`);
         const challenge = response.headers.get("cf-mitigated") || response.headers.get("x-cf-mitigated");
         if (response.status >= 200 && response.status < 400 && !challenge) {
-          console.log(`[proxy] 代理检测通过（第 ${attempt} 次，出口会话 ${maskSession(proxy)}）`);
+          const exitInfo = await this.probeProxyExit(validationUrl, proxy);
+          this.lastProxyExit = exitInfo;
+          const exitSummary = [exitInfo?.ip, exitInfo?.country].filter(Boolean).join(" · ");
+          console.log(
+            `[proxy] 代理检测通过（第 ${attempt} 次，出口会话 ${maskSession(proxy)}${exitSummary ? `，出口 ${exitSummary}` : ""}）`,
+          );
+          if (exitInfo?.ip || exitInfo?.country) {
+            console.log(`[proxy-exit] ${JSON.stringify({ ip: exitInfo.ip || null, country: exitInfo.country || null })}`);
+          }
           return proxy;
         }
         lastError = new Error(`HTTP ${response.status}${challenge ? "，返回安全校验页面" : ""}`);
@@ -179,6 +190,46 @@ export class TlsFingerprintTransport {
         ? `PROXY_RISK_CONTROL: 代理本次检测失败：${redactProxyError(lastError?.message || "未知错误")}`
         : `代理检测失败：${redactProxyError(lastError?.message || "未知错误")}`,
     );
+  }
+
+  async probeProxyExit(validationUrl, proxy) {
+    const fallbackCountry = extractProxyRegion(proxy);
+    const traceUrls = [];
+    try {
+      const parsed = new URL(validationUrl);
+      traceUrls.push(`${parsed.origin}/cdn-cgi/trace`);
+      if (!isLocalHostUrl(validationUrl)) {
+        traceUrls.push("https://cloudflare.com/cdn-cgi/trace");
+      }
+    } catch {
+      return fallbackCountry ? { ip: null, country: fallbackCountry } : null;
+    }
+
+    const identity = browserIdentityForTlsProfile(this.identityProfile || this.profile);
+    for (const traceUrl of traceUrls) {
+      try {
+        const response = await this.request("GET", traceUrl, {
+          timeoutMs: PROXY_EXIT_PROBE_TIMEOUT_MS,
+          discardBody: false,
+          retryRiskControl: false,
+          headers: {
+            "user-agent": identity.userAgent,
+            accept: "text/plain,*/*;q=0.8",
+          },
+        });
+        if (!response.ok) continue;
+        const parsedTrace = parseCloudflareTrace(await response.text());
+        if (parsedTrace.ip || parsedTrace.country) {
+          return {
+            ip: parsedTrace.ip || null,
+            country: parsedTrace.country || fallbackCountry || null,
+          };
+        }
+      } catch {
+        // Best-effort exit IP/country probe; never fail proxy preparation.
+      }
+    }
+    return fallbackCountry ? { ip: null, country: fallbackCountry } : null;
   }
 
   async request(method, url, options = {}) {
@@ -617,4 +668,44 @@ function maskSession(proxyUrl) {
 
 function redactProxyError(message) {
   return String(message || "").replace(/(https?|socks5h?):\/\/[^\s/]+:[^\s/@]+@/gi, "$1://<redacted>@").slice(0, 220);
+}
+
+export function parseCloudflareTrace(text) {
+  const result = { ip: null, country: null };
+  for (const rawLine of String(text || "").split(/\r?\n/)) {
+    const index = rawLine.indexOf("=");
+    if (index <= 0) continue;
+    const key = rawLine.slice(0, index).trim().toLowerCase();
+    const value = rawLine.slice(index + 1).trim();
+    if (!value) continue;
+    if (key === "ip" && isIP(value)) {
+      result.ip = value;
+    } else if (key === "loc") {
+      const code = value.toUpperCase();
+      if (/^[A-Z]{2}$/.test(code) && code !== "XX" && code !== "T1") {
+        result.country = code;
+      }
+    }
+  }
+  return result;
+}
+
+function extractProxyRegion(proxyUrl) {
+  if (!proxyUrl) return null;
+  try {
+    const username = decodeURIComponent(new URL(proxyUrl).username || "");
+    const match = /(?:^|-)region-([A-Za-z]{2})(?=-|$)/i.exec(username);
+    return match ? match[1].toUpperCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+function isLocalHostUrl(urlString) {
+  try {
+    const hostname = new URL(urlString).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname.endsWith(".local");
+  } catch {
+    return false;
+  }
 }

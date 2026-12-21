@@ -57,6 +57,34 @@ const SMS_PROVIDER_EXTERNAL_LINKS = {
 const REGION_NAMES = typeof Intl.DisplayNames === "function"
   ? new Intl.DisplayNames(["zh-CN"], { type: "region" })
   : null;
+const AUTO_PROXY_REGIONS = [
+  { value: "JP", label: "日本（JP）", shortLabel: "日本" },
+  { value: "US", label: "美国（US）", shortLabel: "美国" },
+];
+
+function normalizeAutoProxyRegionOption(value) {
+  const code = String(value || "").trim().toUpperCase();
+  return AUTO_PROXY_REGIONS.some((item) => item.value === code) ? code : "JP";
+}
+
+function autoProxyRegionLabel(value) {
+  const code = normalizeAutoProxyRegionOption(value);
+  return AUTO_PROXY_REGIONS.find((item) => item.value === code)?.shortLabel || code;
+}
+
+function formatProxyCountry(code) {
+  const normalized = String(code || "").trim().toUpperCase();
+  if (!normalized) return "";
+  if (REGION_NAMES && /^[A-Z]{2}$/.test(normalized)) {
+    try {
+      const label = REGION_NAMES.of(normalized);
+      if (label && label.toUpperCase() !== normalized) return `${label} (${normalized})`;
+    } catch {
+      // Fall back to raw ISO country code.
+    }
+  }
+  return normalized;
+}
 
 function PoolOptions({ token, value, onChange, busy, legend = "号池设置 · 仅用于本批新建账号" }) {
   const [groups, setGroups] = useState(null);
@@ -246,6 +274,8 @@ function App() {
   const [autoProxyBusy, setAutoProxyBusy] = useState(false);
   const [autoProxyError, setAutoProxyError] = useState("");
   const [autoProxyPaste, setAutoProxyPaste] = useState("");
+  const [autoProxyPasteNotice, setAutoProxyPasteNotice] = useState("");
+  const [autoProxyConfirmClear, setAutoProxyConfirmClear] = useState(false);
   const [autoProxyDraft, setAutoProxyDraft] = useState({
     enabled: true,
     protocol: "http",
@@ -366,6 +396,8 @@ function App() {
   function openAutoProxySettings() {
     setAutoProxyError("");
     setAutoProxyPaste("");
+    setAutoProxyPasteNotice("");
+    setAutoProxyConfirmClear(false);
     setAutoProxyDraft({
       enabled: autoProxy.configured ? Boolean(autoProxy.enabled) : true,
       protocol: autoProxy.protocol || "http",
@@ -373,7 +405,7 @@ function App() {
       port: String(autoProxy.port || 20000),
       username: autoProxy.username || "",
       password: "",
-      region: autoProxy.configured ? (autoProxy.region ?? "") : "JP",
+      region: normalizeAutoProxyRegionOption(autoProxy.configured ? autoProxy.region : "JP"),
     });
     setAutoProxyOpen(true);
   }
@@ -412,6 +444,9 @@ function App() {
         .replace(/-sessTime-\d+(?=-|$)/gi, "")
         .replace(/-+$/g, "")
         .trim();
+      const parsedRegion = regionMatch && AUTO_PROXY_REGIONS.some((item) => item.value === regionMatch[1].toUpperCase())
+        ? regionMatch[1].toUpperCase()
+        : null;
       setAutoProxyDraft((current) => ({
         ...current,
         protocol: ["http", "https", "socks5", "socks5h"].includes(protocol) ? protocol : "http",
@@ -419,10 +454,16 @@ function App() {
         port,
         username: cleanUser,
         password,
-        region: regionMatch ? regionMatch[1].toUpperCase() : (current.region || "JP"),
+        region: parsedRegion || normalizeAutoProxyRegionOption(current.region),
       }));
       setAutoProxyPaste("");
+      setAutoProxyPasteNotice(
+        parsedRegion
+          ? `已解析主机、端口、子账户及地区（${autoProxyRegionLabel(parsedRegion)}），点击保存生效`
+          : "已解析主机、端口与子账户信息，请确认代理地区后保存",
+      );
     } catch (parseError) {
+      setAutoProxyPasteNotice("");
       setAutoProxyError(parseError.message || "代理字符串解析失败");
     }
   }
@@ -441,7 +482,7 @@ function App() {
           port: autoProxyDraft.port.trim(),
           username: autoProxyDraft.username.trim(),
           password: autoProxyDraft.password,
-          region: autoProxyDraft.region.trim(),
+          region: normalizeAutoProxyRegionOption(autoProxyDraft.region),
         }),
       });
       setAutoProxy(data);
@@ -1242,9 +1283,9 @@ function App() {
             className={`sync-entry proxy-entry ${autoProxy.enabled && autoProxy.configured ? "" : "inactive"}`}
             onClick={openAutoProxySettings}
             disabled={!token}
-            title={autoProxy.enabled && autoProxy.configured ? `已启用 711Proxy 自动代理（${autoProxy.region || "全球"} · 每次授权随机 IP）` : "配置 711Proxy 自动代理"}
+            title={autoProxy.enabled && autoProxy.configured ? `已启用 711Proxy 自动代理（${autoProxyRegionLabel(autoProxy.region)} · 每次授权随机 IP）` : "配置 711Proxy 自动代理"}
           >
-            {autoProxy.enabled && autoProxy.configured ? `自动代理 · ${autoProxy.region || "全球"}` : "自动代理"}
+            {autoProxy.enabled && autoProxy.configured ? `自动代理 · ${autoProxyRegionLabel(autoProxy.region)}` : "自动代理"}
           </button>}
         </div>
         <nav className="journal-nav" aria-label="工作台">{Object.entries(pages).filter(([key]) => {
@@ -1371,7 +1412,7 @@ function App() {
             {accountProxyUrl.trim()
               ? "已配置手动代理，优先使用"
               : (autoProxy.enabled && autoProxy.configured
-                ? `已启用 711Proxy（${autoProxy.region || "全球"} · 随机 IP）`
+                ? `已启用 711Proxy（${autoProxyRegionLabel(autoProxy.region)} · 随机 IP）`
                 : "未配置，使用本地 IP")}
           </span>
           {features.autoProxy && (
@@ -1766,40 +1807,92 @@ function App() {
         <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
           if (event.target === event.currentTarget && !autoProxyBusy) setAutoProxyOpen(false);
         }}>
-          <form className="batch-dialog sub2api-settings-dialog" onSubmit={saveAutoProxySettings} role="dialog" aria-modal="true" aria-labelledby="auto-proxy-settings-title">
+          <form className="batch-dialog sub2api-settings-dialog auto-proxy-dialog" onSubmit={saveAutoProxySettings} role="dialog" aria-modal="true" aria-labelledby="auto-proxy-settings-title">
             <div className="dialog-header">
               <div>
                 <h2 id="auto-proxy-settings-title">711Proxy 自动代理配置</h2>
-                <span>动态住宅代理 - IP · 默认日本（JP），其他无限制，每次授权自动分配随机 IP</span>
+                <span>动态住宅代理 · 支持日本（JP）/ 美国（US），每次授权自动分配独立随机 IP</span>
               </div>
               <button type="button" className="icon-button" onClick={() => !autoProxyBusy && setAutoProxyOpen(false)} disabled={autoProxyBusy} title="关闭"><X size={18} /></button>
             </div>
-            <div className="provider-config-grid sub2api-config-grid">
-              <label className="settings-field wide-settings-field sub2api-monitor-toggle">
+            <div className="provider-config-grid sub2api-config-grid auto-proxy-config-grid">
+              <label className="settings-field wide-settings-field sub2api-monitor-toggle auto-proxy-enable-toggle">
                 <input
                   type="checkbox"
                   checked={Boolean(autoProxyDraft.enabled)}
                   onChange={(event) => setAutoProxyDraft((current) => ({ ...current, enabled: event.target.checked }))}
                 />
                 <span>
-                  <strong>启用 711Proxy 自动代理</strong>
+                  <span className="auto-proxy-toggle-head">
+                    <strong>启用 711Proxy 自动代理</strong>
+                    <em className={`auto-proxy-state-pill ${autoProxyDraft.enabled ? "on" : "off"}`}>
+                      {autoProxyDraft.enabled ? "已开启" : "已停用"}
+                    </em>
+                  </span>
                   <small>手动授权、重新授权与后台 401 自动重授权均默认生效；单次授权内固定同一 IP，风控自动换新 IP</small>
                 </span>
               </label>
-              <label className="settings-field wide-settings-field">
-                <span>快速粘贴 711Proxy 代理字符串（可选）</span>
-                <div style={{ display: "flex", gap: "8px" }}>
+
+              <div className="auto-proxy-paste-card wide-settings-field">
+                <label className="auto-proxy-paste-label" htmlFor="auto-proxy-paste-input">
+                  <span>快速粘贴代理字符串（可选）</span>
+                  <small>自动提取主机、端口、子账户与密码</small>
+                </label>
+                <div className="auto-proxy-paste-row">
                   <input
+                    id="auto-proxy-paste-input"
                     type="text"
                     value={autoProxyPaste}
-                    onChange={(event) => setAutoProxyPaste(event.target.value)}
+                    onChange={(event) => {
+                      setAutoProxyPaste(event.target.value);
+                      if (autoProxyPasteNotice) setAutoProxyPasteNotice("");
+                    }}
                     placeholder="host:port:username:password 或 http://username:password@host:port"
                     spellCheck="false"
-                    style={{ flex: 1 }}
                   />
                   <button type="button" className="secondary-button" onClick={apply711ProxyPaste} disabled={!autoProxyPaste.trim() || autoProxyBusy}>解析填入</button>
                 </div>
+                {autoProxyPasteNotice && (
+                  <p className="auto-proxy-paste-notice" role="status"><Check size={13} />{autoProxyPasteNotice}</p>
+                )}
+              </div>
+
+              <div className="settings-field wide-settings-field auto-proxy-region-field">
+                <span>代理地区</span>
+                <div className="auto-proxy-region-group" role="group" aria-label="代理地区">
+                  {AUTO_PROXY_REGIONS.map((item) => {
+                    const selected = normalizeAutoProxyRegionOption(autoProxyDraft.region) === item.value;
+                    return (
+                      <button
+                        key={item.value}
+                        type="button"
+                        className={`auto-proxy-region-option${selected ? " active" : ""}`}
+                        aria-pressed={selected}
+                        onClick={() => setAutoProxyDraft((current) => ({ ...current, region: item.value }))}
+                        disabled={autoProxyBusy}
+                      >
+                        <Globe2 size={14} />
+                        <span className="auto-proxy-region-name">{item.shortLabel}</span>
+                        <span className="auto-proxy-region-code">{item.value}</span>
+                        {selected && <Check size={13} className="auto-proxy-region-check" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <label className="settings-field wide-settings-field">
+                <span>代理主机（Proxy Host）</span>
+                <input
+                  type="text"
+                  value={autoProxyDraft.host}
+                  onChange={(event) => setAutoProxyDraft((current) => ({ ...current, host: event.target.value }))}
+                  placeholder="例如 global.711proxy.com 或 as.711proxy.com"
+                  spellCheck="false"
+                  required
+                />
               </label>
+
               <label className="settings-field">
                 <span>代理协议</span>
                 <select
@@ -1812,6 +1905,7 @@ function App() {
                   <option value="https">HTTPS</option>
                 </select>
               </label>
+
               <label className="settings-field">
                 <span>代理端口</span>
                 <input
@@ -1824,17 +1918,7 @@ function App() {
                   required
                 />
               </label>
-              <label className="settings-field wide-settings-field">
-                <span>代理主机（Proxy Host）</span>
-                <input
-                  type="text"
-                  value={autoProxyDraft.host}
-                  onChange={(event) => setAutoProxyDraft((current) => ({ ...current, host: event.target.value }))}
-                  placeholder="例如 global.711proxy.com 或 as.711proxy.com"
-                  spellCheck="false"
-                  required
-                />
-              </label>
+
               <label className="settings-field">
                 <span>子账户用户名</span>
                 <input
@@ -1846,43 +1930,60 @@ function App() {
                   required
                 />
               </label>
+
               <label className="settings-field">
-                <span>国家 / 地区代码</span>
-                <input
-                  type="text"
-                  value={autoProxyDraft.region}
-                  onChange={(event) => setAutoProxyDraft((current) => ({ ...current, region: event.target.value.toUpperCase() }))}
-                  placeholder="默认 JP（留空则全球随机）"
-                  maxLength={2}
-                  spellCheck="false"
-                />
-              </label>
-              <label className="settings-field wide-settings-field">
-                <span>子账户密码</span>
+                <span className="auto-proxy-password-label">
+                  子账户密码
+                  {autoProxy.hasPassword && <em className="auto-proxy-saved-badge">已加密保存</em>}
+                </span>
                 <input
                   type="password"
                   value={autoProxyDraft.password}
                   onChange={(event) => setAutoProxyDraft((current) => ({ ...current, password: event.target.value }))}
-                  placeholder={autoProxy.hasPassword ? "已加密保存（留空则保持原密码不变）" : "输入 711Proxy 子账户密码"}
+                  placeholder={autoProxy.hasPassword ? "留空保持原密码不变" : "输入 711Proxy 子账户密码"}
                   autoComplete="off"
                   required={!autoProxy.hasPassword}
                 />
               </label>
             </div>
-            <div className="dialog-hint">
-              自动拼接 <code>-region-JP-session-&lt;8位随机数字&gt;</code>（其他州/城市无限制）；密码由服务端 AES-256-GCM 加密保存，不写入任务文件或日志。
+
+            <div className="auto-proxy-preview">
+              <ShieldCheck size={14} />
+              <span>
+                出口会话格式：<code>{autoProxyDraft.username.trim() || "<子账户>"}-region-{normalizeAutoProxyRegionOption(autoProxyDraft.region)}-session-&lt;8位随机数字&gt;</code>；密码由服务端 AES-256-GCM 加密保存，不写入任务文件或日志。
+              </span>
             </div>
-            {autoProxyError && <div className="error-banner">{autoProxyError}</div>}
-            <div className="dialog-actions">
+
+            {autoProxyError && (
+              <div className="dialog-error" role="alert">
+                <CircleAlert size={15} />
+                {autoProxyError}
+              </div>
+            )}
+
+            <div className="dialog-actions sub2api-dialog-actions">
               {autoProxy.configured && (
-                <button type="button" className="danger-button" onClick={clearAutoProxySettings} disabled={autoProxyBusy}>
-                  清除配置
-                </button>
+                autoProxyConfirmClear ? (
+                  <div className="auto-proxy-clear-confirm">
+                    <button type="button" className="danger-button confirming" onClick={clearAutoProxySettings} disabled={autoProxyBusy}>
+                      {autoProxyBusy ? "清除中..." : "确认清除"}
+                    </button>
+                    <button type="button" className="cancel-button" onClick={() => setAutoProxyConfirmClear(false)} disabled={autoProxyBusy}>
+                      保留
+                    </button>
+                  </div>
+                ) : (
+                  <button type="button" className="danger-button" onClick={() => setAutoProxyConfirmClear(true)} disabled={autoProxyBusy}>
+                    清除配置
+                  </button>
+                )
               )}
-              <button type="button" className="secondary-button" onClick={() => setAutoProxyOpen(false)} disabled={autoProxyBusy}>
+              <span className="dialog-actions-spacer" />
+              <button type="button" className="cancel-button" onClick={() => setAutoProxyOpen(false)} disabled={autoProxyBusy}>
                 取消
               </button>
               <button type="submit" className="primary-button" disabled={autoProxyBusy}>
+                {autoProxyBusy ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}
                 {autoProxyBusy ? "保存中..." : "保存配置"}
               </button>
             </div>
@@ -2353,6 +2454,7 @@ function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded,
   const [mobileCollapsed, setMobileCollapsed] = useState(terminal);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [copyNotice, setCopyNotice] = useState("");
+  const [proxyIpCopied, setProxyIpCopied] = useState(false);
   const [changeEmailOpen, setChangeEmailOpen] = useState(false);
   const [changeEmail, setChangeEmail] = useState({ newEmail: "", mailApiUrl: "", mailRequestBody: "" });
   const [changeEmailError, setChangeEmailError] = useState("");
@@ -2383,6 +2485,17 @@ function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded,
       setCopyNotice("账号已复制");
     } catch {
       setCopyNotice(`复制失败，请手动选择账号：${job.email}`);
+    }
+  }
+
+  async function copyProxyIp() {
+    if (!job.proxyIp) return;
+    try {
+      await copyTextToClipboard(job.proxyIp);
+      setProxyIpCopied(true);
+      window.setTimeout(() => setProxyIpCopied(false), 1600);
+    } catch {
+      onError?.(`复制代理 IP 失败，请手动复制：${job.proxyIp}`);
     }
   }
 
@@ -2623,9 +2736,14 @@ function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded,
   const operationTime = journalTime(operationAt);
   const automaticPhone = (sms688Automatic || gptpluschSmsAutomatic) && (["phone", "phone_otp"].includes(job.status) || job.smsStatus === "switching");
   const inputConfig = automaticPhone ? null : getInputConfig(job.status, job.currentPhone);
+  const isQueued = job.status === "queued";
+  const isRunning = ["starting", "working", "finalizing", "refreshing", "totp_starting", "password_add_starting"].includes(job.status);
+  const isWaitingInput = ["email_otp", "phone", "phone_otp", "change_email_otp", "totp_setup_otp"].includes(job.status);
+  const isActiveTask = isQueued || isRunning || isWaitingInput;
+  const activeTaskKind = isRunning ? "running" : isWaitingInput ? "waiting" : isQueued ? "queued" : "";
 
   return (
-    <tr className={`job-row status-${job.status}${job.skipPool || (linkedAccountEnabled && linkedAccount && !linkedAccount.accountID) ? " pool-unlinked" : ""}${(job.skipPool || job.sessionOnly) && Number.isInteger(job.localBatchColor) && job.localBatchColor >= 0 && job.localBatchColor < 7 ? ` local-batch-color-${job.localBatchColor}` : ""}${mobileCollapsed ? " mobile-collapsed" : ""}`}>
+    <tr className={`job-row status-${job.status}${isActiveTask ? " is-active-task" : ""}${job.skipPool || (linkedAccountEnabled && linkedAccount && !linkedAccount.accountID) ? " pool-unlinked" : ""}${(job.skipPool || job.sessionOnly) && Number.isInteger(job.localBatchColor) && job.localBatchColor >= 0 && job.localBatchColor < 7 ? ` local-batch-color-${job.localBatchColor}` : ""}${mobileCollapsed ? " mobile-collapsed" : ""}`}>
       <td className="select-cell" data-label="选择">
         <label><input
           type="checkbox"
@@ -2643,7 +2761,7 @@ function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded,
               {accountActions.busy ? <LoaderCircle className="spin" size={13} /> : <Copy size={13} />}
               {accountActions.busy ? "正在获取 Session…" : "复制 Session"}
             </button>}
-            <div className="account-meta"><span>{shortId(job.id)}</span>{job.proxyProtected && <span className="proxy-protected-tag"><ShieldCheck size={11} />代理保护中</span>}</div>
+            <div className="account-meta"><span>{shortId(job.id)}</span></div>
             {copyNotice && <p className="account-copy-notice" role="status">{copyNotice}</p>}
             {accountActions?.notice}
           </div>
@@ -2661,8 +2779,61 @@ function TaskRow({ accountActions, onLocate, onEnablePool, job, token, expanded,
       <td data-label="状态"><StatusBadge status={job.status} /></td>
       <td data-label="号池状态">{linkedAccountEnabled ? <AccountHealth job={job} item={linkedAccount} loading={linkedAccountLoading} /> : "—"}</td>
       <td className="step-cell" data-label="当前操作">
-        <span className="operation-kind">{operationLabel(job.lastOperationType)}</span>
-        <div className="prompt-line">{job.prompt}</div>
+        <div className="step-header">
+          <span className="operation-kind">{operationLabel(job.lastOperationType)}</span>
+          {isRunning && (
+            <span className="step-live-pill running">
+              <LoaderCircle size={11} className="spin" />执行中
+            </span>
+          )}
+          {isQueued && (
+            <span className="step-live-pill queued">
+              排队中{job.queuePosition > 0 ? ` · #${job.queuePosition}` : ""}
+            </span>
+          )}
+          {isWaitingInput && (
+            <span className="step-live-pill waiting">
+              <span className="sms-live-dot" aria-hidden="true" />待处理
+            </span>
+          )}
+          {isActiveTask && (
+            <button
+              type="button"
+              className={`step-log-toggle${expanded ? " open" : ""}`}
+              onClick={onToggleLogs}
+              aria-expanded={expanded}
+              title={expanded ? "收起实时日志" : "查看实时日志"}
+            >
+              <FileText size={11} />
+              {expanded ? "收起日志" : "日志"}
+            </button>
+          )}
+        </div>
+        <div className={`prompt-line${isActiveTask && job.prompt ? ` active ${activeTaskKind}` : ""}`}>{job.prompt}</div>
+        {job.proxyProtected && (
+          <div className="proxy-protected-line">
+            <span className="proxy-protected-tag"><ShieldCheck size={11} />代理保护中</span>
+            {job.proxyIp ? (
+              <button
+                type="button"
+                className={`proxy-exit-ip${proxyIpCopied ? " copied" : ""}`}
+                onClick={copyProxyIp}
+                title={proxyIpCopied ? "已复制代理 IP" : `点击复制当前代理 IP：${job.proxyIp}`}
+              >
+                <code>{job.proxyIp}</code>
+                {proxyIpCopied ? <Check size={11} /> : <Copy size={11} />}
+              </button>
+            ) : isRunning ? (
+              <span className="proxy-exit-probing"><LoaderCircle size={11} className="spin" />检测出口 IP…</span>
+            ) : null}
+            {job.proxyCountry && (
+              <span className="proxy-exit-country">
+                <Globe2 size={11} />
+                {formatProxyCountry(job.proxyCountry)}
+              </span>
+            )}
+          </div>
+        )}
         {inputError && <div className="row-error" role="alert">{inputError}</div>}
         {job.lastError && <div className="row-error">{extractResponseMessage(job.lastError)}</div>}
         {job.autoRepairBlocked && (

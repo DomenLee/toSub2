@@ -335,6 +335,11 @@
 .journal-table .account-issue { margin: 0; color: #606875; font-size: 12px; line-height: 1.45; }
 .journal-table .operation-kind { font-size: 13px; line-height: 1.45; font-weight: 550; color: #303640; }
 .journal-table .prompt-line { margin-top: 3px; line-height: 1.45; color: #606875; }
+.journal-table .prompt-line.active { margin-top: 5px; color: #334155; }
+.journal-table .prompt-line.active.running { color: #243b5a; }
+.journal-table .prompt-line.active.waiting { color: #6b4310; }
+.journal-table .job-row.is-active-task { background: #fafdff; }
+.journal-table .job-row.is-active-task:hover { background: #f4f9fd; }
 .journal-table .status-failed .prompt-line:not(:empty) {
   width: fit-content;
   max-width: 100%;
@@ -402,7 +407,7 @@
 .view-cards td[data-label="状态"] { grid-area: 2 / 3; justify-self: end; }
 .view-cards .card-operation { display: inline; }
 .view-cards .step-cell, .view-cards td[data-label="号池状态"], .view-cards .operation-time-cell { grid-column: 1 / -1; overflow-wrap: anywhere; }
-.view-cards .mobile-collapsed .operation-kind, .view-cards .mobile-collapsed .prompt-line,
+.view-cards .mobile-collapsed .step-header, .view-cards .mobile-collapsed .operation-kind, .view-cards .mobile-collapsed .prompt-line,
 .view-cards .mobile-collapsed td[data-label="号池状态"], .view-cards .mobile-collapsed .step-cell:not(:has(.row-error,.mail-error,.phone-error,.row-input, [role=alert])) { display: none; }
 .view-cards .card-foot { display: flex; align-items: center; gap: 8px; min-height: 34px; margin-top: 2px; border-top: 1px solid var(--line); }
 .view-cards .card-health { display: inline-flex; align-items: center; gap: 4px; margin-right: auto; min-width: 0; color: var(--muted); font-size: 11px; }

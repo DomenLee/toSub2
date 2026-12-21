@@ -6,8 +6,10 @@ export const DEFAULT_711_PROVIDER = "711proxy";
 export const DEFAULT_711_PROTOCOL = "http";
 export const DEFAULT_711_PORT = 20000;
 export const DEFAULT_711_REGION = "JP";
+export const SUPPORTED_711_REGIONS = ["JP", "US"];
 
 const ALLOWED_PROTOCOLS = new Set(["http", "https", "socks5", "socks5h"]);
+const ALLOWED_REGIONS = new Set(SUPPORTED_711_REGIONS);
 const AAD = Buffer.from("tosub2:auto-proxy:v1");
 
 export function random711SessionId() {
@@ -282,8 +284,13 @@ export function createAutoProxyStore({
       const password = submittedPassword || parsed?.password || existing?.password || "";
       if (!password) throw new Error("请填写 711Proxy 子账户密码");
 
-      const regionInput = input.region !== undefined ? input.region : (parsed?.region ?? existing?.region ?? DEFAULT_711_REGION);
+      const regionInput = input.region !== undefined && String(input.region).trim() !== ""
+        ? input.region
+        : (parsed?.region && ALLOWED_REGIONS.has(parsed.region) ? parsed.region : (existing?.region && ALLOWED_REGIONS.has(existing.region) ? existing.region : DEFAULT_711_REGION));
       const region = normalize711Region(regionInput, DEFAULT_711_REGION);
+      if (!ALLOWED_REGIONS.has(region)) {
+        throw new Error("代理地区仅支持日本（JP）或美国（US）");
+      }
       const enabled = input.enabled !== undefined ? Boolean(input.enabled) : true;
 
       const record = {
@@ -318,6 +325,11 @@ export function createAutoProxyStore({
 
     isEnabled() {
       return Boolean(cached?.enabled && cached?.host && cached?.username && cached?.password);
+    },
+
+    getRegion() {
+      if (!cached || !cached.enabled) return null;
+      return cached.region || null;
     },
   };
 }
