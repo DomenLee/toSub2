@@ -3251,6 +3251,7 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onEnablePool, job, tok
               {accountActions.busy ? "正在获取 Session…" : "复制 Session"}
             </button>}
             <div className="account-meta"><span>{shortId(job.id)}</span></div>
+            {job.emailRenamedFrom && <div className="account-renamed-from" title={`原邮箱：${job.emailRenamedFrom}`}>原 {job.emailRenamedFrom}</div>}
             {copyNotice && <p className="account-copy-notice" role="status">{copyNotice}</p>}
             {accountActions?.notice}
           </div>

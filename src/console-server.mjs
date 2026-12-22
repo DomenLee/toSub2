@@ -1106,7 +1106,7 @@ async function sendJobsPage(res, requestedPage, options = {}) {
     if (category === "pool" && isLocal) return false;
     if (category === "local" && !isLocal) return false;
     if (batchKey && jobBatchKeyOf(job) !== batchKey) return false;
-    if (search && ![job.email, job.id, ...(Array.isArray(job.nurtureTags) ? job.nurtureTags : [])].some((value) => String(value || "").toLowerCase().includes(search))) return false;
+    if (search && ![job.email, job.emailRenamedFrom, job.id, ...(Array.isArray(job.nurtureTags) ? job.nurtureTags : [])].some((value) => String(value || "").toLowerCase().includes(search))) return false;
     if (tagFilter && !(Array.isArray(job.nurtureTags) && job.nurtureTags.some((t) => String(t).toLowerCase() === tagFilter))) return false;
     if (exportState === "unexported" && isJobExported(job)) return false;
     if (exportState === "exported" && !isJobExported(job)) return false;
@@ -2284,6 +2284,20 @@ async function finishEmailChange(job, code, signal, options = {}) {
   touch(job);
   await saveJobMetadata(job);
   await removePrivateFile(job.emailChangeResultPath);
+  const shouldAutoReloginAfterEmailChange = !options.fromStoredResult
+    && !resumeAuthorization
+    && !job.emailChangeError
+    && (job.nurture || (job.sessionOnly && job.sessionReady))
+    && Boolean(job.password || job.hasPasswordCredential || job.mailApiUrl);
+  if (shouldAutoReloginAfterEmailChange) {
+    job.attempt += 1;
+    job.lastError = null;
+    job.emailChangeError = null;
+    job.parserTail = "";
+    recordJobOperation(job, "session_only");
+    appendJobLog(job, "[email-change] 换绑已完成，正在使用新邮箱自动重新登录获取最新 Session。\n");
+    enqueueJob(job, "session_only", "邮箱已换绑，正在使用新邮箱自动登录");
+  }
 }
 
 async function refreshChangedSession(job) {
@@ -2555,6 +2569,32 @@ function consumeOutput(job, rawText) {
     return;
   }
 
+  if (job.runMode === "change_email") {
+    const reuseIdx = scan.lastIndexOf("[1/3] Reusing saved ChatGPT web session");
+    const fallbackIdx = Math.max(
+      scan.lastIndexOf("[email-change] Saved web session could not be reused"),
+      scan.lastIndexOf("[email-change] Web session expired; signing in once more"),
+    );
+    const freshLoginIdx = scan.lastIndexOf("[1/3] Web password login before changing the account email");
+    const eligibilityIdx = scan.lastIndexOf("[email-change] eligibility");
+    const waitingOtpIdx = scan.lastIndexOf("[email-change] waiting-otp");
+    const latestEcIdx = Math.max(reuseIdx, fallbackIdx, freshLoginIdx, eligibilityIdx, waitingOtpIdx);
+    if (latestEcIdx >= 0) {
+      if (latestEcIdx === waitingOtpIdx) {
+        setStage(job, "working", "已向新邮箱发送验证码，正在自动收码");
+      } else if (latestEcIdx === eligibilityIdx) {
+        setStage(job, "working", "正在校验换绑资格并提交申请");
+      } else if (latestEcIdx === freshLoginIdx) {
+        job.emailChangeError = null;
+        setStage(job, "working", "旧会话需重新鉴权，正在使用密码和 2FA 自动重登");
+      } else if (latestEcIdx === fallbackIdx) {
+        job.emailChangeError = null;
+        setStage(job, "working", "旧会话需重新鉴权，正在自动重登并继续换绑");
+      } else if (latestEcIdx === reuseIdx) {
+        setStage(job, "working", "正在校验当前会话");
+      }
+    }
+  }
   const clearingSessionsIdx = scan.lastIndexOf("[session] Clearing other active devices");
   const clearedSessionsIdx = scan.lastIndexOf("[ok] Logged out all other ChatGPT devices");
   const cleanReloginIdx = scan.lastIndexOf("[1/5] Start clean ChatGPT web re-login");
@@ -2705,8 +2745,13 @@ function consumeOutput(job, rawText) {
       return;
     }
     if (job.runMode === "change_email") {
-      job.emailChangeError = "换绑邮箱时登录状态失效，请稍后重试";
-      touch(job);
+      if (job.password || job.hasPasswordCredential) {
+        job.emailChangeError = null;
+        setStage(job, "working", "旧会话已失效，正在自动重登并继续换绑");
+      } else {
+        job.emailChangeError = "换绑邮箱时登录状态失效，请稍后重试";
+        touch(job);
+      }
       return;
     }
     requireReauthorization(job, "当前登录状态已经失效，继续更换手机号也无法发送验证码");
@@ -4696,6 +4741,7 @@ function publicJob(job) {
     emailChangeReviewAt: job.emailChangeReviewAt || null,
     emailChangeRemotePending: Boolean(job.emailChangeRemotePending),
     pendingNewEmail: job.pendingNewEmail || null,
+    emailRenamedFrom: job.emailRenamedFrom || null,
     smsProviderId: job.smsProviderId,
     smsProviderName: job.smsProviderName,
     smsServiceLabel: job.smsServiceLabel,
