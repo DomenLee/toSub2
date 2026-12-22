@@ -281,6 +281,7 @@ export function BatchColorFilter({ groups, value, onChange, onSelectGroup }) {
 const nurtureStatuses = [
   ["", "全部保活状态"],
   ["alive", "保活正常"],
+  ["stopped", "已停止保活"],
   ["expired", "会话失效"],
   ["relogin", "自动重登中"],
   ["pending", "待登录"],

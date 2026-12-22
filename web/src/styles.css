@@ -755,6 +755,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .account-health-pill.online, .account-health-pill.authorized { color: var(--green-strong); background: var(--green-soft); }
 .account-health-pill.offline, .account-health-pill.reauth { color: var(--danger); background: var(--danger-soft); }
 .account-health-pill.pending, .account-health-pending { color: var(--amber); background: var(--amber-soft); }
+.account-health-pill.stopped { color: #5b6670; background: #eef1f4; }
 .account-quota-chip { color: var(--blue); background: var(--blue-soft); }
 .account-collapse-toggle, .mobile-job-status { display: none; }
 .account-cell .mail-mode {

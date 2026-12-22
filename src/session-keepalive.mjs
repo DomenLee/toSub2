@@ -3,9 +3,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { browserIdentityForTlsProfile, TlsFingerprintTransport } from "./tls-transport.mjs";
 
-export const DEFAULT_KEEPALIVE_INTERVAL_MS = 5 * 60 * 60_000;
-export const DEFAULT_KEEPALIVE_JITTER_MS = 10 * 60_000;
-export const DEFAULT_KEEPALIVE_RETRY_DELAY_MS = 30 * 60_000;
+export const DEFAULT_KEEPALIVE_INTERVAL_MS = 60 * 60_000;
+export const DEFAULT_KEEPALIVE_JITTER_MS = 5 * 60_000;
+export const DEFAULT_KEEPALIVE_RETRY_DELAY_MS = 15 * 60_000;
 export const DEFAULT_KEEPALIVE_CONCURRENCY = 2;
 export const DEFAULT_KEEPALIVE_RELOGIN_COOLDOWN_MS = 24 * 60 * 60_000;
 
@@ -210,17 +210,39 @@ export function createSessionKeepalive({
     return new Date(now() + baseMs + jitter).toISOString();
   }
 
+  function clampKeepaliveAt(storedIso, lastIso = null) {
+    const dueAt = Date.parse(storedIso || "");
+    if (!Number.isFinite(dueAt)) return nextAt(intervalMs, true);
+    const maxFutureAt = now() + intervalMs + jitterMs;
+    const lastAt = Date.parse(lastIso || "");
+    if (Number.isFinite(lastAt) && dueAt - lastAt > intervalMs + jitterMs) {
+      return new Date(Math.min(dueAt, lastAt + intervalMs)).toISOString();
+    }
+    if (dueAt > maxFutureAt) return nextAt(intervalMs, true);
+    return new Date(dueAt).toISOString();
+  }
+
+  function isExportedJob(job) {
+    return Boolean(job?.exportedAt || job?.exported || (Array.isArray(job?.nurtureTags) && job.nurtureTags.includes("已导出")));
+  }
+
   function isEligibleForAutoKeepalive(job) {
     if (!job || job.deleted || !job.nurture) return false;
+    if (isExportedJob(job)) return false;
     if (job.status !== "completed" || !job.sessionReady) return false;
-    if (job.nurtureStatus === "expired" || job.nurtureStatus === "relogin") return false;
+    if (job.nurtureStatus === "expired" || job.nurtureStatus === "relogin" || job.nurtureStatus === "stopped") return false;
     const dueAt = Date.parse(job.nurtureNextKeepaliveAt || "");
     if (!Number.isFinite(dueAt)) return true;
-    return now() >= dueAt;
+    const lastAt = Date.parse(job.nurtureLastKeepaliveAt || job.completedAt || "");
+    const effectiveDueAt = Number.isFinite(lastAt) && dueAt - lastAt > intervalMs + jitterMs
+      ? lastAt + intervalMs
+      : dueAt;
+    return now() >= effectiveDueAt;
   }
 
   function canAutoRelogin(job) {
     if (!reloginJob) return false;
+    if (isExportedJob(job) || job.nurtureStatus === "stopped") return false;
     if (job.autoRetryPaused || job.autoRepairBlocked) return false;
     if (!job.password && !job.hasPasswordCredential) return false;
     const lastRelogin = Date.parse(job.nurtureLastAutoReloginAt || "");
@@ -242,6 +264,14 @@ export function createSessionKeepalive({
 
   async function runJob(job, { manual = false } = {}) {
     if (!job || job.deleted || !job.nurture) return { ok: false, skipped: true, reason: "非养号任务" };
+    if (isExportedJob(job) || job.nurtureStatus === "stopped") {
+      job.nurtureStatus = "stopped";
+      job.nurtureNextKeepaliveAt = null;
+      job.nurtureLastError = null;
+      touch(job);
+      await saveJobMetadata(job);
+      return { ok: false, skipped: true, status: "stopped", reason: "账号已导出，已停止保活" };
+    }
     if (job.status !== "completed" || !job.sessionReady) return { ok: false, skipped: true, reason: "账号尚未完成网页登录" };
     if (inFlight.has(job.id)) return { ok: false, skipped: true, reason: "保活同步正在进行中" };
 
@@ -332,11 +362,12 @@ export function createSessionKeepalive({
         return { ok: false, status: "expired", error: job.nurtureLastError };
       }
 
-      // Transient network/proxy error: keepalive retries in 30 minutes without marking expired.
+      // Transient network/proxy error: keepalive retries after retryDelayMs without marking expired.
+      const retryMinutes = Math.max(1, Math.round(retryDelayMs / 60_000));
       job.nurtureStatus = job.nurtureStatus === "alive" ? "alive" : "error";
       job.nurtureLastError = sanitizeKeepaliveError(result.error || "保活请求暂时失败，稍后重试");
       job.nurtureNextKeepaliveAt = nextAt(retryDelayMs, false);
-      appendJobLog(job, `[keepalive] 本次保活暂未成功：${job.nurtureLastError}，将在 30 分钟后重试。\n`);
+      appendJobLog(job, `[keepalive] 本次保活暂未成功：${job.nurtureLastError}，将在 ${retryMinutes} 分钟后重试。\n`);
       touch(job);
       await saveJobMetadata(job);
       return { ok: false, retryable: true, status: job.nurtureStatus, error: job.nurtureLastError };
@@ -384,5 +415,6 @@ export function createSessionKeepalive({
     trigger: (job) => runJob(job, { manual: true }),
     isInFlight: (jobId) => inFlight.has(jobId),
     nextKeepaliveAt: () => nextAt(intervalMs, true),
+    clampKeepaliveAt,
   };
 }

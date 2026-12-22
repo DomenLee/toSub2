@@ -719,7 +719,7 @@ function App() {
     (job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status))
     || (job.skipPool && !job.sessionOnly)
   ));
-  const keepaliveEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady);
+  const keepaliveEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady && !job.exported && job.nurtureStatus !== "stopped");
 
   useEffect(() => {
     if (!token || !features.linkedAccounts) return undefined;
@@ -1266,12 +1266,17 @@ function App() {
               exported: true,
               exportedAt: nowIso,
               ...(job.nurture
-                ? { nurtureTags: [...new Set([...(job.nurtureTags || []), "已导出"])] }
+                ? {
+                    nurtureTags: [...new Set([...(job.nurtureTags || []), "已导出"])],
+                    nurtureStatus: "stopped",
+                    nurtureNextKeepaliveAt: null,
+                    nurtureLastError: null,
+                  }
                 : {}),
             }
           : job
       )));
-      setUploadNotice(`已批量复制 ${ids.length} 个账号（账密----2FA 格式），并已标记“已导出”标签`);
+      setUploadNotice(`已批量复制 ${ids.length} 个账号（账密----2FA 格式），已标记“已导出”并停止自动保活`);
       setError("");
     } catch (requestError) {
       setError(requestError.message);
@@ -1424,7 +1429,7 @@ function App() {
           gptpluschSmsAutomatic={Boolean(features.gptpluschSmsAutomatic)}
           smsProvider={activeSmsProvider}
           onUpload={() => uploadSelected([job.id])}
-          onKeepalive={job.nurture && job.sessionReady ? () => triggerKeepalive([job.id]) : undefined}
+          onKeepalive={job.nurture && job.sessionReady && !job.exported && job.nurtureStatus !== "stopped" ? () => triggerKeepalive([job.id]) : undefined}
           onEnablePool={(job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status)) || (job.skipPool && !job.sessionOnly) ? () => openEnablePool([job]) : undefined}
           sub2apiUploadAvailable={Boolean(features.sub2apiUpload && sub2apiSettings.baseUrl && sub2apiSettings.adminApiKey)}
           totpSetupAvailable={Boolean(features.totpSetup)}
@@ -1495,7 +1500,7 @@ function App() {
       <span>保活正常 {serverNurtureStats.alive ?? 0}</span>
       <span>会话失效 {serverNurtureStats.expired ?? 0}</span>
       {serverNurtureStats.relogin > 0 && <span>自动重登中 {serverNurtureStats.relogin}</span>}
-      <span>每 5 小时自动同步保活</span>
+      <span>每 1 小时自动同步保活</span>
     </span>
   ) : snapshotStatus;
 
@@ -2587,7 +2592,7 @@ function App() {
       {batchOpen && (
         <Dialog
           title={batchNurture ? "批量导入养号账号" : "批量添加任务"}
-          subtitle={batchNurture ? `${countBatchLines(batchText)} 条 · 网页登录后保留 Session，每 5 小时自动同 IP/同地区保活` : `${countBatchLines(batchText)} 条，超出并发上限后自动排队`}
+          subtitle={batchNurture ? `${countBatchLines(batchText)} 条 · 网页登录后保留 Session，每 1 小时自动同 IP/同地区保活` : `${countBatchLines(batchText)} 条，超出并发上限后自动排队`}
           busy={batchBusy}
           onClose={() => { setBatchOpen(false); setBatchNurture(false); }}
           onSubmit={createBatch}
@@ -2611,7 +2616,7 @@ function App() {
             </p></details>
             {batchNurture ? (
               <>
-                <p className="batch-mode">当前模式 · 养号保活（自动分批次，登录后保留 Session，每 5 小时保活，会话失效自动密码+2FA重登）</p>
+                <p className="batch-mode">当前模式 · 养号保活（自动分批次，登录后保留 Session，每 1 小时保活，会话失效自动密码+2FA重登）</p>
                 <div className="nurture-tag-picker">
                   <div className="nurture-tag-picker-head">
                     <strong>账号标签（可选，可多选）</strong>
@@ -2717,7 +2722,7 @@ function App() {
         >
           <p className="dialog-hint">
             {enablePoolJobs.some((job) => job.nurture)
-              ? "养号账号转入号池后，将停止 5 小时保活并立即自动排队执行 Codex OAuth 授权，授权完成后自动同步到所选 Sub2API 分组。"
+              ? "养号账号转入号池后，将停止 1 小时保活并立即自动排队执行 Codex OAuth 授权，授权完成后自动同步到所选 Sub2API 分组。"
               : "转入后将归类为“号池账号”，已完成授权的账号会立即自动同步到 Sub2API；未完成授权的账号会在授权完成后自动同步。"}
           </p>
           {enablePoolSkippedCount > 0 && (
@@ -2781,7 +2786,7 @@ function EmptyState({ filtered = false, nurture = false }) {
         <div className="empty-state">
           <div><Mail size={24} /></div>
           <h3>{filtered ? "没有匹配账号" : nurture ? "暂无养号账号" : "暂无授权任务"}</h3>
-          <p>{filtered ? "试试其他邮箱、任务编号或筛选条件。" : nurture ? "点击“批量导入养号”添加账号，登录后每 5 小时自动同步保活。" : "点击“批量添加任务”添加账号。"}</p>
+          <p>{filtered ? "试试其他邮箱、任务编号或筛选条件。" : nurture ? "点击“批量导入养号”添加账号，登录后每 1 小时自动同步保活。" : "点击“批量添加任务”添加账号。"}</p>
         </div>
       </td>
     </tr>
@@ -2884,9 +2889,10 @@ function JobRow(props) {
 }
 
 function NurtureHealth({ job }) {
-  const status = job.nurtureStatus || (job.sessionReady ? "alive" : "pending");
+  const status = job.exported ? "stopped" : (job.nurtureStatus || (job.sessionReady ? "alive" : "pending"));
   const labels = {
     alive: ["保活正常", "online"],
+    stopped: ["已停止保活", "stopped"],
     expired: ["会话失效", "offline"],
     relogin: ["自动重登中", "pending"],
     error: ["同步异常", "reauth"],
@@ -2894,7 +2900,7 @@ function NurtureHealth({ job }) {
   };
   const [label, kind] = labels[status] || labels.pending;
   const lastAt = job.nurtureLastKeepaliveAt ? journalTime(job.nurtureLastKeepaliveAt).slice(5) : "";
-  const nextAt = job.nurtureNextKeepaliveAt ? journalTime(job.nurtureNextKeepaliveAt).slice(5) : "";
+  const nextAt = status === "stopped" ? "" : (job.nurtureNextKeepaliveAt ? journalTime(job.nurtureNextKeepaliveAt).slice(5) : "");
   return (
     <div className="account-health nurture-health">
       <span className={`account-health-pill ${kind}`}>
@@ -2907,7 +2913,7 @@ function NurtureHealth({ job }) {
           {lastAt ? `上次 ${lastAt}` : ""}{lastAt && nextAt ? " · " : ""}{nextAt ? `下次 ${nextAt}` : ""}
         </span>
       )}
-      {job.nurtureLastError && <p className="account-issue" role="status">{job.nurtureLastError}</p>}
+      {status !== "stopped" && job.nurtureLastError && <p className="account-issue" role="status">{job.nurtureLastError}</p>}
     </div>
   );
 }

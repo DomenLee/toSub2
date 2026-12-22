@@ -92,9 +92,9 @@ try {
   const keepalive = createSessionKeepalive({
     jobs,
     autoProxy,
-    intervalMs: 5 * 60 * 60_000,
+    intervalMs: 60 * 60_000,
     jitterMs: 0,
-    retryDelayMs: 30 * 60_000,
+    retryDelayMs: 15 * 60_000,
     concurrency: 2,
     now,
     touch: () => {},
@@ -121,20 +121,27 @@ try {
     },
   });
 
-  // 1. Tick runs j1 (711Proxy same-region fallback -> alive) and j2 (custom proxy -> NO fallback, 30m retry), skips j3 (not due)
+  // 1. Tick runs j1 (711Proxy same-region fallback -> alive) and j2 (custom proxy -> NO fallback, 15m retry), skips j3 (not due)
   await keepalive.tick();
   assert.equal(j1.nurtureStatus, "alive");
   assert.equal(j1.nurtureKeepaliveCount, 1);
   assert.equal(j1.proxyIp, "203.0.113.10");
   assert.equal(j1.proxyCountry, "JP");
-  assert.equal(j1.nurtureNextKeepaliveAt, new Date(clock + 5 * 60 * 60_000).toISOString());
+  assert.equal(j1.nurtureNextKeepaliveAt, new Date(clock + 60 * 60_000).toISOString());
 
   assert.equal(probeCalls.filter((c) => c.expectedEmail === "n2@example.invalid").length, 1, "custom proxy must not fall back to 711Proxy");
-  assert.equal(j2.nurtureStatus, "alive", "transient error keeps alive status and retries in 30m");
-  assert.equal(j2.nurtureNextKeepaliveAt, new Date(clock + 30 * 60_000).toISOString());
+  assert.equal(j2.nurtureStatus, "alive", "transient error keeps alive status and retries in 15m");
+  assert.equal(j2.nurtureNextKeepaliveAt, new Date(clock + 15 * 60_000).toISOString());
   assert.match(j2.nurtureLastError, /custom proxy 502/);
 
   assert.equal(probeCalls.filter((c) => c.expectedEmail === "n3@example.invalid").length, 0, "j3 is not due yet");
+
+  // Legacy 5h schedule clamping
+  const legacyNext = keepalive.clampKeepaliveAt(
+    new Date(clock + 5 * 60 * 60_000).toISOString(),
+    new Date(clock - 30 * 60_000).toISOString(),
+  );
+  assert.equal(legacyNext, new Date(clock + 30 * 60_000).toISOString());
 
   // 2. Advance clock so j3 becomes due -> expired -> triggers automatic password+2FA relogin once
   clock += 120_000;
@@ -150,8 +157,35 @@ try {
   assert.deepEqual(reloginCalls, ["job-3"], "must not auto-relogin twice within 24h");
   assert.equal(j3.nurtureStatus, "expired");
 
+  // 4. Exported account stops keepalive and never probes or auto-relogins
+  const j4 = {
+    id: "job-4",
+    email: "n4@example.invalid",
+    status: "completed",
+    nurture: true,
+    sessionOnly: true,
+    sessionReady: true,
+    sessionPath: sessionPath3,
+    proxyUrl: null,
+    proxyCountry: "US",
+    nurtureStatus: "alive",
+    nurtureNextKeepaliveAt: new Date(clock - 1000).toISOString(),
+    nurtureKeepaliveCount: 2,
+    exportedAt: new Date(clock - 5000).toISOString(),
+    nurtureTags: ["已导出"],
+    password: "pw",
+  };
+  jobs.set(j4.id, j4);
+  await keepalive.tick();
+  assert.equal(probeCalls.filter((c) => c.expectedEmail === "n4@example.invalid").length, 0, "exported job must not be probed by tick");
+  const manualExported = await keepalive.trigger(j4);
+  assert.equal(manualExported.ok, false);
+  assert.equal(manualExported.status, "stopped");
+  assert.equal(j4.nurtureStatus, "stopped");
+  assert.equal(j4.nurtureNextKeepaliveAt, null);
+
   await keepalive.stop();
-  console.log("PASS: session keepalive 5h schedule, same-region 711Proxy fallback, custom-proxy isolation and 24h auto-relogin guard");
+  console.log("PASS: session keepalive 1h schedule, exported-stop, same-region 711Proxy fallback, custom-proxy isolation and 24h auto-relogin guard");
 } finally {
   await fs.rm(tmpDir, { recursive: true, force: true });
 }

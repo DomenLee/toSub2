@@ -217,7 +217,7 @@ const sessionKeepalive = createSessionKeepalive({
   saveJobMetadata,
   touch,
   appendJobLog,
-  intervalMs: readIntegerEnv("TOSUB2_NURTURE_KEEPALIVE_MS", 5 * 60 * 60_000, 60_000),
+  intervalMs: readIntegerEnv("TOSUB2_NURTURE_KEEPALIVE_MS", 60 * 60_000, 60_000),
 });
 const deletedJobIds = new Set();
 const customSmsPoolPositions = new Map();
@@ -637,6 +637,7 @@ async function handleApi(req, res, requestUrl) {
     const selected = resolveSelectedJobs(body.ids);
     const results = await Promise.all(selected.map(async (job) => {
       if (!job.nurture) return { id: job.id, email: job.email, ok: false, error: "仅养号列表账号支持保活同步" };
+      if (isJobExported(job) || job.nurtureStatus === "stopped") return { id: job.id, email: job.email, ok: false, skipped: true, error: "账号已导出，已停止保活" };
       const outcome = await sessionKeepalive.trigger(job);
       return { id: job.id, email: job.email, ...outcome };
     }));
@@ -1110,7 +1111,9 @@ async function sendJobsPage(res, requestedPage, options = {}) {
     if (healthFilter === "alive" && !isJobAlive(job, blockedSet)) return false;
     if (healthFilter === "dead" && !isJobDead(job, blockedSet)) return false;
     if (nurtureStatus) {
-      const effectiveNurtureStatus = job.nurtureStatus || (job.sessionReady ? "alive" : "pending");
+      const effectiveNurtureStatus = isJobExported(job)
+        ? "stopped"
+        : (job.nurtureStatus || (job.sessionReady ? "alive" : "pending"));
       if (effectiveNurtureStatus !== nurtureStatus) return false;
     }
     if (status === "blocked") {
@@ -1149,11 +1152,12 @@ async function sendJobsPage(res, requestedPage, options = {}) {
     },
     nurtureStats: {
       total: nurtureJobs.length,
-      alive: nurtureJobs.filter((job) => (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) === "alive").length,
-      expired: nurtureJobs.filter((job) => job.nurtureStatus === "expired").length,
-      relogin: nurtureJobs.filter((job) => job.nurtureStatus === "relogin").length,
-      pending: nurtureJobs.filter((job) => !job.sessionReady && job.nurtureStatus !== "expired" && job.nurtureStatus !== "relogin").length,
-      error: nurtureJobs.filter((job) => job.nurtureStatus === "error").length,
+      alive: nurtureJobs.filter((job) => !isJobExported(job) && (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) === "alive").length,
+      expired: nurtureJobs.filter((job) => !isJobExported(job) && job.nurtureStatus === "expired").length,
+      relogin: nurtureJobs.filter((job) => !isJobExported(job) && job.nurtureStatus === "relogin").length,
+      stopped: nurtureJobs.filter((job) => isJobExported(job) || job.nurtureStatus === "stopped").length,
+      pending: nurtureJobs.filter((job) => !isJobExported(job) && !job.sessionReady && job.nurtureStatus !== "expired" && job.nurtureStatus !== "relogin" && job.nurtureStatus !== "stopped").length,
+      error: nurtureJobs.filter((job) => !isJobExported(job) && job.nurtureStatus === "error").length,
     },
     categories: { all: taskJobs.length, pool: poolCount, local: taskJobs.length - poolCount, nurture: nurtureJobs.length },
     quickCounts: {
@@ -1596,11 +1600,18 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
       const completedAt = new Date().toISOString();
       job.completedAt = completedAt;
       if (job.nurture) {
-        job.nurtureStatus = "alive";
-        job.nurtureLastKeepaliveAt = completedAt;
-        job.nurtureNextKeepaliveAt = sessionKeepalive.nextKeepaliveAt();
-        job.nurtureLastError = null;
-        job.prompt = "养号会话已就绪，每 5 小时自动同步保活";
+        if (isJobExported(job)) {
+          job.nurtureStatus = "stopped";
+          job.nurtureNextKeepaliveAt = null;
+          job.nurtureLastError = null;
+          job.prompt = "账号已导出，已停止自动保活";
+        } else {
+          job.nurtureStatus = "alive";
+          job.nurtureLastKeepaliveAt = completedAt;
+          job.nurtureNextKeepaliveAt = sessionKeepalive.nextKeepaliveAt();
+          job.nurtureLastError = null;
+          job.prompt = "养号会话已就绪，每 1 小时自动同步保活";
+        }
       } else {
         job.prompt = "Session 获取完成，可以复制 Session JSON";
       }
@@ -4585,6 +4596,11 @@ async function exportSourceAccounts(res, ids, format) {
     job.exportedAt = exportedAt;
     if (job.nurture) {
       job.nurtureTags = normalizeNurtureTags([...(job.nurtureTags || []), "已导出"]);
+      job.nurtureStatus = "stopped";
+      job.nurtureNextKeepaliveAt = null;
+      job.nurtureLastError = null;
+      job.prompt = "账号已导出，已停止自动保活";
+      appendJobLog(job, "[keepalive] 账号已导出，已停止自动保活。\n");
     }
     touch(job);
     await saveJobMetadata(job);
@@ -5031,11 +5047,19 @@ async function syncCompletedOutputs(force = false) {
             resultSaved: false,
             nurture: metadata.nurture === true,
             nurtureTags: metadata.nurture === true ? normalizeNurtureTags(metadata.nurture_tags) : [],
-            nurtureStatus: metadata.nurture === true ? (metadata.nurture_status || "alive") : null,
+            nurtureStatus: metadata.nurture === true
+              ? ((metadata.exported_at || normalizeNurtureTags(metadata.nurture_tags).includes("已导出")) ? "stopped" : (metadata.nurture_status || "alive"))
+              : null,
             nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || restoredAt,
-            nurtureNextKeepaliveAt: metadata.nurture_next_keepalive_at || (metadata.nurture === true ? sessionKeepalive.nextKeepaliveAt() : null),
+            nurtureNextKeepaliveAt: metadata.nurture === true
+              ? ((metadata.exported_at || normalizeNurtureTags(metadata.nurture_tags).includes("已导出") || metadata.nurture_status === "stopped")
+                ? null
+                : sessionKeepalive.clampKeepaliveAt(metadata.nurture_next_keepalive_at, metadata.nurture_last_keepalive_at || metadata.completed_at))
+              : (metadata.nurture_next_keepalive_at || null),
             nurtureKeepaliveCount: Number(metadata.nurture_keepalive_count || 0),
-            nurtureLastError: metadata.nurture_last_error || null,
+            nurtureLastError: (metadata.exported_at || normalizeNurtureTags(metadata.nurture_tags).includes("已导出"))
+              ? null
+              : (metadata.nurture_last_error || null),
             nurtureLastAutoReloginAt: metadata.nurture_last_auto_relogin_at || null,
             exportedAt: metadata.exported_at || null,
             sessionOnly: true,
