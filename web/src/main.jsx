@@ -721,6 +721,7 @@ function App() {
     || (job.skipPool && !job.sessionOnly)
   ));
   const keepaliveEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady && !job.exported && job.nurtureStatus !== "stopped");
+  const subscriptionEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady);
 
   useEffect(() => {
     if (!token || !features.linkedAccounts) return undefined;
@@ -1406,6 +1407,57 @@ function App() {
     }
   }
 
+  async function triggerSubscriptionRefresh(ids) {
+    if (!ids.length || batchAction) return;
+    setBatchAction("subscription");
+    setError("");
+    try {
+      const data = await apiFetch(token, "/api/jobs/nurture-subscription", {
+        method: "POST",
+        body: JSON.stringify({ ids }),
+      });
+      const updatedMap = new Map((data.jobs || []).map((job) => [job.id, job]));
+      setJobs((current) => current.map((job) => updatedMap.get(job.id) || job));
+      const parts = [];
+      if (data.succeeded) parts.push(`已更新 ${data.succeeded} 个`);
+      if (data.failed?.length) parts.push(`未成功 ${data.failed.length} 个`);
+      setUploadNotice(parts.length ? `订阅信息刷新完成：${parts.join("，")}` : "已刷新订阅信息");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBatchAction("");
+    }
+  }
+
+  async function openBillingPortal(job) {
+    if (!job?.id || batchAction) return;
+    setBatchAction(`billing:${job.id}`);
+    setError("");
+    const popup = window.open("about:blank", "_blank");
+    if (popup) popup.opener = null;
+    try {
+      const data = await apiFetch(token, `/api/jobs/${job.id}/billing-portal`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (!data?.url || !/^https:\/\//i.test(data.url)) {
+        popup?.close?.();
+        throw new Error("账单门户链接无效");
+      }
+      if (popup) {
+        popup.location.replace(data.url);
+      } else {
+        window.open(data.url, "_blank", "noopener,noreferrer");
+      }
+      setUploadNotice(`已在新窗口打开 ${job.email} 的 Stripe 账单门户`);
+    } catch (requestError) {
+      popup?.close?.();
+      setError(requestError.message);
+    } finally {
+      setBatchAction("");
+    }
+  }
+
   function locateTask(id) {
     setFilters({ query: id, range: "all", status: "", category: "all", batchKey: "" });
     setSelectedJobIds(new Set());
@@ -1432,6 +1484,8 @@ function App() {
           smsProvider={activeSmsProvider}
           onUpload={() => uploadSelected([job.id])}
           onKeepalive={job.nurture && job.sessionReady && !job.exported && job.nurtureStatus !== "stopped" ? () => triggerKeepalive([job.id]) : undefined}
+          onRefreshSubscription={job.nurture && job.sessionReady ? () => triggerSubscriptionRefresh([job.id]) : undefined}
+          onOpenBillingPortal={job.nurture && job.sessionReady && (!job.nurtureSubscription || job.nurtureSubscription.isStripe) ? () => openBillingPortal(job) : undefined}
           onEnablePool={(job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status)) || (job.skipPool && !job.sessionOnly) ? () => openEnablePool([job]) : undefined}
           sub2apiUploadAvailable={Boolean(features.sub2apiUpload && sub2apiSettings.baseUrl && sub2apiSettings.adminApiKey)}
           totpSetupAvailable={Boolean(features.totpSetup)}
@@ -1873,6 +1927,17 @@ function App() {
                   >
                     {batchAction === "keepalive" ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
                     立即保活（{keepaliveEligibleSelected.length}）
+                  </button>
+                )}
+                {screen === "nurture" && subscriptionEligibleSelected.length > 0 && (
+                  <button
+                    type="button"
+                    className="secondary-button bulk-button"
+                    onClick={() => triggerSubscriptionRefresh(subscriptionEligibleSelected.map((job) => job.id))}
+                    disabled={Boolean(batchAction)}
+                  >
+                    {batchAction === "subscription" ? <LoaderCircle className="spin" size={16} /> : <FileText size={16} />}
+                    刷新订阅（{subscriptionEligibleSelected.length}）
                   </button>
                 )}
                 {enablePoolEligibleSelected.length > 0 && (
@@ -2902,6 +2967,46 @@ function JobRow(props) {
   return <TaskRow {...props} />;
 }
 
+function formatSubscriptionPlatform(sub) {
+  if (!sub) return "";
+  const p = String(sub.platform || "").toLowerCase();
+  if (p.includes("android") || p.includes("google")) return "Google Play";
+  if (p.includes("ios") || p.includes("apple")) return "App Store";
+  if (sub.isStripe || p === "chatgpt_web") return "Web(Stripe)";
+  return p || "";
+}
+
+function formatSubscriptionPlan(planType) {
+  const key = String(planType || "").toLowerCase();
+  if (key === "plus") return ["Plus", "plus"];
+  if (key === "pro") return ["Pro", "pro"];
+  if (key === "team") return ["Team", "team"];
+  if (key === "enterprise") return ["Enterprise", "team"];
+  return ["Free", "free"];
+}
+
+function NurtureSubscriptionBadge({ sub }) {
+  if (!sub) return null;
+  const [planLabel, planClass] = formatSubscriptionPlan(sub.planType);
+  const countryCurrency = [sub.priceCountry, sub.billingCurrency].filter(Boolean).join("/");
+  const platformLabel = formatSubscriptionPlatform(sub);
+  const endIso = sub.cancelsAt || sub.activeUntil || sub.expiresAt || "";
+  const endShort = endIso ? journalTime(endIso).slice(0, 10) : "";
+  const endVerb = sub.cancelsAt ? "取消" : (sub.willRenew === false ? "到期" : "续费");
+  const isFreePromo = sub.promoCampaign === "plus-1-month-free" || sub.discountPercent === 100;
+  return (
+    <div className="nurture-sub-line" title={endIso ? `到期/续费时间：${journalTime(endIso)}` : undefined}>
+      <span className={`nurture-plan-pill ${sub.isDelinquent ? "delinquent" : planClass}`}>
+        {planLabel}{sub.isDelinquent ? " · 欠费" : ""}
+      </span>
+      {isFreePromo && <span className="nurture-promo-pill">首月免费</span>}
+      {countryCurrency && <span className="nurture-sub-meta">{countryCurrency}</span>}
+      {platformLabel && <span className="nurture-sub-meta">{platformLabel}</span>}
+      {endShort && <span className="nurture-sub-meta">{endShort} {endVerb}</span>}
+    </div>
+  );
+}
+
 function NurtureHealth({ job }) {
   const status = job.exported ? "stopped" : (job.nurtureStatus || (job.sessionReady ? "alive" : "pending"));
   const labels = {
@@ -2927,12 +3032,13 @@ function NurtureHealth({ job }) {
           {lastAt ? `上次 ${lastAt}` : ""}{lastAt && nextAt ? " · " : ""}{nextAt ? `下次 ${nextAt}` : ""}
         </span>
       )}
+      <NurtureSubscriptionBadge sub={job.nurtureSubscription} />
       {status !== "stopped" && job.nurtureLastError && <p className="account-issue" role="status">{job.nurtureLastError}</p>}
     </div>
   );
 }
 
-function TaskRow({ accountActions, onLocate, onKeepalive, onEnablePool, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
+function TaskRow({ accountActions, onLocate, onKeepalive, onRefreshSubscription, onOpenBillingPortal, onEnablePool, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
   const terminal = ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
   const [value, setValue] = useState("");
   const [smsCdk, setSmsCdk] = useState("");
@@ -3576,6 +3682,16 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onEnablePool, job, tok
           {onKeepalive && (
             <button type="button" className="keepalive-button" onClick={onKeepalive} disabled={submitting || job.nurtureKeepaliveBusy} title="立即使用当前 Session 与同地区 IP 同步保活">
               <RefreshCw size={16} className={job.nurtureKeepaliveBusy ? "spin" : ""} />立即保活
+            </button>
+          )}
+          {onRefreshSubscription && (
+            <button type="button" className="keepalive-button" onClick={onRefreshSubscription} disabled={submitting || job.nurtureKeepaliveBusy} title="使用当前 Session 刷新套餐、渠道与到期时间">
+              <FileText size={16} />刷新订阅
+            </button>
+          )}
+          {onOpenBillingPortal && (
+            <button type="button" className="keepalive-button" onClick={onOpenBillingPortal} disabled={submitting} title="在新窗口打开该账号的 Stripe 账单门户（查看发票与支付方式）">
+              <ExternalLink size={16} />查看账单
             </button>
           )}
           {onEnablePool && (

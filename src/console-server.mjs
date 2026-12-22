@@ -655,6 +655,71 @@ async function handleApi(req, res, requestUrl) {
     return;
   }
 
+  if (req.method === "POST" && requestUrl.pathname === "/api/jobs/nurture-subscription") {
+    const body = await readJson(req);
+    const selected = resolveSelectedJobs(body.ids);
+    const results = [];
+    const queue = [...selected];
+    const worker = async () => {
+      while (queue.length) {
+        const job = queue.shift();
+        if (!job) break;
+        if (!job.nurture) {
+          results.push({ id: job.id, email: job.email, ok: false, error: "仅养号列表账号支持刷新订阅" });
+          continue;
+        }
+        const outcome = await sessionKeepalive.refreshSubscription(job);
+        results.push({ id: job.id, email: job.email, ...outcome });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(2, Math.max(1, selected.length)) }, () => worker()));
+    const succeeded = results.filter((item) => item.ok).length;
+    sendJson(res, 200, {
+      jobs: selected.map(publicJob),
+      results,
+      succeeded,
+      failed: results.filter((item) => !item.ok),
+    });
+    return;
+  }
+
+  const billingPortalMatch = requestUrl.pathname.match(/^\/api\/jobs\/([^/]+)\/billing-portal$/);
+  if (req.method === "POST" && billingPortalMatch) {
+    const job = jobs.get(billingPortalMatch[1]);
+    if (!job || job.deleted) throw httpError(404, "未找到该任务");
+    if (!job.sessionReady) throw httpError(409, "账号尚未完成网页登录，无法打开账单门户");
+    const outcome = await sessionKeepalive.openBillingPortal(job);
+    if (!outcome.ok) throw httpError(502, outcome.error || "获取账单门户链接失败");
+    sendJson(res, 200, { url: outcome.url }, { "cache-control": "no-store" });
+    return;
+  }
+
+  const credentialsMatch = requestUrl.pathname.match(/^\/api\/jobs\/([^/]+)\/credentials$/);
+  if (req.method === "POST" && credentialsMatch) {
+    const job = jobs.get(credentialsMatch[1]);
+    if (!job || job.deleted) throw httpError(404, "未找到该任务");
+    let password = job.password || "";
+    let totpSecret = job.totpSecret || "";
+    let proxyUrl = job.proxyUrl || "";
+    if ((!password && job.hasPasswordCredential) || (!totpSecret && job.hasTotpCredential) || (!proxyUrl && job.proxyProtected)) {
+      const stored = await loadStoredLoginCredentials(job.email).catch(() => ({}));
+      password ||= stored.password || "";
+      totpSecret ||= stored.totpSecret || "";
+      proxyUrl ||= stored.proxyUrl || "";
+    }
+    sendJson(res, 200, {
+      email: job.email,
+      emailRenamedFrom: job.emailRenamedFrom || null,
+      password,
+      totpSecret,
+      mailApiUrl: job.mailApiUrl || "",
+      mailRequestBody: job.mailRequestBody || "",
+      proxyUrl,
+      currentPhone: job.currentPhone || "",
+    }, { "cache-control": "no-store" });
+    return;
+  }
+
   if (req.method === "POST" && requestUrl.pathname === "/api/jobs/enable-pool") {
     const body = await readJson(req);
     const selected = resolveSelectedJobs(body.ids);
@@ -1270,6 +1335,7 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     nurtureKeepaliveCount: 0,
     nurtureLastError: null,
     nurtureLastAutoReloginAt: null,
+    nurtureSubscription: null,
     clearOtherSessions: options.clearOtherSessions === true,
     otherSessionsCleared: false,
     exportedAt: null,
@@ -1622,6 +1688,9 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
       }
       touch(job);
       await saveJobMetadata(job);
+      if (job.nurture) {
+        void sessionKeepalive.refreshSubscription(job).catch(() => {});
+      }
       scheduleQueuedJobs();
       return;
     }
@@ -4718,6 +4787,7 @@ function publicJob(job) {
     nurtureKeepaliveCount: Number(job.nurtureKeepaliveCount || 0),
     nurtureLastError: job.nurtureLastError || null,
     nurtureKeepaliveBusy: sessionKeepalive.isInFlight(job.id),
+    nurtureSubscription: job.nurtureSubscription || null,
     clearOtherSessions: Boolean(job.clearOtherSessions),
     otherSessionsCleared: Boolean(job.otherSessionsCleared),
     exported: isJobExported(job),
@@ -5137,6 +5207,7 @@ async function syncCompletedOutputs(force = false) {
               ? null
               : (metadata.nurture_last_error || null),
             nurtureLastAutoReloginAt: metadata.nurture_last_auto_relogin_at || null,
+            nurtureSubscription: metadata.nurture_subscription && typeof metadata.nurture_subscription === "object" ? metadata.nurture_subscription : null,
             clearOtherSessions: metadata.clear_other_sessions === true,
             otherSessionsCleared: metadata.other_sessions_cleared === true,
             exportedAt: metadata.exported_at || null,
@@ -6359,6 +6430,7 @@ async function saveJobMetadata(job) {
         nurture_keepalive_count: Number(job.nurtureKeepaliveCount || 0),
         nurture_last_error: job.nurtureLastError || null,
         nurture_last_auto_relogin_at: job.nurtureLastAutoReloginAt || null,
+        nurture_subscription: job.nurtureSubscription || null,
         clear_other_sessions: Boolean(job.clearOtherSessions),
         other_sessions_cleared: Boolean(job.otherSessionsCleared),
         exported_at: job.exportedAt || null,

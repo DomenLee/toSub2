@@ -43,10 +43,56 @@ function Summary({ item, children }) {
   </div>;
 }
 
+function AccountCredentials({ creds }) {
+  const [copiedKey, setCopiedKey] = useState("");
+  if (!creds?.email) return null;
+  async function copyValue(key, text) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(current => current === key ? "" : current), 1800);
+    } catch {}
+  }
+  const mailTarget = creds.mailApiUrl || creds.mailRequestBody || "";
+  const fullLine = `${creds.email}----${creds.password || ""}----${creds.totpSecret || ""}`;
+  const rows = [
+    ["email", "账号邮箱", creds.email],
+    ...(creds.emailRenamedFrom ? [["oldEmail", "原邮箱", creds.emailRenamedFrom]] : []),
+    ["password", "登录密码", creds.password],
+    ["totp", "2FA 密钥", creds.totpSecret],
+    ["mail", "接码地址", mailTarget],
+    ...(creds.currentPhone ? [["phone", "手机号", creds.currentPhone]] : []),
+    ...(creds.proxyUrl ? [["proxy", "手动代理", creds.proxyUrl]] : []),
+  ];
+  return <div className="account-credentials-card">
+    <div className="account-cred-head">
+      <strong>账号登录资料</strong>
+      <button type="button" className="secondary-button account-cred-copy-all" onClick={() => copyValue("all", fullLine)}>
+        {copiedKey === "all" ? "已复制账密 / 2FA" : "复制账密 / 2FA"}
+      </button>
+    </div>
+    <div className="account-cred-list">
+      {rows.map(([key, label, value]) => <div key={key} className="account-cred-row">
+        <span className="account-cred-label">{label}</span>
+        {value
+          ? <>
+            <code className="account-cred-value">{value}</code>
+            <button type="button" className="account-cred-copy" onClick={() => copyValue(key, value)}>
+              {copiedKey === key ? "已复制" : "复制"}
+            </button>
+          </>
+          : <span className="account-cred-empty">未配置</span>}
+      </div>)}
+    </div>
+  </div>;
+}
+
 export function LinkedAccount({ token, job, children }) {
   const [open, setOpen] = useState(false);
   const [revision, setRevision] = useState(0);
   const [item, setItem] = useState(null);
+  const [creds, setCreds] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [sessionBusy, setSessionBusy] = useState(false);
@@ -56,6 +102,9 @@ export function LinkedAccount({ token, job, children }) {
     const controller = new AbortController();
     setLoading(true);
     setError("");
+    request(token, `/api/jobs/${job.id}/credentials`, {}, controller.signal).then(result => {
+      if (!controller.signal.aborted && result?.email) setCreds(result);
+    }).catch(() => {});
     request(token, "/api/linked-accounts", { ids: [job.id] }, controller.signal).then(result => {
       if (!controller.signal.aborted) setItem(result.items[0]);
     }).catch(failure => {
@@ -83,7 +132,8 @@ export function LinkedAccount({ token, job, children }) {
       detail: () => setOpen(true), copy: copySession, busy: !token || sessionBusy,
       notice: sessionNotice && <span role={sessionNotice.includes("已复制") ? "status" : "alert"} className={sessionNotice.includes("已复制") ? "account-copy-notice" : "dialog-error"}>{sessionNotice}</span>,
     })}
-    {open && <Modal title="关联账号详情" onClose={() => setOpen(false)}>
+    {open && <Modal title="账号详情" onClose={() => setOpen(false)}>
+      <AccountCredentials creds={creds} />
       {loading && <p role="status">正在读取 {job.email} 的关联账号…</p>}
       {error && <p className="dialog-error" role="alert">{error}</p>}
       {!loading && !error && item && <Summary item={item}><AccountUsage token={token} job={job} item={item} onChange={next => setItem(current => ({ ...current, ...next }))} /></Summary>}

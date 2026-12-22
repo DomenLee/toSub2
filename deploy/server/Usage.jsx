@@ -128,6 +128,11 @@ export function UsagePanel({ token, items }) {
         <h4>{value.name}{value.id > 0 && <small>#{value.id}</small>}</h4>
         <p>托管 {value.total} 个 · 已确认可用 <strong>{value.available}</strong> 个 · 待确认 {value.unknown} 个</p>
         <div className="usage-group-windows">{[["fiveHour", "5 小时平均剩余"], ["sevenDay", "7 天平均剩余"]].map(([key, label]) => <div key={key}><span>{label}</span><strong>{percent(value[key].value)}</strong><small>有效 {value[key].count}/{value.eligible} 个可调度账号</small></div>)}</div>
+        {value.fiveHour.value === null && value.sevenDay.value === null && (value.lastSnapshot?.fiveHour?.count > 0 || value.lastSnapshot?.sevenDay?.count > 0) && (
+          <p className="usage-note">
+            上次快照参考：5h {percent(value.lastSnapshot.fiveHour.value)}（{value.lastSnapshot.fiveHour.count} 个） · 7d {percent(value.lastSnapshot.sevenDay.value)}（{value.lastSnapshot.sevenDay.count} 个）{value.lastSnapshot.updatedAt ? ` · 最近记录 ${time(value.lastSnapshot.updatedAt)}` : ""}（含限流/过期快照，仅供参考）
+          </p>
+        )}
         <p className="usage-note">额度不足 {value.low} 个 · 已耗尽 {value.exhausted} 个 · 暂不可调度 {value.total - value.eligible} 个</p>
         {value.id > 0 && <button type="button" className="secondary-button" aria-pressed={selected === value.id} onClick={() => setSelected(current => current === value.id ? null : value.id)}>{selected === value.id ? "收起趋势" : `查看 ${value.name} 趋势`}</button>}
       </article>)}</div>

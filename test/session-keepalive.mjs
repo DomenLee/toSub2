@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createSessionKeepalive } from "../src/session-keepalive.mjs";
+import { createSessionKeepalive, parseSubscriptionSnapshot } from "../src/session-keepalive.mjs";
 
 const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "tosub2-keepalive-"));
 try {
@@ -184,8 +184,47 @@ try {
   assert.equal(j4.nurtureStatus, "stopped");
   assert.equal(j4.nurtureNextKeepaliveAt, null);
 
+  // 5. Subscription snapshot parsing & refresh + billing portal
+  const parsedSub = parseSubscriptionSnapshot(
+    {
+      accounts: {
+        "acc-1": {
+          account: { plan_type: "plus", structure: "personal" },
+          entitlement: {
+            has_active_subscription: true,
+            subscription_plan: "chatgptplusplan",
+            expires_at: "2027-01-18T20:41:37+00:00",
+            billing_currency: "BRL",
+            discount: { discount_type: "percentage", amount: 100, promo_campaign_id: "plus-1-month-free" },
+          },
+          last_active_subscription: { purchase_origin_platform: "chatgpt_web", will_renew: true },
+        },
+      },
+    },
+    {
+      plan_type: "plus",
+      is_active: true,
+      active_start: "2026-12-18T14:41:37Z",
+      active_until: "2027-01-18T14:41:37Z",
+      price_country: "BR",
+      billing_currency: "BRL",
+      will_renew: true,
+      is_processor_stripe: true,
+      is_delinquent: false,
+    },
+    "2026-12-22T09:47:00.000Z",
+  );
+  assert.equal(parsedSub.planType, "plus");
+  assert.equal(parsedSub.priceCountry, "BR");
+  assert.equal(parsedSub.billingCurrency, "BRL");
+  assert.equal(parsedSub.platform, "chatgpt_web");
+  assert.equal(parsedSub.isStripe, true);
+  assert.equal(parsedSub.promoCampaign, "plus-1-month-free");
+  assert.equal(parsedSub.discountPercent, 100);
+  assert.equal(parsedSub.activeUntil, "2027-01-18T14:41:37Z");
+
   await keepalive.stop();
-  console.log("PASS: session keepalive 1h schedule, exported-stop, same-region 711Proxy fallback, custom-proxy isolation and 24h auto-relogin guard");
+  console.log("PASS: session keepalive 1h schedule, exported-stop, subscription snapshot, same-region 711Proxy fallback, custom-proxy isolation and 24h auto-relogin guard");
 } finally {
   await fs.rm(tmpDir, { recursive: true, force: true });
 }

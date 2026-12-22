@@ -27,7 +27,7 @@ export async function fetchMailboxOtpCandidates(url, options = {}) {
   const method = String(request.method || "GET").toUpperCase();
   const requestBody = method === "POST" ? String(request.body || "") : "";
   const headers = new Headers({
-    accept: "application/json, text/plain, text/html, */*",
+    accept: "application/json, text/plain, */*",
     "user-agent": "Mozilla/5.0 ChatGPT-Onboarding-Console/1.0",
   });
   Object.entries(request.headers || {}).forEach(([name, value]) => headers.set(name, String(value)));

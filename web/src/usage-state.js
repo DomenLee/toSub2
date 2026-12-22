@@ -19,7 +19,30 @@ export function usageSummary(items) {
     const values = eligible.map(item => currentWindow(item, key)?.remaining).filter(Number.isFinite);
     return { count: values.length, value: values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null };
   };
-  return { total: unique.length, eligible: eligible.length, known: known.length, available: available.length, low: available.filter(item => remaining(item) <= 20).length, exhausted: unique.filter(item => ["fiveHour", "sevenDay"].some(key => currentWindow(item, key)?.remaining === 0)).length, unknown: unique.length - known.length, fiveHour: average("fiveHour"), sevenDay: average("sevenDay") };
+  const lastAverage = key => {
+    const values = unique.map(item => item?.usage?.[key]?.remaining).filter(Number.isFinite);
+    return { count: values.length, value: values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null };
+  };
+  const latestUpdatedMs = unique.reduce((max, item) => {
+    const ms = Date.parse(item?.usage?.updatedAt || "");
+    return Number.isFinite(ms) && ms > max ? ms : max;
+  }, 0);
+  return {
+    total: unique.length,
+    eligible: eligible.length,
+    known: known.length,
+    available: available.length,
+    low: available.filter(item => remaining(item) <= 20).length,
+    exhausted: unique.filter(item => ["fiveHour", "sevenDay"].some(key => currentWindow(item, key)?.remaining === 0)).length,
+    unknown: unique.length - known.length,
+    fiveHour: average("fiveHour"),
+    sevenDay: average("sevenDay"),
+    lastSnapshot: {
+      fiveHour: lastAverage("fiveHour"),
+      sevenDay: lastAverage("sevenDay"),
+      updatedAt: latestUpdatedMs ? new Date(latestUpdatedMs).toISOString() : null,
+    },
+  };
 }
 
 export function usageGroups(items) {
