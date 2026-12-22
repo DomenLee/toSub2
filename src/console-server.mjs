@@ -2706,7 +2706,24 @@ function consumeOutput(job, rawText) {
     setStage(job, "starting", "新登录状态被服务端拒绝，正在自动重新获取邮箱验证码");
   }
 
-  if (scan.includes("Email OTP (r=resend, q=quit):")) {
+  const emailOtpPromptIndex = scan.lastIndexOf("Email OTP (r=resend, q=quit):");
+  const passwordPromptIndex = scan.lastIndexOf("Password (q=quit):");
+  const totpSetupPromptIndex = scan.lastIndexOf("2FA setup OTP (6 digits, q=quit):");
+  const mfaReachedIndex = scan.lastIndexOf("[mfa] TOTP 2FA challenge reached.");
+  const mfaAcceptedIndex = scan.lastIndexOf("[ok] 2FA verification accepted");
+  const mfaPromptIndex = scan.lastIndexOf("2FA OTP (6 digits, q=quit):");
+  const phoneNumberPromptIndex = scan.lastIndexOf("Phone number, E.164 format");
+  const phoneOtpPromptIndex = scan.lastIndexOf("Phone OTP (r=resend, p=change phone, q=quit):");
+  const latestPromptIndex = Math.max(
+    emailOtpPromptIndex,
+    passwordPromptIndex,
+    totpSetupPromptIndex,
+    mfaPromptIndex,
+    phoneNumberPromptIndex,
+    phoneOtpPromptIndex,
+  );
+
+  if (emailOtpPromptIndex >= 0 && emailOtpPromptIndex === latestPromptIndex) {
     markAuthorizationRequirement(job, "emailOtp");
     const rejected = scan.includes("[email-otp-rejected]");
     const autoMailbox = Boolean(otpMailboxForJob(job).url);
@@ -2732,29 +2749,25 @@ function consumeOutput(job, rawText) {
       scheduleQueuedJobs();
     }
   }
-  if (scan.includes("Password (q=quit):")) {
+  if (passwordPromptIndex >= 0 && passwordPromptIndex === latestPromptIndex) {
     markAuthorizationRequirement(job, "password");
     stopMailPolling(job);
     setStage(job, "password", "请输入账号密码");
   }
-  if (scan.includes("2FA setup OTP (6 digits, q=quit):")) {
+  if (totpSetupPromptIndex >= 0 && totpSetupPromptIndex === latestPromptIndex) {
     setStage(job, "totp_setup_otp", "请将密钥添加到验证器后输入当前 6 位验证码");
   }
-  const mfaReachedIndex = scan.lastIndexOf("[mfa] TOTP 2FA challenge reached.");
-  const mfaPromptIndex = scan.lastIndexOf("2FA OTP (6 digits, q=quit):");
-  if (mfaReachedIndex > mfaPromptIndex) {
+  if (mfaReachedIndex > Math.max(latestPromptIndex, mfaAcceptedIndex)) {
     markAuthorizationRequirement(job, "mfa");
     setStage(job, "working", job.totpSecret ? "正在自动完成 2FA 验证" : "正在准备 2FA 验证");
-  } else if (mfaPromptIndex > mfaReachedIndex) {
+  } else if (mfaPromptIndex >= 0 && mfaPromptIndex === latestPromptIndex && mfaPromptIndex > mfaReachedIndex) {
     markAuthorizationRequirement(job, "mfa");
     setStage(job, "mfa_otp", "请输入 6 位 2FA 验证码");
   }
   if (scan.includes("[mfa] Generated a 6-digit code from the configured 2FA key.")) {
     markAuthorizationAutomatic(job, "mfa");
   }
-  const phoneNumberPromptIndex = scan.lastIndexOf("Phone number, E.164 format");
-  const phoneOtpPromptIndex = scan.lastIndexOf("Phone OTP (r=resend, p=change phone, q=quit):");
-  if (phoneNumberPromptIndex > phoneOtpPromptIndex) {
+  if (phoneNumberPromptIndex >= 0 && phoneNumberPromptIndex === latestPromptIndex) {
     stopMailPolling(job);
     const hasRestoredSession = Boolean(job.smsClient?.retainsSession && job.smsClient.hasTicket?.());
     setStage(
@@ -2775,7 +2788,7 @@ function consumeOutput(job, rawText) {
     } else if (GPTPLUSCH_SMS_AUTO && job.smsStatus === "idle") {
       void acquirePoolNumber(job);
     }
-  } else if (phoneOtpPromptIndex > phoneNumberPromptIndex) {
+  } else if (phoneOtpPromptIndex >= 0 && phoneOtpPromptIndex === latestPromptIndex) {
     if (job.smsStatus !== "error") job.phoneError = null;
     setStage(
       job,

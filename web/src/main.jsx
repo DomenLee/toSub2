@@ -3303,9 +3303,8 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onEnablePool, job, tok
           )}
         </div>
         <div className={`prompt-line${isActiveTask && job.prompt ? ` active ${activeTaskKind}` : ""}`}>{job.prompt}</div>
-        {job.proxyProtected && (
+        {(job.proxyIp || job.proxyCountry || (job.proxyProtected && isRunning)) && (
           <div className="proxy-protected-line">
-            <span className="proxy-protected-tag"><ShieldCheck size={11} />代理保护中</span>
             {job.proxyIp ? (
               <button
                 type="button"

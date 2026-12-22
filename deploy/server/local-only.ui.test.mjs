@@ -49,7 +49,7 @@ export async function testLocalOnlyUI(directory) {
     assert.match(document.querySelector(".job-row").textContent, /仅授权.*不入池/);
     assert.doesNotMatch(document.querySelector(".job-row .account-meta")?.textContent || "", /代理保护中/);
     const proxyLineText = document.querySelector(".job-row .step-cell .proxy-protected-line")?.textContent || "";
-    assert.match(proxyLineText, /代理保护中/);
+    assert.doesNotMatch(proxyLineText, /代理保护中/);
     assert.match(proxyLineText, /203\.0\.113\.42/);
     assert.match(proxyLineText, /JP/);
     assert.equal(document.querySelector(".job-row .step-cell .row-error"), null, "completed job must not show stale paused/lastError banners");
