@@ -2345,7 +2345,12 @@ async function finishEmailChange(job, code, signal, options = {}) {
         ? `邮箱已换绑。本地和远程母账号邮箱已更新。${mailboxResult}分组、代理、额度和调度未改。现有授权文件仍是旧邮箱，重新授权后会写入新邮箱。`
         : `邮箱已换绑。本地账号邮箱已更新。${mailboxResult}`;
   }
-  job.status = resumeAuthorization ? "resume_available" : "completed";
+  const shouldAutoReloginAfterEmailChange = !options.fromStoredResult
+    && !resumeAuthorization
+    && !job.emailChangeError
+    && (job.nurture || (job.sessionOnly && job.sessionReady))
+    && Boolean(job.password || job.hasPasswordCredential || job.mailApiUrl);
+  job.status = resumeAuthorization ? "resume_available" : (shouldAutoReloginAfterEmailChange ? "queued" : "completed");
   job.lastError = resumeAuthorization ? "ChatGPT 登录状态已保留，点击继续流程即可重新开始 Codex 授权" : null;
   appendJobLog(job, "[email-change] 邮箱换绑已完成，敏感字段未写入日志。\n");
   await emailPool.consume(expectedNewEmail, job.id, previousEmail);
@@ -2353,11 +2358,6 @@ async function finishEmailChange(job, code, signal, options = {}) {
   touch(job);
   await saveJobMetadata(job);
   await removePrivateFile(job.emailChangeResultPath);
-  const shouldAutoReloginAfterEmailChange = !options.fromStoredResult
-    && !resumeAuthorization
-    && !job.emailChangeError
-    && (job.nurture || (job.sessionOnly && job.sessionReady))
-    && Boolean(job.password || job.hasPasswordCredential || job.mailApiUrl);
   if (shouldAutoReloginAfterEmailChange) {
     job.attempt += 1;
     job.lastError = null;
