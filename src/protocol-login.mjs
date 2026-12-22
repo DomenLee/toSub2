@@ -690,12 +690,13 @@ async function run() {
     }
 
     let freshLoginRestartCount = 0;
+    let clearedOtherSessions = false;
     while (!checkpoint && !codex) {
       client = new ProtocolClient({ verbose: args.verbose, transport });
       email = email || (await ask(rl, "Email: "));
       if (!email) throw new Error("Email is required");
 
-      console.log("[1/5] Start ChatGPT web login");
+      console.log(clearedOtherSessions ? "[1/5] Start clean ChatGPT web re-login" : "[1/5] Start ChatGPT web login");
       web = await loginChatgptWeb(client, {
         chatgptBase,
         authBase,
@@ -715,6 +716,30 @@ async function run() {
         throw new Error(
           `CHATGPT_WEB_SESSION_MISSING: ChatGPT 网页登录未完成，未获取到有效的 Session Cookie${landed}，请检查账号状态、额外验证或代理后重试`,
         );
+      }
+
+      if (args.clearOtherSessions && args.webOnly && !clearedOtherSessions) {
+        console.log("[session] Clearing other active devices via /backend-api/accounts/logout_all...");
+        const logoutResult = await logoutAllChatgptDevices(client, { chatgptBase });
+        if (logoutResult.ok) {
+          clearedOtherSessions = true;
+          console.log("[ok] Logged out all other ChatGPT devices; preparing clean re-login.");
+          const usedCounter = client.lastAutoTotpCounter;
+          const nowMs = Date.now();
+          let waitMs = 2500;
+          if (process.env.CHATGPT_TOTP_SECRET && Number.isFinite(usedCounter)) {
+            const currentCounter = Math.floor(nowMs / 30_000);
+            if (currentCounter <= usedCounter) {
+              waitMs = Math.max(2500, Math.min(32_000, (usedCounter + 1) * 30_000 - nowMs + 1000));
+              console.log(`[session] Waiting ${Math.ceil(waitMs / 1000)}s for next 30s 2FA window before clean re-login...`);
+            }
+          }
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+          client = null;
+          web = null;
+          continue;
+        }
+        console.log(`[warn] Could not clear other sessions (${logoutResult.error}); keeping current session.`);
       }
 
       const saveCheckpoint = createCheckpointWriter(checkpointPath, {
@@ -758,6 +783,7 @@ async function run() {
           chatgpt_base: chatgptBase,
           proxy_url: typeof transport.configuredProxy === "string" ? transport.configuredProxy : null,
           tls_profile: transport.identityProfile || transport.profile,
+          other_sessions_cleared: clearedOtherSessions,
           cookies: client.jar.toJSON(),
         }
         : {
@@ -802,6 +828,7 @@ async function run() {
           chatgpt_base: chatgptBase,
           proxy_url: typeof transport.configuredProxy === "string" ? transport.configuredProxy : null,
           tls_profile: transport.identityProfile || transport.profile,
+          other_sessions_cleared: clearedOtherSessions,
           cookies: client.jar.toJSON(),
         });
       }
@@ -1584,7 +1611,9 @@ async function completeTotpMfaIfNeeded(client, { authBase, rl, deviceId, payload
   let code;
   let generatedFromSecret = false;
   if (totpSecret) {
-    code = generateTotp(totpSecret);
+    const nowMs = Date.now();
+    code = generateTotp(totpSecret, nowMs);
+    client.lastAutoTotpCounter = Math.floor(nowMs / 30_000);
     generatedFromSecret = true;
     console.log("[mfa] Generated a 6-digit code from the configured 2FA key.");
   } else {
@@ -2648,6 +2677,43 @@ function isSecurityCheckRequiredError(error) {
   return String(error?.message || "").includes("[security-check-required]");
 }
 
+async function logoutAllChatgptDevices(client, { chatgptBase }) {
+  try {
+    const sessionResp = await client.request("GET", `${chatgptBase}/api/auth/session`, {
+      referer: `${chatgptBase}/`,
+      headers: {
+        accept: "application/json, text/plain, */*",
+      },
+    });
+    let sessionData = null;
+    try {
+      sessionData = JSON.parse(sessionResp.text || "null");
+    } catch {}
+    const accessToken = typeof sessionData?.accessToken === "string" ? sessionData.accessToken.trim() : "";
+    if (!sessionResp.ok || !accessToken) {
+      return { ok: false, status: sessionResp.status, error: `missing accessToken (HTTP ${sessionResp.status})` };
+    }
+    const deviceId = client.jar.getCookieValue(chatgptBase, "oai-did") || crypto.randomUUID();
+    const logoutResp = await client.request("POST", `${chatgptBase}/backend-api/accounts/logout_all`, {
+      origin: chatgptBase,
+      referer: `${chatgptBase}/`,
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        accept: "*/*",
+        "oai-device-id": deviceId,
+        "oai-language": "en-US",
+      },
+      json: {},
+    });
+    if (!logoutResp.ok) {
+      return { ok: false, status: logoutResp.status, error: `HTTP ${logoutResp.status}` };
+    }
+    return { ok: true, status: logoutResp.status };
+  } catch (error) {
+    return { ok: false, status: 0, error: error?.message || "request failed" };
+  }
+}
+
 function parseArgs(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i += 1) {
@@ -2656,6 +2722,7 @@ function parseArgs(argv) {
     else if (item === "--verbose" || item === "-v") args.verbose = true;
     else if (item === "--debug-auth") args.debugAuth = true;
     else if (item === "--web-only") args.webOnly = true;
+    else if (item === "--clear-other-sessions") args.clearOtherSessions = true;
     else if (item === "--setup-totp") args.setupTotp = true;
     else if (item === "--add-password") args.addPassword = true;
     else if (item === "--change-email") args.changeEmail = true;

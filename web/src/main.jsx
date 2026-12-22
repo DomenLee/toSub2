@@ -182,6 +182,7 @@ function App() {
   const [batchSkipPool, setBatchSkipPool] = useState(false);
   const [batchSessionOnly, setBatchSessionOnly] = useState(false);
   const [batchNurture, setBatchNurture] = useState(false);
+  const [batchClearOtherSessions, setBatchClearOtherSessions] = useState(true);
   const [batchNurtureTags, setBatchNurtureTags] = useState([]);
   const [batchCustomTag, setBatchCustomTag] = useState("");
   const [batchPool, setBatchPool] = useState({});
@@ -1058,6 +1059,7 @@ function App() {
           text: batchText,
           proxyUrl: accountProxyUrl.trim(),
           nurture: batchNurture,
+          ...(batchNurture ? { clearOtherSessions: batchClearOtherSessions } : {}),
           ...(batchNurture && batchNurtureTags.length ? { nurtureTags: batchNurtureTags } : {}),
           skipPool: batchNurture ? true : batchSkipPool,
           sessionOnly: batchNurture ? true : batchSessionOnly,
@@ -2594,7 +2596,7 @@ function App() {
           title={batchNurture ? "批量导入养号账号" : "批量添加任务"}
           subtitle={batchNurture ? `${countBatchLines(batchText)} 条 · 网页登录后保留 Session，每 1 小时自动同 IP/同地区保活` : `${countBatchLines(batchText)} 条，超出并发上限后自动排队`}
           busy={batchBusy}
-          onClose={() => { setBatchOpen(false); setBatchNurture(false); }}
+          onClose={() => { setBatchOpen(false); setBatchNurture(false); setBatchClearOtherSessions(true); }}
           onSubmit={createBatch}
           initialFocus="#batch-input"
         >
@@ -2617,6 +2619,18 @@ function App() {
             {batchNurture ? (
               <>
                 <p className="batch-mode">当前模式 · 养号保活（自动分批次，登录后保留 Session，每 1 小时保活，会话失效自动密码+2FA重登）</p>
+                <label className="batch-pool-option">
+                  <input
+                    type="checkbox"
+                    checked={batchClearOtherSessions}
+                    disabled={batchBusy}
+                    onChange={(event) => setBatchClearOtherSessions(event.target.checked)}
+                  />
+                  <span>
+                    <strong>导入时清空其他会话（踢掉其他设备后自动重登）</strong>
+                    <small>首次登录后自动调用全设备注销并立即同 IP 重登，仅保留本次干净会话；已开启 2FA 时会自动等待下一个 30 秒周期</small>
+                  </span>
+                </label>
                 <div className="nurture-tag-picker">
                   <div className="nurture-tag-picker-head">
                     <strong>账号标签（可选，可多选）</strong>

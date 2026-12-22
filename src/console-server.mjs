@@ -574,7 +574,9 @@ async function handleApi(req, res, requestUrl) {
     if (body.skipPool !== undefined && typeof body.skipPool !== "boolean") throw httpError(400, "不导入到号池选项必须为布尔值");
     if (body.sessionOnly !== undefined && typeof body.sessionOnly !== "boolean") throw httpError(400, "仅获取 Session 选项必须为布尔值");
     if (body.nurture !== undefined && typeof body.nurture !== "boolean") throw httpError(400, "养号模式选项必须为布尔值");
+    if (body.clearOtherSessions !== undefined && typeof body.clearOtherSessions !== "boolean") throw httpError(400, "清空其他会话选项必须为布尔值");
     const nurture = body.nurture === true;
+    const clearOtherSessions = nurture && body.clearOtherSessions === true;
     const nurtureTags = nurture ? normalizeNurtureTags(body.nurtureTags) : [];
     const skipPool = nurture ? true : body.skipPool === true;
     const sessionOnly = nurture ? true : body.sessionOnly === true;
@@ -601,7 +603,7 @@ async function handleApi(req, res, requestUrl) {
         await updateJobCredentials(existing, entry, { proxyUrl, hasProxyUpdate: true });
         return { job: existing, updated: true };
       }
-      return { job: await startJob(entry.email, entry, proxyUrl, { nurture, nurtureTags, skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
+      return { job: await startJob(entry.email, entry, proxyUrl, { nurture, nurtureTags, clearOtherSessions, skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
     })));
     sendJson(res, 201, {
       jobs: results.map((item) => publicJob(item.job)),
@@ -1268,6 +1270,8 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     nurtureKeepaliveCount: 0,
     nurtureLastError: null,
     nurtureLastAutoReloginAt: null,
+    clearOtherSessions: options.clearOtherSessions === true,
+    otherSessionsCleared: false,
     exportedAt: null,
     skipPool: options.nurture === true || options.skipPool === true || options.sessionOnly === true,
     localBatchColor: (options.nurture === true || options.skipPool === true || options.sessionOnly === true) ? normalizeLocalBatchColor(options.localBatchColor) : null,
@@ -1496,6 +1500,7 @@ function launchJob(job, options = {}) {
         job.sessionPath,
         "--checkpoint",
         job.checkpointPath,
+        ...(job.clearOtherSessions && !job.otherSessionsCleared ? ["--clear-other-sessions"] : []),
         "--verbose",
       ]
       : [
@@ -2550,6 +2555,16 @@ function consumeOutput(job, rawText) {
     return;
   }
 
+  const clearingSessionsIdx = scan.lastIndexOf("[session] Clearing other active devices");
+  const clearedSessionsIdx = scan.lastIndexOf("[ok] Logged out all other ChatGPT devices");
+  const cleanReloginIdx = scan.lastIndexOf("[1/5] Start clean ChatGPT web re-login");
+  if (clearedSessionsIdx >= 0) job.otherSessionsCleared = true;
+  if (clearingSessionsIdx > Math.max(clearedSessionsIdx, cleanReloginIdx)) {
+    setStage(job, "working", "正在清空其他设备会话");
+  } else if (clearedSessionsIdx > cleanReloginIdx) {
+    const waitingTotp = scan.lastIndexOf("for next 30s 2FA window") > clearedSessionsIdx;
+    setStage(job, "working", waitingTotp ? "已踢掉其他设备，等待下一 2FA 周期重登" : "已清空其他设备，正在重新建立干净会话");
+  }
   if (scan.includes("[3/5] Password login page reached.")) {
     markAuthorizationRequirement(job, "password");
     if (job.password) markAuthorizationAutomatic(job, "password");
@@ -4658,6 +4673,8 @@ function publicJob(job) {
     nurtureKeepaliveCount: Number(job.nurtureKeepaliveCount || 0),
     nurtureLastError: job.nurtureLastError || null,
     nurtureKeepaliveBusy: sessionKeepalive.isInFlight(job.id),
+    clearOtherSessions: Boolean(job.clearOtherSessions),
+    otherSessionsCleared: Boolean(job.otherSessionsCleared),
     exported: isJobExported(job),
     exportedAt: job.exportedAt || null,
     sessionOnly: Boolean(job.sessionOnly),
@@ -5074,6 +5091,8 @@ async function syncCompletedOutputs(force = false) {
               ? null
               : (metadata.nurture_last_error || null),
             nurtureLastAutoReloginAt: metadata.nurture_last_auto_relogin_at || null,
+            clearOtherSessions: metadata.clear_other_sessions === true,
+            otherSessionsCleared: metadata.other_sessions_cleared === true,
             exportedAt: metadata.exported_at || null,
             sessionOnly: true,
             sessionReady: true,
@@ -6294,6 +6313,8 @@ async function saveJobMetadata(job) {
         nurture_keepalive_count: Number(job.nurtureKeepaliveCount || 0),
         nurture_last_error: job.nurtureLastError || null,
         nurture_last_auto_relogin_at: job.nurtureLastAutoReloginAt || null,
+        clear_other_sessions: Boolean(job.clearOtherSessions),
+        other_sessions_cleared: Boolean(job.otherSessionsCleared),
         exported_at: job.exportedAt || null,
         skip_pool: Boolean(job.skipPool),
         local_batch_color: (job.skipPool || job.sessionOnly) ? normalizeLocalBatchColor(job.localBatchColor) : null,
