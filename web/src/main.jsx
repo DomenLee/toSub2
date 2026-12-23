@@ -1291,6 +1291,29 @@ function App() {
     }
   }
 
+  async function copySelectedRawForSms() {
+    if (!selectedJobIds.size || batchAction) return;
+    setBatchAction("copy-sms");
+    try {
+      const ids = [...selectedJobIds];
+      const response = await fetch("/api/jobs/export-source", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-console-token": token },
+        body: JSON.stringify({ ids, markExported: false }),
+      });
+      if (!response.ok) throw new Error((await response.json()).error || "复制原始信息失败");
+      const text = (await response.text()).replace(/^\uFEFF/, "").trimEnd();
+      await copyTextToClipboard(text);
+      setSelectedJobIds(new Set());
+      setUploadNotice(`已复制 ${ids.length} 个账号原始信息（一行一个，未标记“已导出”）`);
+      setError("");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBatchAction("");
+    }
+  }
+
   async function exportSelectedSource(format) {
     if (!selectedJobIds.size || batchAction) return;
     setBatchAction("source");
@@ -1928,16 +1951,28 @@ function App() {
               )}
               {!!selectedJobIds.size && <>
               {features.sourceExport && (
-                <button
-                  type="button"
-                  className="secondary-button bulk-copy-button"
-                  onClick={copySelectedCredentials}
-                  disabled={!selectedJobIds.size || Boolean(batchAction)}
-                  title="一行一个 账号----密码----2FA密钥 复制到剪贴板，并自动打上“已导出”标签"
-                >
-                  {batchAction === "copy-credentials" ? <LoaderCircle className="spin" size={16} /> : <Copy size={16} />}
-                  批量复制账密 / 2FA
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="secondary-button bulk-copy-button"
+                    onClick={copySelectedCredentials}
+                    disabled={!selectedJobIds.size || Boolean(batchAction)}
+                    title="一行一个 账号----密码----2FA密钥 复制到剪贴板，并自动打上“已导出”标签"
+                  >
+                    {batchAction === "copy-credentials" ? <LoaderCircle className="spin" size={16} /> : <Copy size={16} />}
+                    批量复制账密 / 2FA
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-button bulk-copy-button"
+                    onClick={copySelectedRawForSms}
+                    disabled={!selectedJobIds.size || Boolean(batchAction)}
+                    title="一行一个按原始导入格式复制到剪贴板（不标记“已导出”）"
+                  >
+                    {batchAction === "copy-sms" ? <LoaderCircle className="spin" size={16} /> : <Smartphone size={16} />}
+                    复制去接码
+                  </button>
+                </>
               )}
               <button type="button" className="download-button" onClick={downloadSelected} disabled={!canDownloadSelected || Boolean(batchAction)}>
                 {batchAction === "download" ? <LoaderCircle className="spin" size={16} /> : <Download size={16} />}

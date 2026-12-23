@@ -623,7 +623,7 @@ async function handleApi(req, res, requestUrl) {
 
   if (req.method === "POST" && requestUrl.pathname === "/api/jobs/export-source") {
     const body = await readJson(req);
-    await exportSourceAccounts(res, body.ids, body.format);
+    await exportSourceAccounts(res, body.ids, body.format, { markExported: body.markExported !== false });
     return;
   }
 
@@ -4766,7 +4766,7 @@ async function finishSub2ApiAutoRepairFailure(job) {
   await saveJobMetadata(job);
 }
 
-async function exportSourceAccounts(res, ids, format) {
+async function exportSourceAccounts(res, ids, format, { markExported = true } = {}) {
   if (format !== undefined && format !== "credentials") throw httpError(400, "不支持的导出格式");
   const selected = resolveSelectedJobs(ids);
   const lines = [];
@@ -4813,23 +4813,25 @@ async function exportSourceAccounts(res, ids, format) {
     }
     lines.push(totpSecret ? `${job.email}--------${totpSecret}` : job.email);
   }
-  const exportedAt = new Date().toISOString();
-  await Promise.all(selected.map(async (job) => {
-    job.exportedAt = exportedAt;
-    if (job.nurture) {
-      job.nurtureTags = normalizeNurtureTags([...(job.nurtureTags || []), "已导出"]);
-      if (job.nurtureStatus === "expired") {
-        job.nurtureStatus = "stopped";
-        job.nurtureNextKeepaliveAt = null;
-        job.nurtureLastError = null;
-        appendJobLog(job, "[keepalive] 账号已导出且当前会话已失效，已停止保活。\n");
-      } else {
-        appendJobLog(job, "[keepalive] 账号已导出，当前会话继续保活，失效后将自动停止保活且不再重登。\n");
+  if (markExported) {
+    const exportedAt = new Date().toISOString();
+    await Promise.all(selected.map(async (job) => {
+      job.exportedAt = exportedAt;
+      if (job.nurture) {
+        job.nurtureTags = normalizeNurtureTags([...(job.nurtureTags || []), "已导出"]);
+        if (job.nurtureStatus === "expired") {
+          job.nurtureStatus = "stopped";
+          job.nurtureNextKeepaliveAt = null;
+          job.nurtureLastError = null;
+          appendJobLog(job, "[keepalive] 账号已导出且当前会话已失效，已停止保活。\n");
+        } else {
+          appendJobLog(job, "[keepalive] 账号已导出，当前会话继续保活，失效后将自动停止保活且不再重登。\n");
+        }
       }
-    }
-    touch(job);
-    await saveJobMetadata(job);
-  }));
+      touch(job);
+      await saveJobMetadata(job);
+    }));
+  }
   const payload = Buffer.from(`\uFEFF${lines.join("\n")}\n`, "utf8");
   res.writeHead(200, {
     "content-type": "text/plain; charset=utf-8",
