@@ -157,7 +157,8 @@ try {
   assert.deepEqual(reloginCalls, ["job-3"], "must not auto-relogin twice within 24h");
   assert.equal(j3.nurtureStatus, "expired");
 
-  // 4. Exported account stops keepalive and never probes or auto-relogins
+  // 4. Exported account continues keepalive while session is valid, and stops (no auto-relogin) once session expires
+  let j4Expired = false;
   const j4 = {
     id: "job-4",
     email: "n4@example.invalid",
@@ -176,13 +177,38 @@ try {
     password: "pw",
   };
   jobs.set(j4.id, j4);
-  await keepalive.tick();
-  assert.equal(probeCalls.filter((c) => c.expectedEmail === "n4@example.invalid").length, 0, "exported job must not be probed by tick");
-  const manualExported = await keepalive.trigger(j4);
-  assert.equal(manualExported.ok, false);
-  assert.equal(manualExported.status, "stopped");
+  const keepaliveExported = createSessionKeepalive({
+    jobs: new Map([[j4.id, j4]]),
+    autoProxy,
+    intervalMs: 60 * 60_000,
+    jitterMs: 0,
+    retryDelayMs: 15 * 60_000,
+    concurrency: 2,
+    now,
+    touch: () => {},
+    saveJobMetadata: async () => {},
+    reloginJob: async (job) => { reloginCalls.push(job.id); },
+    probeSession: async ({ expectedEmail }) => {
+      probeCalls.push({ expectedEmail });
+      if (j4Expired) return { ok: false, expired: true, retryable: false, status: 401, error: "会话已失效（HTTP 401）" };
+      return { ok: true, expired: false, retryable: false, status: 200, email: expectedEmail };
+    },
+  });
+  await keepaliveExported.tick();
+  assert.equal(j4.nurtureStatus, "alive", "exported account keeps running keepalive while session is alive");
+  assert.equal(j4.nurtureKeepaliveCount, 3);
+  assert.equal(j4.nurtureNextKeepaliveAt, new Date(clock + 60 * 60_000).toISOString());
+
+  j4Expired = true;
+  j4.nurtureNextKeepaliveAt = new Date(clock - 1000).toISOString();
+  await keepaliveExported.tick();
+  assert.deepEqual(reloginCalls, ["job-3"], "exported account must not auto-relogin when expired");
   assert.equal(j4.nurtureStatus, "stopped");
   assert.equal(j4.nurtureNextKeepaliveAt, null);
+  const countAfterStop = probeCalls.filter((c) => c.expectedEmail === "n4@example.invalid").length;
+  await keepaliveExported.tick();
+  assert.equal(probeCalls.filter((c) => c.expectedEmail === "n4@example.invalid").length, countAfterStop, "stopped exported account must not be probed again");
+  await keepaliveExported.stop();
 
   // 5. Subscription snapshot parsing & refresh + billing portal
   const parsedSub = parseSubscriptionSnapshot(

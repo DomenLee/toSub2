@@ -575,8 +575,10 @@ async function handleApi(req, res, requestUrl) {
     if (body.sessionOnly !== undefined && typeof body.sessionOnly !== "boolean") throw httpError(400, "仅获取 Session 选项必须为布尔值");
     if (body.nurture !== undefined && typeof body.nurture !== "boolean") throw httpError(400, "养号模式选项必须为布尔值");
     if (body.clearOtherSessions !== undefined && typeof body.clearOtherSessions !== "boolean") throw httpError(400, "清空其他会话选项必须为布尔值");
+    if (body.nurtureAuthorize !== undefined && typeof body.nurtureAuthorize !== "boolean") throw httpError(400, "养号自动授权选项必须为布尔值");
     const nurture = body.nurture === true;
     const clearOtherSessions = nurture && body.clearOtherSessions === true;
+    const nurtureAuthorize = nurture && body.nurtureAuthorize === true;
     const nurtureTags = nurture ? normalizeNurtureTags(body.nurtureTags) : [];
     const skipPool = nurture ? true : body.skipPool === true;
     const sessionOnly = nurture ? true : body.sessionOnly === true;
@@ -603,7 +605,7 @@ async function handleApi(req, res, requestUrl) {
         await updateJobCredentials(existing, entry, { proxyUrl, hasProxyUpdate: true });
         return { job: existing, updated: true };
       }
-      return { job: await startJob(entry.email, entry, proxyUrl, { nurture, nurtureTags, clearOtherSessions, skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
+      return { job: await startJob(entry.email, entry, proxyUrl, { nurture, nurtureTags, clearOtherSessions, nurtureAuthorize, skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
     })));
     sendJson(res, 201, {
       jobs: results.map((item) => publicJob(item.job)),
@@ -639,7 +641,7 @@ async function handleApi(req, res, requestUrl) {
     const selected = resolveSelectedJobs(body.ids);
     const results = await Promise.all(selected.map(async (job) => {
       if (!job.nurture) return { id: job.id, email: job.email, ok: false, error: "仅养号列表账号支持保活同步" };
-      if (isJobExported(job) || job.nurtureStatus === "stopped") return { id: job.id, email: job.email, ok: false, skipped: true, error: "账号已导出，已停止保活" };
+      if (job.nurtureStatus === "stopped") return { id: job.id, email: job.email, ok: false, skipped: true, error: "该账号已停止保活" };
       const outcome = await sessionKeepalive.trigger(job);
       return { id: job.id, email: job.email, ...outcome };
     }));
@@ -651,6 +653,65 @@ async function handleApi(req, res, requestUrl) {
       succeeded,
       relogins,
       failed: results.filter((item) => !item.ok && !item.reloginStarted),
+    });
+    return;
+  }
+
+  if (req.method === "POST" && requestUrl.pathname === "/api/jobs/nurture-authorize") {
+    const body = await readJson(req);
+    const selected = resolveSelectedJobs(body.ids);
+    const results = [];
+    for (const job of selected) {
+      if (!job.nurture) {
+        results.push({ id: job.id, email: job.email, ok: false, error: "仅养号列表账号支持此操作" });
+        continue;
+      }
+      if (isActive(job.status)) {
+        results.push({ id: job.id, email: job.email, ok: false, error: "当前任务正在执行或排队中" });
+        continue;
+      }
+      await withEmailJobLock(job.email, async () => {
+        await reloadMissingJobCredentials(job);
+        stopMailPolling(job);
+        releaseSmsNumber(job, "idle");
+        job.queueRunId = null;
+        job.runId = crypto.randomUUID();
+        job.child?.kill("SIGTERM");
+        job.child = null;
+        job.lastError = null;
+        job.mailApiError = null;
+        job.smsError = null;
+        job.phoneError = null;
+        job.totpSetupError = null;
+        job.passwordAddError = null;
+        if (!job.emailChangeRemotePending && !job.pendingNewEmail) job.emailChangeError = null;
+        job.proxyRegionOverride = null;
+        job.parserTail = "";
+        job.currentPhone = null;
+        job.securityCheckRequired = false;
+        job.restartRequired = false;
+        job.autoRetryPaused = false;
+        job.manualEmailWaiting = false;
+        job.attempt += 1;
+        job.proxyRiskRetryCount = 0;
+        job.proxyConnectionFailureCount = 0;
+        job.directTlsFallbackAttempted = false;
+        job.proxyRiskRestarting = false;
+        job.proxySessionAttemptIds.clear();
+        job.proxyAttemptParserTail = "";
+        job.mailCandidateCounts.clear();
+        clearAutoRepairBlock(job);
+        recordJobOperation(job, "reauthorize");
+        appendJobLog(job, `\n[nurture] 第 ${job.attempt} 次执行授权与自动绑手机号（完成后仍保留在养号池并继续保活）。\n`);
+        enqueueJob(job, "full", "正在执行授权并自动绑定手机号");
+      });
+      results.push({ id: job.id, email: job.email, ok: true });
+    }
+    sendJson(res, 200, {
+      jobs: selected.map(publicJob),
+      results,
+      started: results.filter((item) => item.ok).length,
+      failed: results.filter((item) => !item.ok),
     });
     return;
   }
@@ -1178,9 +1239,7 @@ async function sendJobsPage(res, requestedPage, options = {}) {
     if (healthFilter === "alive" && !isJobAlive(job, blockedSet)) return false;
     if (healthFilter === "dead" && !isJobDead(job, blockedSet)) return false;
     if (nurtureStatus) {
-      const effectiveNurtureStatus = isJobExported(job)
-        ? "stopped"
-        : (job.nurtureStatus || (job.sessionReady ? "alive" : "pending"));
+      const effectiveNurtureStatus = job.nurtureStatus || (job.sessionReady ? "alive" : "pending");
       if (effectiveNurtureStatus !== nurtureStatus) return false;
     }
     if (status === "blocked") {
@@ -1219,12 +1278,12 @@ async function sendJobsPage(res, requestedPage, options = {}) {
     },
     nurtureStats: {
       total: nurtureJobs.length,
-      alive: nurtureJobs.filter((job) => !isJobExported(job) && (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) === "alive").length,
-      expired: nurtureJobs.filter((job) => !isJobExported(job) && job.nurtureStatus === "expired").length,
-      relogin: nurtureJobs.filter((job) => !isJobExported(job) && job.nurtureStatus === "relogin").length,
-      stopped: nurtureJobs.filter((job) => isJobExported(job) || job.nurtureStatus === "stopped").length,
-      pending: nurtureJobs.filter((job) => !isJobExported(job) && !job.sessionReady && job.nurtureStatus !== "expired" && job.nurtureStatus !== "relogin" && job.nurtureStatus !== "stopped").length,
-      error: nurtureJobs.filter((job) => !isJobExported(job) && job.nurtureStatus === "error").length,
+      alive: nurtureJobs.filter((job) => (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) === "alive").length,
+      expired: nurtureJobs.filter((job) => job.nurtureStatus === "expired").length,
+      relogin: nurtureJobs.filter((job) => job.nurtureStatus === "relogin").length,
+      stopped: nurtureJobs.filter((job) => job.nurtureStatus === "stopped").length,
+      pending: nurtureJobs.filter((job) => !job.sessionReady && job.nurtureStatus !== "expired" && job.nurtureStatus !== "relogin" && job.nurtureStatus !== "stopped").length,
+      error: nurtureJobs.filter((job) => job.nurtureStatus === "error").length,
     },
     categories: { all: taskJobs.length, pool: poolCount, local: taskJobs.length - poolCount, nurture: nurtureJobs.length },
     quickCounts: {
@@ -1382,9 +1441,11 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     attempt: 1,
     runId: null,
     runMode: null,
-    queuedMode: options.sessionOnly ? "session_only" : "full",
+    queuedMode: options.nurtureAuthorize ? "full" : (options.sessionOnly ? "session_only" : "full"),
     queuedAt: new Date().toISOString(),
-    queuedStartPrompt: options.sessionOnly ? "正在建立网页登录会话" : "正在建立登录会话",
+    queuedStartPrompt: options.nurtureAuthorize
+      ? "正在执行授权并自动绑定手机号"
+      : (options.sessionOnly ? "正在建立网页登录会话" : "正在建立登录会话"),
     directTlsFallbackAttempted: false,
     fallbackInProgress: false,
     totpSetupSecret: null,
@@ -1671,18 +1732,13 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
       const completedAt = new Date().toISOString();
       job.completedAt = completedAt;
       if (job.nurture) {
-        if (isJobExported(job)) {
-          job.nurtureStatus = "stopped";
-          job.nurtureNextKeepaliveAt = null;
-          job.nurtureLastError = null;
-          job.prompt = "账号已导出，已停止自动保活";
-        } else {
-          job.nurtureStatus = "alive";
-          job.nurtureLastKeepaliveAt = completedAt;
-          job.nurtureNextKeepaliveAt = sessionKeepalive.nextKeepaliveAt();
-          job.nurtureLastError = null;
-          job.prompt = "养号会话已就绪，每 1 小时自动同步保活";
-        }
+        job.nurtureStatus = "alive";
+        job.nurtureLastKeepaliveAt = completedAt;
+        job.nurtureNextKeepaliveAt = sessionKeepalive.nextKeepaliveAt();
+        job.nurtureLastError = null;
+        job.prompt = isJobExported(job)
+          ? "已导出账号会话已就绪，每 1 小时保活（失效后自动停止）"
+          : "养号会话已就绪，每 1 小时自动同步保活";
       } else {
         job.prompt = "Session 获取完成，可以复制 Session JSON";
       }
@@ -1711,10 +1767,34 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
     if (mode === "full") completeAuthorizationAutomationAttempt(job);
     job.loginCheckpointAvailable = false;
     job.status = "completed";
-    job.prompt = "授权完成，可以下载导入文件";
-    job.completedAt = new Date().toISOString();
+    const completedAt = new Date().toISOString();
+    job.completedAt = completedAt;
+    if (job.nurture) {
+      const hasSession = await fileExists(job.sessionPath);
+      if (hasSession) {
+        job.sessionReady = true;
+        job.nurtureStatus = "alive";
+        job.nurtureLastKeepaliveAt = completedAt;
+        job.nurtureNextKeepaliveAt = sessionKeepalive.nextKeepaliveAt();
+        job.nurtureLastError = null;
+      }
+      if (job.currentPhone) {
+        job.nurtureTags = normalizeNurtureTags([
+          ...(job.nurtureTags || []).filter((tag) => tag !== "未接码"),
+          "已接码",
+        ]);
+      }
+      job.prompt = job.currentPhone
+        ? "授权与自动绑手机号完成，已保留在养号池并继续每 1 小时保活"
+        : "授权完成，已保留在养号池并继续每 1 小时保活";
+    } else {
+      job.prompt = "授权完成，可以下载导入文件";
+    }
     touch(job);
     await saveJobMetadata(job);
+    if (job.nurture && job.sessionReady) {
+      void sessionKeepalive.refreshSubscription(job).catch(() => {});
+    }
     await finishSub2ApiAutoRepairSuccess(job);
     scheduleQueuedJobs();
     return;
@@ -4738,11 +4818,14 @@ async function exportSourceAccounts(res, ids, format) {
     job.exportedAt = exportedAt;
     if (job.nurture) {
       job.nurtureTags = normalizeNurtureTags([...(job.nurtureTags || []), "已导出"]);
-      job.nurtureStatus = "stopped";
-      job.nurtureNextKeepaliveAt = null;
-      job.nurtureLastError = null;
-      job.prompt = "账号已导出，已停止自动保活";
-      appendJobLog(job, "[keepalive] 账号已导出，已停止自动保活。\n");
+      if (job.nurtureStatus === "expired") {
+        job.nurtureStatus = "stopped";
+        job.nurtureNextKeepaliveAt = null;
+        job.nurtureLastError = null;
+        appendJobLog(job, "[keepalive] 账号已导出且当前会话已失效，已停止保活。\n");
+      } else {
+        appendJobLog(job, "[keepalive] 账号已导出，当前会话继续保活，失效后将自动停止保活且不再重登。\n");
+      }
     }
     touch(job);
     await saveJobMetadata(job);
@@ -5190,22 +5273,18 @@ async function syncCompletedOutputs(force = false) {
             lastError: metadata.last_error || null,
             child: null,
             parserTail: "",
-            resultSaved: false,
+            resultSaved: Boolean(metadata.result_saved && (await fileExists(outputPath))),
             nurture: metadata.nurture === true,
             nurtureTags: metadata.nurture === true ? normalizeNurtureTags(metadata.nurture_tags) : [],
-            nurtureStatus: metadata.nurture === true
-              ? ((metadata.exported_at || normalizeNurtureTags(metadata.nurture_tags).includes("已导出")) ? "stopped" : (metadata.nurture_status || "alive"))
-              : null,
+            nurtureStatus: metadata.nurture === true ? (metadata.nurture_status || "alive") : null,
             nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || restoredAt,
             nurtureNextKeepaliveAt: metadata.nurture === true
-              ? ((metadata.exported_at || normalizeNurtureTags(metadata.nurture_tags).includes("已导出") || metadata.nurture_status === "stopped")
+              ? (metadata.nurture_status === "stopped"
                 ? null
                 : sessionKeepalive.clampKeepaliveAt(metadata.nurture_next_keepalive_at, metadata.nurture_last_keepalive_at || metadata.completed_at))
               : (metadata.nurture_next_keepalive_at || null),
             nurtureKeepaliveCount: Number(metadata.nurture_keepalive_count || 0),
-            nurtureLastError: (metadata.exported_at || normalizeNurtureTags(metadata.nurture_tags).includes("已导出"))
-              ? null
-              : (metadata.nurture_last_error || null),
+            nurtureLastError: metadata.nurture_status === "stopped" ? null : (metadata.nurture_last_error || null),
             nurtureLastAutoReloginAt: metadata.nurture_last_auto_relogin_at || null,
             nurtureSubscription: metadata.nurture_subscription && typeof metadata.nurture_subscription === "object" ? metadata.nurture_subscription : null,
             clearOtherSessions: metadata.clear_other_sessions === true,

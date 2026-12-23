@@ -444,7 +444,6 @@ export function createSessionKeepalive({
 
   function isEligibleForAutoKeepalive(job) {
     if (!job || job.deleted || !job.nurture) return false;
-    if (isExportedJob(job)) return false;
     if (job.status !== "completed" || !job.sessionReady) return false;
     if (job.nurtureStatus === "expired" || job.nurtureStatus === "relogin" || job.nurtureStatus === "stopped") return false;
     const dueAt = Date.parse(job.nurtureNextKeepaliveAt || "");
@@ -480,13 +479,9 @@ export function createSessionKeepalive({
 
   async function runJob(job, { manual = false } = {}) {
     if (!job || job.deleted || !job.nurture) return { ok: false, skipped: true, reason: "非养号任务" };
-    if (isExportedJob(job) || job.nurtureStatus === "stopped") {
-      job.nurtureStatus = "stopped";
+    if (job.nurtureStatus === "stopped") {
       job.nurtureNextKeepaliveAt = null;
-      job.nurtureLastError = null;
-      touch(job);
-      await saveJobMetadata(job);
-      return { ok: false, skipped: true, status: "stopped", reason: "账号已导出，已停止保活" };
+      return { ok: false, skipped: true, status: "stopped", reason: "该账号已停止保活" };
     }
     if (job.status !== "completed" || !job.sessionReady) return { ok: false, skipped: true, reason: "账号尚未完成网页登录" };
     if (inFlight.has(job.id)) return { ok: false, skipped: true, reason: "保活同步正在进行中" };
@@ -551,6 +546,15 @@ export function createSessionKeepalive({
       }
 
       if (result.expired) {
+        if (isExportedJob(job)) {
+          job.nurtureStatus = "stopped";
+          job.nurtureNextKeepaliveAt = null;
+          job.nurtureLastError = null;
+          appendJobLog(job, "[keepalive] 已导出账号当前会话已失效，已自动停止保活且不再重登。\n");
+          touch(job);
+          await saveJobMetadata(job);
+          return { ok: false, status: "stopped", reason: "已导出账号当前会话已失效，已停止保活" };
+        }
         if (canAutoRelogin(job)) {
           job.nurtureStatus = "relogin";
           job.nurtureLastAutoReloginAt = timestamp;

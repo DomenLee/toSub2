@@ -54,8 +54,12 @@ function AccountCredentials({ creds }) {
       window.setTimeout(() => setCopiedKey(current => current === key ? "" : current), 1800);
     } catch {}
   }
-  const mailTarget = creds.mailApiUrl || creds.mailRequestBody || "";
-  const fullLine = `${creds.email}----${creds.password || ""}----${creds.totpSecret || ""}`;
+  const mailTarget = creds.mailRequestBody || creds.mailApiUrl || "";
+  const fullLine = creds.password
+    ? [creds.email, creds.password, ...(mailTarget ? [mailTarget] : []), ...(creds.totpSecret ? [creds.totpSecret] : [])].join("----")
+    : mailTarget
+      ? (creds.totpSecret ? `${creds.email}----${mailTarget}----${creds.totpSecret}` : `${creds.email}----${mailTarget}`)
+      : (creds.totpSecret ? `${creds.email}--------${creds.totpSecret}` : creds.email);
   const rows = [
     ["email", "账号邮箱", creds.email],
     ...(creds.emailRenamedFrom ? [["oldEmail", "原邮箱", creds.emailRenamedFrom]] : []),
@@ -69,7 +73,7 @@ function AccountCredentials({ creds }) {
     <div className="account-cred-head">
       <strong>账号登录资料</strong>
       <button type="button" className="secondary-button account-cred-copy-all" onClick={() => copyValue("all", fullLine)}>
-        {copiedKey === "all" ? "已复制账密 / 2FA" : "复制账密 / 2FA"}
+        {copiedKey === "all" ? "已复制信息" : "复制信息"}
       </button>
     </div>
     <div className="account-cred-list">

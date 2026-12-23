@@ -183,6 +183,7 @@ function App() {
   const [batchSessionOnly, setBatchSessionOnly] = useState(false);
   const [batchNurture, setBatchNurture] = useState(false);
   const [batchClearOtherSessions, setBatchClearOtherSessions] = useState(true);
+  const [batchNurtureAuthorize, setBatchNurtureAuthorize] = useState(false);
   const [batchNurtureTags, setBatchNurtureTags] = useState([]);
   const [batchCustomTag, setBatchCustomTag] = useState("");
   const [batchPool, setBatchPool] = useState({});
@@ -720,8 +721,9 @@ function App() {
     (job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status))
     || (job.skipPool && !job.sessionOnly)
   ));
-  const keepaliveEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady && !job.exported && job.nurtureStatus !== "stopped");
+  const keepaliveEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady && job.nurtureStatus !== "stopped");
   const subscriptionEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady);
+  const nurtureAuthorizeEligibleSelected = selectedJobs.filter((job) => job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status));
 
   useEffect(() => {
     if (!token || !features.linkedAccounts) return undefined;
@@ -1060,7 +1062,7 @@ function App() {
           text: batchText,
           proxyUrl: accountProxyUrl.trim(),
           nurture: batchNurture,
-          ...(batchNurture ? { clearOtherSessions: batchClearOtherSessions } : {}),
+          ...(batchNurture ? { clearOtherSessions: batchClearOtherSessions, nurtureAuthorize: batchNurtureAuthorize } : {}),
           ...(batchNurture && batchNurtureTags.length ? { nurtureTags: batchNurtureTags } : {}),
           skipPool: batchNurture ? true : batchSkipPool,
           sessionOnly: batchNurture ? true : batchSessionOnly,
@@ -1271,15 +1273,15 @@ function App() {
               ...(job.nurture
                 ? {
                     nurtureTags: [...new Set([...(job.nurtureTags || []), "已导出"])],
-                    nurtureStatus: "stopped",
-                    nurtureNextKeepaliveAt: null,
-                    nurtureLastError: null,
+                    ...(job.nurtureStatus === "expired"
+                      ? { nurtureStatus: "stopped", nurtureNextKeepaliveAt: null, nurtureLastError: null }
+                      : {}),
                   }
                 : {}),
             }
           : job
       )));
-      setUploadNotice(`已批量复制 ${ids.length} 个账号（账密----2FA 格式），已标记“已导出”并停止自动保活`);
+      setUploadNotice(`已批量复制 ${ids.length} 个账号（账密----2FA 格式），已标记“已导出”（当前会话继续保活，失效后自动停止）`);
       setError("");
     } catch (requestError) {
       setError(requestError.message);
@@ -1407,6 +1409,28 @@ function App() {
     }
   }
 
+  async function triggerNurtureAuthorize(ids) {
+    if (!ids.length || batchAction) return;
+    setBatchAction("nurture-authorize");
+    setError("");
+    try {
+      const data = await apiFetch(token, "/api/jobs/nurture-authorize", {
+        method: "POST",
+        body: JSON.stringify({ ids }),
+      });
+      const updatedMap = new Map((data.jobs || []).map((job) => [job.id, job]));
+      setJobs((current) => current.map((job) => updatedMap.get(job.id) || job));
+      const parts = [];
+      if (data.started) parts.push(`已开始授权/绑手机 ${data.started} 个`);
+      if (data.failed?.length) parts.push(`跳过 ${data.failed.length} 个`);
+      setUploadNotice(parts.length ? `养号授权任务已提交：${parts.join("，")}（完成后保留在养号池并继续保活）` : "已提交养号授权任务");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBatchAction("");
+    }
+  }
+
   async function triggerSubscriptionRefresh(ids) {
     if (!ids.length || batchAction) return;
     setBatchAction("subscription");
@@ -1483,7 +1507,8 @@ function App() {
           gptpluschSmsAutomatic={Boolean(features.gptpluschSmsAutomatic)}
           smsProvider={activeSmsProvider}
           onUpload={() => uploadSelected([job.id])}
-          onKeepalive={job.nurture && job.sessionReady && !job.exported && job.nurtureStatus !== "stopped" ? () => triggerKeepalive([job.id]) : undefined}
+          onKeepalive={job.nurture && job.sessionReady && job.nurtureStatus !== "stopped" ? () => triggerKeepalive([job.id]) : undefined}
+          onNurtureAuthorize={job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status) ? () => triggerNurtureAuthorize([job.id]) : undefined}
           onRefreshSubscription={job.nurture && job.sessionReady ? () => triggerSubscriptionRefresh([job.id]) : undefined}
           onOpenBillingPortal={job.nurture && job.sessionReady && (!job.nurtureSubscription || job.nurtureSubscription.isStripe) ? () => openBillingPortal(job) : undefined}
           onEnablePool={(job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status)) || (job.skipPool && !job.sessionOnly) ? () => openEnablePool([job]) : undefined}
@@ -1927,6 +1952,18 @@ function App() {
                   >
                     {batchAction === "keepalive" ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
                     立即保活（{keepaliveEligibleSelected.length}）
+                  </button>
+                )}
+                {screen === "nurture" && nurtureAuthorizeEligibleSelected.length > 0 && (
+                  <button
+                    type="button"
+                    className="secondary-button bulk-button"
+                    onClick={() => triggerNurtureAuthorize(nurtureAuthorizeEligibleSelected.map((job) => job.id))}
+                    disabled={Boolean(batchAction)}
+                    title="执行 Codex OAuth 授权并自动绑定手机号，完成后仍留在养号池并继续保活"
+                  >
+                    {batchAction === "nurture-authorize" ? <LoaderCircle className="spin" size={16} /> : <Smartphone size={16} />}
+                    授权 / 绑手机（{nurtureAuthorizeEligibleSelected.length}）
                   </button>
                 )}
                 {screen === "nurture" && subscriptionEligibleSelected.length > 0 && (
@@ -2661,7 +2698,7 @@ function App() {
           title={batchNurture ? "批量导入养号账号" : "批量添加任务"}
           subtitle={batchNurture ? `${countBatchLines(batchText)} 条 · 网页登录后保留 Session，每 1 小时自动同 IP/同地区保活` : `${countBatchLines(batchText)} 条，超出并发上限后自动排队`}
           busy={batchBusy}
-          onClose={() => { setBatchOpen(false); setBatchNurture(false); setBatchClearOtherSessions(true); }}
+          onClose={() => { setBatchOpen(false); setBatchNurture(false); setBatchClearOtherSessions(true); setBatchNurtureAuthorize(false); }}
           onSubmit={createBatch}
           initialFocus="#batch-input"
         >
@@ -2694,6 +2731,18 @@ function App() {
                   <span>
                     <strong>导入时清空其他会话（踢掉其他设备后自动重登）</strong>
                     <small>首次登录后自动调用全设备注销并立即同 IP 重登，仅保留本次干净会话；已开启 2FA 时会自动等待下一个 30 秒周期</small>
+                  </span>
+                </label>
+                <label className="batch-pool-option">
+                  <input
+                    type="checkbox"
+                    checked={batchNurtureAuthorize}
+                    disabled={batchBusy}
+                    onChange={(event) => setBatchNurtureAuthorize(event.target.checked)}
+                  />
+                  <span>
+                    <strong>导入时直接授权并自动绑手机号（仍留在养号池）</strong>
+                    <small>勾选后会执行 Codex OAuth 并自动调用接码池绑定手机号，成功后自动打上“已接码”标签并继续 1 小时保活，不入号池</small>
                   </span>
                 </label>
                 <div className="nurture-tag-picker">
@@ -3008,7 +3057,7 @@ function NurtureSubscriptionBadge({ sub }) {
 }
 
 function NurtureHealth({ job }) {
-  const status = job.exported ? "stopped" : (job.nurtureStatus || (job.sessionReady ? "alive" : "pending"));
+  const status = job.nurtureStatus || (job.sessionReady ? "alive" : "pending");
   const labels = {
     alive: ["保活正常", "online"],
     stopped: ["已停止保活", "stopped"],
@@ -3038,7 +3087,7 @@ function NurtureHealth({ job }) {
   );
 }
 
-function TaskRow({ accountActions, onLocate, onKeepalive, onRefreshSubscription, onOpenBillingPortal, onEnablePool, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
+function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, onRefreshSubscription, onOpenBillingPortal, onEnablePool, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
   const terminal = ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
   const [value, setValue] = useState("");
   const [smsCdk, setSmsCdk] = useState("");
@@ -3682,6 +3731,11 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onRefreshSubscription,
           {onKeepalive && (
             <button type="button" className="keepalive-button" onClick={onKeepalive} disabled={submitting || job.nurtureKeepaliveBusy} title="立即使用当前 Session 与同地区 IP 同步保活">
               <RefreshCw size={16} className={job.nurtureKeepaliveBusy ? "spin" : ""} />立即保活
+            </button>
+          )}
+          {onNurtureAuthorize && (
+            <button type="button" className="keepalive-button" onClick={onNurtureAuthorize} disabled={submitting} title="执行 Codex OAuth 授权并自动绑定手机号，完成后仍保留在养号池">
+              <Smartphone size={16} />授权并绑手机
             </button>
           )}
           {onRefreshSubscription && (
