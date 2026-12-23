@@ -1281,6 +1281,7 @@ function App() {
             }
           : job
       )));
+      setSelectedJobIds(new Set());
       setUploadNotice(`已批量复制 ${ids.length} 个账号（账密----2FA 格式），已标记“已导出”（当前会话继续保活，失效后自动停止）`);
       setError("");
     } catch (requestError) {
@@ -1294,13 +1295,34 @@ function App() {
     if (!selectedJobIds.size || batchAction) return;
     setBatchAction("source");
     try {
+      const ids = [...selectedJobIds];
       const response = await fetch("/api/jobs/export-source", {
         method: "POST",
         headers: { "content-type": "application/json", "x-console-token": token },
-        body: JSON.stringify({ ids: [...selectedJobIds], ...(format === "credentials" ? { format } : {}) }),
+        body: JSON.stringify({ ids, ...(format === "credentials" ? { format } : {}) }),
       });
       if (!response.ok) throw new Error((await response.json()).error || "原始信息导出失败");
-      await saveDownloadResponse(response, `chatgpt-account-source-${selectedJobIds.size}-accounts-${localTimestamp()}.txt`);
+      await saveDownloadResponse(response, `chatgpt-account-source-${ids.length}-accounts-${localTimestamp()}.txt`);
+      const idSet = new Set(ids);
+      const nowIso = new Date().toISOString();
+      setJobs((current) => current.map((job) => (
+        idSet.has(job.id)
+          ? {
+              ...job,
+              exported: true,
+              exportedAt: nowIso,
+              ...(job.nurture
+                ? {
+                    nurtureTags: [...new Set([...(job.nurtureTags || []), "已导出"])],
+                    ...(job.nurtureStatus === "expired"
+                      ? { nurtureStatus: "stopped", nurtureNextKeepaliveAt: null, nurtureLastError: null }
+                      : {}),
+                  }
+                : {}),
+            }
+          : job
+      )));
+      setSelectedJobIds(new Set());
       setError("");
     } catch (requestError) {
       setError(requestError.message);
@@ -3427,15 +3449,21 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
               <span
                 key={tag}
                 className={`nurture-row-tag${tag === "已接码" ? " verified" : tag === "未接码" ? " unverified" : tag === "已导出" ? " exported" : ""}`}
+                title={tag === "已导出" && job.exportedAt ? `导出时间：${journalTime(job.exportedAt)}` : undefined}
               >
-                {tag}
+                {tag === "已导出" && job.exportedAt ? `已导出 ${journalTime(job.exportedAt).slice(5)}` : tag}
               </span>
             ))}
           </div>
         )}
         {!job.nurture && job.exported && (
           <div className="nurture-row-tags" aria-label="导出状态">
-            <span className="nurture-row-tag exported">已导出</span>
+            <span
+              className="nurture-row-tag exported"
+              title={job.exportedAt ? `导出时间：${journalTime(job.exportedAt)}` : undefined}
+            >
+              {job.exportedAt ? `已导出 ${journalTime(job.exportedAt).slice(5)}` : "已导出"}
+            </span>
           </div>
         )}
       </td>
