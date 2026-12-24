@@ -3371,12 +3371,24 @@ function NurtureSubscriptionBadge({ sub }) {
   );
 }
 
+function isPermanentBanMessage(value) {
+  return /(?:account|user)_(?:deactivated|deleted|suspended|disabled)|(?:your|this) account (?:has been|is) (?:deleted|deactivated|suspended|disabled)|account has been (?:deleted|deactivated|suspended|disabled)|deleted or deactivated|do not have an account because it has been deleted|账号已被封禁|账号已封禁/i.test(String(value || ""));
+}
+
+function compactRowErrorMessage(value) {
+  const full = extractResponseMessage(value);
+  if (!full) return "";
+  if (isPermanentBanMessage(full)) return "账号已封禁或已停用";
+  return full;
+}
+
 function NurtureHealth({ job }) {
   const status = job.nurtureStatus || (job.sessionReady ? "alive" : "pending");
+  const isBanned = Boolean(job.autoRepairBlocked || isPermanentBanMessage(job.lastError) || isPermanentBanMessage(job.nurtureLastError));
   const labels = {
     alive: ["保活正常", "online"],
     stopped: ["已停止保活", "stopped"],
-    expired: ["会话失效", "offline"],
+    expired: [isBanned ? "已封号" : "会话失效", "offline"],
     relogin: ["自动重登中", "pending"],
     error: ["同步异常", "reauth"],
     pending: ["待登录", "pending"],
@@ -3397,7 +3409,7 @@ function NurtureHealth({ job }) {
         </span>
       )}
       <NurtureSubscriptionBadge sub={job.nurtureSubscription} />
-      {status !== "stopped" && job.nurtureLastError && <p className="account-issue" role="status">{job.nurtureLastError}</p>}
+      {status !== "stopped" && !isBanned && job.nurtureLastError && <p className="account-issue" role="status">{job.nurtureLastError}</p>}
     </div>
   );
 }
@@ -3826,12 +3838,35 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
           </div>
         )}
         {inputError && <div className="row-error" role="alert"><CircleAlert size={13} aria-hidden="true" /><span>{inputError}</span></div>}
-        {job.lastError && job.status !== "completed" && !isRunning && !isQueued && extractResponseMessage(job.lastError) !== String(job.prompt || "").trim() && (
-          <div className="row-error"><CircleAlert size={13} aria-hidden="true" /><span>{extractResponseMessage(job.lastError)}</span></div>
-        )}
-        {job.autoRepairBlocked && !isRunning && !isQueued && (
-          <div className="row-error"><CircleAlert size={13} aria-hidden="true" /><span>号池监控已永久跳过：{extractResponseMessage(job.autoRepairBlockedReason || "账号已不可用")}</span></div>
-        )}
+        {(() => {
+          if (isRunning || isQueued) return null;
+          const rawLastError = job.lastError && job.status !== "completed" ? extractResponseMessage(job.lastError) : "";
+          const showLastError = Boolean(rawLastError && rawLastError !== String(job.prompt || "").trim());
+          const compactLastError = showLastError ? compactRowErrorMessage(rawLastError) : "";
+          const rawBlocked = job.autoRepairBlocked ? extractResponseMessage(job.autoRepairBlockedReason || "账号已不可用") : "";
+          const compactBlocked = rawBlocked ? compactRowErrorMessage(rawBlocked) : "";
+          const showBlockedSeparately = Boolean(
+            job.autoRepairBlocked
+            && !job.nurture
+            && (!showLastError || compactBlocked !== compactLastError),
+          );
+          return (
+            <>
+              {showLastError && (
+                <div className="row-error compact-row-error" title={rawLastError}>
+                  <CircleAlert size={13} aria-hidden="true" />
+                  <span>{compactLastError}</span>
+                </div>
+              )}
+              {showBlockedSeparately && (
+                <div className="row-error compact-row-error" title={rawBlocked}>
+                  <CircleAlert size={13} aria-hidden="true" />
+                  <span>号池监控已跳过：{compactBlocked}</span>
+                </div>
+              )}
+            </>
+          );
+        })()}
         {job.autoRetryPaused && job.status !== "completed" && !isRunning && !isQueued && !String(job.prompt || "").includes("不再自动重试") && (
           <div className="row-error"><CircleAlert size={13} aria-hidden="true" /><span>{job.email} 已转人工处理，后续不再自动重试；请提交邮箱验证码，或手动重新授权。</span></div>
         )}
