@@ -15,7 +15,7 @@ import { createCredentialStore } from "./credential-store.mjs";
 import { createEmailPool } from "./email-pool.mjs";
 import { createSmsPool } from "./sms-pool.mjs";
 import { createAutoProxyStore, fallback711Region } from "./auto-proxy.mjs";
-import { createSessionKeepalive } from "./session-keepalive.mjs";
+import { changeEmailWithSavedSession, createSessionKeepalive } from "./session-keepalive.mjs";
 import {
   fetchMailboxOtpCandidates,
   filterMailboxOtpCandidatesByRequestTime,
@@ -2048,6 +2048,88 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
   scheduleQueuedJobs();
 }
 
+async function runDirectHalfPriceEmailChange(job, promoLabel) {
+  const claimed = await emailPool.claim({
+    jobId: job.id,
+    currentEmail: job.email,
+    blockedEmails: [...jobs.values()].map((item) => item.email),
+  });
+  if (!claimed) {
+    throw new Error("邮箱池没有可分配的邮箱");
+  }
+  const previousEmail = job.email;
+  job.pendingNewEmail = claimed.email;
+  job.pendingNewMailApiUrl = claimed.mailApiUrl;
+  job.pendingNewMailRequestBody = claimed.mailRequestBody || "";
+  job.emailChangeError = null;
+  job.emailChangeReviewAt = null;
+  job.emailChangeRemotePending = false;
+  job.emailChangeFromPool = true;
+  job.emailChangeResumesAuthorization = false;
+  job.status = "change_email";
+  recordJobOperation(job, "change_email");
+  job.prompt = `已确认半价资格（${promoLabel}），正在复用当前会话直接换绑邮箱`;
+  appendJobLog(job, `[halfprice] 已确认半价资格（${promoLabel}），正在复用当前会话与原代理直接发起换绑邮箱（不排队、不重登）。\n`);
+  touch(job);
+  await saveJobMetadata(job);
+
+  const outcome = await changeEmailWithSavedSession({
+    sessionPath: job.sessionPath,
+    oldEmail: previousEmail,
+    newEmail: claimed.email,
+    mailApiUrl: claimed.mailApiUrl,
+    mailRequestBody: claimed.mailRequestBody || "",
+    proxyUrl: job.proxyUrl || undefined,
+  });
+
+  if (job.deleted) {
+    await emailPool.release(claimed.email, job.id).catch(() => {});
+    return;
+  }
+
+  if (outcome.ok) {
+    const resultPayload = {
+      version: 1,
+      old_email: previousEmail,
+      new_email: claimed.email,
+      changed_at: new Date().toISOString(),
+      manual_otp: false,
+    };
+    await fs.writeFile(job.emailChangeResultPath, JSON.stringify(resultPayload, null, 2) + "\n", { mode: 0o600 });
+    await finishEmailChange(job, 0, null);
+    return;
+  }
+
+  if (["reauth_required", "web_session_missing", "missing_session"].includes(outcome.status)) {
+    await emailPool.release(claimed.email, job.id).catch(() => {});
+    clearEmailChangeAttempt(job);
+    job.status = "completed";
+    appendJobLog(job, `[halfprice] 当前会话需重新认证（${outcome.status}），自动回退到标准换绑流程。\n`);
+    touch(job);
+    await saveJobMetadata(job);
+    await withEmailJobLock(job.email, () => startEmailChange(job, { usePool: true }));
+    return;
+  }
+
+  if (outcome.status === "email_already_linked") {
+    await emailPool.block(claimed.email, job.id).catch(() => {});
+  } else {
+    await emailPool.release(claimed.email, job.id).catch(() => {});
+  }
+  if (outcome.status === "begin_forbidden") {
+    job.emailChangeReviewAt = Date.now() + 25 * 3_600_000;
+  }
+  job.emailChangeError = emailChangeStatusText(outcome.status || "exception");
+  job.prompt = outcome.status === "begin_forbidden"
+    ? "换绑受风控冷却，已保留当前会话与 1 小时保活"
+    : "本次换绑未完成，请核对原因后重试";
+  job.status = "completed";
+  appendJobLog(job, `[halfprice] 直接换绑未完成：${job.emailChangeError}。\n`);
+  clearEmailChangeAttempt(job);
+  touch(job);
+  await saveJobMetadata(job);
+}
+
 async function runPostSessionLoginChecks(job) {
   if (!job || job.deleted || !job.nurture || !job.sessionReady) return;
   const outcome = await sessionKeepalive.refreshSubscription(job);
@@ -2072,12 +2154,8 @@ async function runPostSessionLoginChecks(job) {
   if (job.halfPriceMode && sub?.isHalfPrice) {
     const promoLabel = sub.eligiblePromo?.label || "50% off";
     if (job.autoChangeEmail && !job.emailRenamedFrom) {
-      appendJobLog(job, `[halfprice] 已确认半价资格（${promoLabel}），正在自动从邮箱池换绑邮箱。\n`);
-      job.prompt = `已确认半价资格（${promoLabel}），正在自动从邮箱池换绑邮箱`;
-      touch(job);
-      await saveJobMetadata(job);
       try {
-        await withEmailJobLock(job.email, () => startEmailChange(job, { usePool: true }));
+        await withEmailJobLock(job.email, () => runDirectHalfPriceEmailChange(job, promoLabel));
       } catch (error) {
         job.emailChangeError = `已确认半价资格，但自动换绑未启动：${error?.message || "请检查邮箱池后手动换绑"}`;
         job.prompt = "已确认半价资格，请检查邮箱池后手动换绑";

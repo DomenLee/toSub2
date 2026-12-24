@@ -1,6 +1,13 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import {
+  accountIdFromAccessToken,
+  buildChangeEmailHeaders,
+  runChangeEmail,
+  waitForMailboxOtp,
+} from "./change-email.mjs";
+import { fetchMailboxOtpCandidates } from "./mail-otp.mjs";
 import { browserIdentityForTlsProfile, TlsFingerprintTransport } from "./tls-transport.mjs";
 
 export const DEFAULT_KEEPALIVE_INTERVAL_MS = 60 * 60_000;
@@ -368,6 +375,142 @@ export async function probeChatgptSession({
       status: 0,
       error: sanitizeKeepaliveError(error?.message || "代理或网络连接失败"),
     };
+  } finally {
+    await transport.close().catch(() => {});
+  }
+}
+
+export async function changeEmailWithSavedSession({
+  sessionPath,
+  oldEmail,
+  newEmail,
+  mailApiUrl,
+  mailRequestBody = "",
+  proxyUrl = undefined,
+  tlsProfile = null,
+  now = Date.now,
+}) {
+  let saved;
+  try {
+    saved = JSON.parse(await fs.readFile(sessionPath, "utf8"));
+  } catch {
+    return { ok: false, status: "web_session_missing" };
+  }
+  if (!saved || saved.version !== 1 || !Array.isArray(saved.cookies) || !saved.cookies.length) {
+    return { ok: false, status: "web_session_missing" };
+  }
+  const effectiveProxy = proxyUrl !== undefined ? proxyUrl : (saved.proxy_url || null);
+  const profile = String(tlsProfile || saved.tls_profile || process.env.TOSUB2_TLS_PROFILE || "chrome146").trim() || "chrome146";
+  const cookieHeader = cookieHeaderForUrl(saved.cookies, SESSION_URL, now());
+  if (!cookieHeader) return { ok: false, status: "web_session_missing" };
+
+  const identity = browserIdentityForTlsProfile(profile);
+  const transport = new TlsFingerprintTransport({ enabled: true, profile, cloudflareSolver: false });
+  try {
+    await transport.configure(effectiveProxy || null, { force: true });
+    const sessionRes = await transport.request("GET", SESSION_URL, {
+      timeoutMs: PROBE_TIMEOUT_MS,
+      retryRiskControl: false,
+      retryProxyConnection: false,
+      headers: {
+        accept: "application/json",
+        "accept-language": identity.acceptLanguage,
+        "cache-control": "no-cache",
+        cookie: cookieHeader,
+        pragma: "no-cache",
+        referer: "https://chatgpt.com/",
+        "user-agent": identity.userAgent,
+      },
+    });
+    if (sessionRes.status === 401 || sessionRes.status === 403) {
+      return { ok: false, status: "reauth_required" };
+    }
+    if (!sessionRes.ok) return { ok: false, status: "web_session_missing" };
+    let sessionPayload = null;
+    try {
+      sessionPayload = JSON.parse(await sessionRes.text() || "null");
+    } catch {
+      return { ok: false, status: "web_session_missing" };
+    }
+    const accessToken = typeof sessionPayload?.accessToken === "string" ? sessionPayload.accessToken.trim() : "";
+    const accountId = accountIdFromAccessToken(accessToken);
+    const didCookie = saved.cookies.find((c) => c && c.name === "oai-did" && typeof c.value === "string" && c.value.trim());
+    const deviceId = didCookie ? didCookie.value.trim() : crypto.randomUUID();
+    if (!accessToken || !accountId) return { ok: false, status: "missing_session" };
+
+    let baselineKeys = [];
+    let requireTimestamp = false;
+    if (mailApiUrl) {
+      try {
+        const existing = await fetchMailboxOtpCandidates(mailApiUrl, {
+          request: {
+            method: mailRequestBody ? "POST" : "GET",
+            body: mailRequestBody,
+          },
+        });
+        baselineKeys = existing.map((candidate) => candidate.key);
+      } catch {
+        requireTimestamp = true;
+      }
+    }
+    const notBefore = now();
+    const outcome = await runChangeEmail({
+      oldEmail,
+      newEmail,
+      session: {
+        accessToken,
+        accountId,
+        deviceId,
+        sessionId: crypto.randomUUID(),
+      },
+      request: async (method, targetPath, body, session) => {
+        const headers = {
+          ...buildChangeEmailHeaders({ ...session, targetPath }),
+          "accept-language": identity.acceptLanguage,
+          cookie: cookieHeader,
+          origin: "https://chatgpt.com",
+          referer: "https://chatgpt.com/",
+          "user-agent": identity.userAgent,
+          ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        };
+        const res = await transport.request(method, `https://chatgpt.com${targetPath}`, {
+          timeoutMs: PROBE_TIMEOUT_MS,
+          retryRiskControl: false,
+          retryProxyConnection: false,
+          headers,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        });
+        let payload = {};
+        try {
+          payload = JSON.parse(await res.text() || "{}");
+        } catch {}
+        return { status: res.status, payload };
+      },
+      fetchOtp: () => waitForMailboxOtp({
+        url: mailApiUrl,
+        request: {
+          method: mailRequestBody ? "POST" : "GET",
+          body: mailRequestBody,
+        },
+        notBefore,
+        baselineKeys,
+        requireTimestamp,
+      }),
+    });
+    if (outcome.ok) {
+      const updatedCookies = mergeCookies(saved.cookies, sessionRes.headers?.transportCookies || []);
+      await writePrivateJsonAtomic(sessionPath, {
+        ...saved,
+        updated_at: new Date(now()).toISOString(),
+        email: String(newEmail).trim().toLowerCase(),
+        proxy_url: effectiveProxy || null,
+        tls_profile: transport.identityProfile || profile,
+        cookies: updatedCookies,
+      });
+    }
+    return outcome;
+  } catch {
+    return { ok: false, status: "exception" };
   } finally {
     await transport.close().catch(() => {});
   }
