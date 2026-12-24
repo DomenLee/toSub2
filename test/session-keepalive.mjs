@@ -208,6 +208,11 @@ try {
   const countAfterStop = probeCalls.filter((c) => c.expectedEmail === "n4@example.invalid").length;
   await keepaliveExported.tick();
   assert.equal(probeCalls.filter((c) => c.expectedEmail === "n4@example.invalid").length, countAfterStop, "stopped exported account must not be probed again");
+  // Manual keepalive click on expired/stopped account still triggers auto-relogin
+  const manualRelogin = await keepaliveExported.trigger(j4);
+  assert.equal(manualRelogin.reloginStarted, true);
+  assert.deepEqual(reloginCalls, ["job-3", "job-4"]);
+  assert.equal(j4.nurtureStatus, "relogin");
   await keepaliveExported.stop();
 
   // 5. Subscription snapshot parsing & refresh + billing portal

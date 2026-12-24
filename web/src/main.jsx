@@ -721,7 +721,7 @@ function App() {
     (job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status))
     || (job.skipPool && !job.sessionOnly)
   ));
-  const keepaliveEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady && job.nurtureStatus !== "stopped");
+  const keepaliveEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady);
   const subscriptionEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady);
   const nurtureAuthorizeEligibleSelected = selectedJobs.filter((job) => job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status));
 
@@ -1299,13 +1299,13 @@ function App() {
       const response = await fetch("/api/jobs/export-source", {
         method: "POST",
         headers: { "content-type": "application/json", "x-console-token": token },
-        body: JSON.stringify({ ids, markExported: false }),
+        body: JSON.stringify({ ids, format: "sms", markExported: false }),
       });
-      if (!response.ok) throw new Error((await response.json()).error || "复制原始信息失败");
+      if (!response.ok) throw new Error((await response.json()).error || "复制接码格式失败");
       const text = (await response.text()).replace(/^\uFEFF/, "").trimEnd();
       await copyTextToClipboard(text);
       setSelectedJobIds(new Set());
-      setUploadNotice(`已复制 ${ids.length} 个账号原始信息（一行一个，未标记“已导出”）`);
+      setUploadNotice(`已复制 ${ids.length} 个账号（邮箱----密码----2FA----邮箱URL 格式，未标记“已导出”）`);
       setError("");
     } catch (requestError) {
       setError(requestError.message);
@@ -1552,7 +1552,7 @@ function App() {
           gptpluschSmsAutomatic={Boolean(features.gptpluschSmsAutomatic)}
           smsProvider={activeSmsProvider}
           onUpload={() => uploadSelected([job.id])}
-          onKeepalive={job.nurture && job.sessionReady && job.nurtureStatus !== "stopped" ? () => triggerKeepalive([job.id]) : undefined}
+          onKeepalive={job.nurture && job.sessionReady ? () => triggerKeepalive([job.id]) : undefined}
           onNurtureAuthorize={job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status) ? () => triggerNurtureAuthorize([job.id]) : undefined}
           onRefreshSubscription={job.nurture && job.sessionReady ? () => triggerSubscriptionRefresh([job.id]) : undefined}
           onOpenBillingPortal={job.nurture && job.sessionReady && (!job.nurtureSubscription || job.nurtureSubscription.isStripe) ? () => openBillingPortal(job) : undefined}
@@ -1967,7 +1967,7 @@ function App() {
                     className="secondary-button bulk-copy-button"
                     onClick={copySelectedRawForSms}
                     disabled={!selectedJobIds.size || Boolean(batchAction)}
-                    title="一行一个按原始导入格式复制到剪贴板（不标记“已导出”）"
+                    title="一行一个按 邮箱----密码----2FA密钥----邮箱URL（含手动代理时追加）复制到剪贴板，不标记“已导出”"
                   >
                     {batchAction === "copy-sms" ? <LoaderCircle className="spin" size={16} /> : <Smartphone size={16} />}
                     复制去接码

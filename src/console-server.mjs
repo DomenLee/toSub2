@@ -641,7 +641,6 @@ async function handleApi(req, res, requestUrl) {
     const selected = resolveSelectedJobs(body.ids);
     const results = await Promise.all(selected.map(async (job) => {
       if (!job.nurture) return { id: job.id, email: job.email, ok: false, error: "仅养号列表账号支持保活同步" };
-      if (job.nurtureStatus === "stopped") return { id: job.id, email: job.email, ok: false, skipped: true, error: "该账号已停止保活" };
       const outcome = await sessionKeepalive.trigger(job);
       return { id: job.id, email: job.email, ...outcome };
     }));
@@ -4767,16 +4766,18 @@ async function finishSub2ApiAutoRepairFailure(job) {
 }
 
 async function exportSourceAccounts(res, ids, format, { markExported = true } = {}) {
-  if (format !== undefined && format !== "credentials") throw httpError(400, "不支持的导出格式");
+  if (format !== undefined && format !== "credentials" && format !== "sms") throw httpError(400, "不支持的导出格式");
   const selected = resolveSelectedJobs(ids);
   const lines = [];
   for (const job of selected) {
     let password = job.password || "";
     let totpSecret = job.totpSecret || "";
-    if ((!password && job.hasPasswordCredential) || (!totpSecret && job.hasTotpCredential)) {
+    let proxyUrl = job.proxyUrl || "";
+    if ((!password && job.hasPasswordCredential) || (!totpSecret && job.hasTotpCredential) || (format === "sms" && !proxyUrl && job.proxyProtected)) {
       const storedCredentials = await loadStoredLoginCredentials(job.email);
       password ||= storedCredentials.password;
       totpSecret ||= storedCredentials.totpSecret;
+      proxyUrl ||= storedCredentials.proxyUrl || "";
     }
     if ((job.loginMode === "password" || job.hasPasswordCredential) && !password) {
       throw httpError(409, `${job.email} 的密码未能从系统安全凭据存储读取，请重新导入该账号资料`);
@@ -4786,6 +4787,14 @@ async function exportSourceAccounts(res, ids, format, { markExported = true } = 
     }
     if (format === "credentials") {
       lines.push(`${job.email}----${password}----${totpSecret}`);
+      continue;
+    }
+    if (format === "sms") {
+      const mailUrl = job.mailApiUrl || job.mailRequestBody || "";
+      const parts = [job.email, password, totpSecret];
+      if (mailUrl || proxyUrl) parts.push(mailUrl);
+      if (proxyUrl) parts.push(proxyUrl);
+      lines.push(parts.join("----"));
       continue;
     }
     if (password) {

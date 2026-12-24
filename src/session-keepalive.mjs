@@ -455,11 +455,13 @@ export function createSessionKeepalive({
     return now() >= effectiveDueAt;
   }
 
-  function canAutoRelogin(job) {
+  function canAutoRelogin(job, { manual = false } = {}) {
     if (!reloginJob) return false;
+    if (job.autoRepairBlocked) return false;
+    if (!job.password && !job.hasPasswordCredential && !(manual && job.mailApiUrl)) return false;
+    if (manual) return true;
     if (isExportedJob(job) || job.nurtureStatus === "stopped") return false;
-    if (job.autoRetryPaused || job.autoRepairBlocked) return false;
-    if (!job.password && !job.hasPasswordCredential) return false;
+    if (job.autoRetryPaused) return false;
     const lastRelogin = Date.parse(job.nurtureLastAutoReloginAt || "");
     if (Number.isFinite(lastRelogin) && now() - lastRelogin < reloginCooldownMs) return false;
     return true;
@@ -479,7 +481,7 @@ export function createSessionKeepalive({
 
   async function runJob(job, { manual = false } = {}) {
     if (!job || job.deleted || !job.nurture) return { ok: false, skipped: true, reason: "非养号任务" };
-    if (job.nurtureStatus === "stopped") {
+    if (!manual && job.nurtureStatus === "stopped") {
       job.nurtureNextKeepaliveAt = null;
       return { ok: false, skipped: true, status: "stopped", reason: "该账号已停止保活" };
     }
@@ -546,7 +548,7 @@ export function createSessionKeepalive({
       }
 
       if (result.expired) {
-        if (isExportedJob(job)) {
+        if (!manual && isExportedJob(job)) {
           job.nurtureStatus = "stopped";
           job.nurtureNextKeepaliveAt = null;
           job.nurtureLastError = null;
@@ -555,7 +557,7 @@ export function createSessionKeepalive({
           await saveJobMetadata(job);
           return { ok: false, status: "stopped", reason: "已导出账号当前会话已失效，已停止保活" };
         }
-        if (canAutoRelogin(job)) {
+        if (canAutoRelogin(job, { manual })) {
           job.nurtureStatus = "relogin";
           job.nurtureLastAutoReloginAt = timestamp;
           job.nurtureNextKeepaliveAt = null;
