@@ -180,8 +180,17 @@ export default function GiftCardPage({ token }) {
   });
   const [showEarlierMails, setShowEarlierMails] = useState(false);
   const [autoRefreshMail, setAutoRefreshMail] = useState(true);
+  const [streamState, setStreamState] = useState({
+    active: false,
+    code: "",
+    statusText: "",
+    elapsedSeconds: 0,
+    error: "",
+    updatedAt: "",
+  });
   const copyTimerRef = useRef(null);
   const mailInFlightRef = useRef(false);
+  const eventSourceRef = useRef(null);
 
   useEffect(() => {
     const previousTitle = document.title;
@@ -263,8 +272,107 @@ export default function GiftCardPage({ token }) {
     }
   }, [token, card?.hasMailbox, card?.mailApiUrl]);
 
+  const stopMailStream = useCallback(() => {
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
+    }
+    setStreamState((prev) => ({ ...prev, active: false }));
+  }, []);
+
+  const startMailStream = useCallback(() => {
+    if (!token || card?.mailMode !== "stream") return;
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
+    }
+    let receivedAnyEvent = false;
+    let resolved = false;
+    setStreamState((prev) => ({
+      ...prev,
+      active: true,
+      error: "",
+      statusText: "正在连接邮箱查询验证码…",
+      elapsedSeconds: 0,
+    }));
+    const es = new EventSource(`/api/gift/${encodeURIComponent(token)}/mail?stream=1`);
+    eventSourceRef.current = es;
+
+    const handlePayload = (rawData, eventType = "message") => {
+      receivedAnyEvent = true;
+      let parsed = null;
+      try {
+        parsed = JSON.parse(rawData);
+      } catch {
+        parsed = null;
+      }
+      if (eventType === "mail_error" || parsed?.status === "error" || parsed?.status === "expired" || parsed?.error) {
+        resolved = true;
+        es.close();
+        if (eventSourceRef.current === es) eventSourceRef.current = null;
+        setStreamState((prev) => ({
+          ...prev,
+          active: false,
+          error: parsed?.error || parsed?.message || "该临时邮箱已失效",
+        }));
+        return;
+      }
+      const directCode = [parsed?.code, parsed?.otp, parsed?.verification_code, parsed?.data?.code]
+        .map((v) => String(v || "").trim())
+        .find((v) => /^\d{6}$/.test(v)) || "";
+      const extracted = directCode || (parsed?.status !== "polling" ? extractOtpFromText(parsed ? JSON.stringify(parsed) : rawData) : "");
+      if (extracted) {
+        resolved = true;
+        es.close();
+        if (eventSourceRef.current === es) eventSourceRef.current = null;
+        setStreamState({
+          active: false,
+          code: extracted,
+          statusText: "验证码已获取",
+          elapsedSeconds: Number(parsed?.elapsedSeconds || 0),
+          error: "",
+          updatedAt: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+        });
+        return;
+      }
+      setStreamState((prev) => ({
+        ...prev,
+        active: true,
+        error: "",
+        statusText: parsed?.message || prev.statusText || "正在查询邮箱，暂未收到验证码",
+        elapsedSeconds: Number.isFinite(Number(parsed?.elapsedSeconds)) ? Number(parsed.elapsedSeconds) : prev.elapsedSeconds,
+      }));
+    };
+
+    for (const evtName of ["message", "start", "progress", "code", "result", "done", "mail_error"]) {
+      es.addEventListener(evtName, (evt) => handlePayload(evt.data || "", evtName));
+    }
+    es.onerror = () => {
+      if (resolved) return;
+      es.close();
+      if (eventSourceRef.current === es) eventSourceRef.current = null;
+      setStreamState((prev) => ({
+        ...prev,
+        active: false,
+        error: receivedAnyEvent ? "" : "该临时邮箱已失效",
+        statusText: receivedAnyEvent && !prev.code ? "本次查询已结束，暂未收到新验证码，请发送后点击「重新查询」" : prev.statusText,
+      }));
+    };
+  }, [token, card?.mailMode]);
+
   useEffect(() => {
-    if ((!opened && !unwrapping) || (!card?.hasMailbox && !card?.mailApiUrl)) return undefined;
+    if ((!opened && !unwrapping) || card?.mailMode !== "stream") return undefined;
+    startMailStream();
+    return () => {
+      if (eventSourceRef.current) {
+        eventSourceRef.current.close();
+        eventSourceRef.current = null;
+      }
+    };
+  }, [opened, unwrapping, card?.mailMode, startMailStream]);
+
+  useEffect(() => {
+    if ((!opened && !unwrapping) || card?.mailMode === "stream" || (!card?.hasMailbox && !card?.mailApiUrl)) return undefined;
     let stopped = false;
     let timer = null;
     const loop = async () => {
@@ -278,7 +386,7 @@ export default function GiftCardPage({ token }) {
       stopped = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [opened, unwrapping, card?.hasMailbox, card?.mailApiUrl, autoRefreshMail, fetchLatestMail]);
+  }, [opened, unwrapping, card?.mailMode, card?.hasMailbox, card?.mailApiUrl, autoRefreshMail, fetchLatestMail]);
 
   useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -487,7 +595,64 @@ export default function GiftCardPage({ token }) {
               </div>
             )}
 
-            {(card.hasMailbox || card.mailApiUrl) && (
+            {(card.hasMailbox || card.mailApiUrl) && card.mailMode === "stream" && (
+              <div className="gift-section gift-mail-section">
+                <div className="gift-section-head">
+                  <span className="gift-section-title">
+                    <Mail size={15} />
+                    实时邮件验证码
+                    {streamState.updatedAt && <span className="gift-mail-time">获取于 {streamState.updatedAt}</span>}
+                  </span>
+                  <div className="gift-mail-controls">
+                    {streamState.active ? (
+                      <button type="button" className="gift-mini-action" onClick={stopMailStream}>
+                        停止查询
+                      </button>
+                    ) : (
+                      <button type="button" className="gift-mini-action" onClick={startMailStream}>
+                        <RefreshCw size={13} />
+                        重新查询
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {streamState.code && (
+                  <div className="gift-mail-otp-banner">
+                    <div>
+                      <span className="gift-mail-otp-label">最新邮件验证码</span>
+                      <strong className="gift-mail-otp-code">{streamState.code}</strong>
+                    </div>
+                    <button
+                      type="button"
+                      className={`gift-copy-btn primary${copiedKey === "streamOtp" ? " copied" : ""}`}
+                      onClick={() => copyValue("streamOtp", streamState.code)}
+                    >
+                      {copiedKey === "streamOtp" ? <Check size={14} /> : <Copy size={14} />}
+                      {copiedKey === "streamOtp" ? "已复制" : "复制验证码"}
+                    </button>
+                  </div>
+                )}
+                {streamState.error ? (
+                  <div className="gift-mail-fallback">
+                    <p>{streamState.error}</p>
+                  </div>
+                ) : streamState.active ? (
+                  <div className="gift-stream-status" role="status">
+                    <span className="gift-stream-dot" aria-hidden="true" />
+                    <span>
+                      {streamState.statusText || "正在查询邮箱，暂未收到验证码"}
+                      {streamState.elapsedSeconds > 0 ? `（已等待 ${streamState.elapsedSeconds} 秒）` : ""}
+                    </span>
+                  </div>
+                ) : !streamState.code ? (
+                  <div className="gift-mail-empty">
+                    {streamState.statusText || "发送验证码后点击「重新查询」即可实时接收。"}
+                  </div>
+                ) : null}
+              </div>
+            )}
+
+            {(card.hasMailbox || card.mailApiUrl) && card.mailMode !== "stream" && (
               <div className="gift-section gift-mail-section">
                 <div className="gift-section-head">
                   <span className="gift-section-title">

@@ -878,3 +878,35 @@
 .gift-mail-card.earlier {
   background: #fcfbff;
 }
+
+.gift-stream-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid #ece8f2;
+  font-size: 13px;
+  color: var(--gp-secondary);
+}
+
+.gift-stream-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--gp-brand);
+  flex-shrink: 0;
+  animation: giftStreamPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes giftStreamPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.8);
+  }
+}
