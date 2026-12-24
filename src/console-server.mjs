@@ -354,6 +354,52 @@ function getConsoleUrls(host, port) {
   ];
 }
 
+const GIFT_MAIL_TIMEOUT_MS = 45_000;
+const GIFT_MAIL_CACHE_TTL_MS = 8_000;
+const giftMailInFlight = new Map();
+const giftMailCache = new Map();
+
+async function fetchGiftMailUpstream(mailApiUrl, mailRequestBody) {
+  const hasBody = Boolean(mailRequestBody && String(mailRequestBody).trim());
+  const headers = {
+    accept: "application/json, text/plain, */*",
+    "user-agent": "Mozilla/5.0 ChatGPT-Onboarding-Console/1.0",
+    ...(hasBody ? { "content-type": "application/json" } : {}),
+  };
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const upstream = await fetch(mailApiUrl, {
+        method: hasBody ? "POST" : "GET",
+        headers,
+        body: hasBody ? mailRequestBody : undefined,
+        redirect: "follow",
+        signal: AbortSignal.timeout(GIFT_MAIL_TIMEOUT_MS),
+      });
+      const raw = (await upstream.text()).slice(0, 200_000);
+      if (upstream.ok) {
+        return { ok: true, contentType: upstream.headers.get("content-type") || "", raw };
+      }
+      lastError = `邮箱服务暂时繁忙（HTTP ${upstream.status}），请稍后点击「刷新邮件」重试`;
+      if (upstream.status >= 500 && attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        continue;
+      }
+      return { ok: false, status: 502, error: lastError };
+    } catch (err) {
+      lastError = err?.name === "TimeoutError"
+        ? "邮箱服务响应较慢（请求超时），请稍后点击「刷新邮件」重试"
+        : "暂时无法连接邮箱服务，请稍后重试";
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        continue;
+      }
+      return { ok: false, status: 502, error: lastError };
+    }
+  }
+  return { ok: false, status: 502, error: lastError || "获取邮件失败，请稍后重试" };
+}
+
 async function handleApi(req, res, requestUrl) {
   if (req.method === "GET" && requestUrl.pathname === "/api/bootstrap") {
     sendJson(res, 200, {
@@ -410,29 +456,31 @@ async function handleApi(req, res, requestUrl) {
         sendJson(res, 200, { ok: true, empty: true, raw: "" }, { "cache-control": "no-store" });
         return;
       }
-      try {
-        const hasBody = Boolean(matchedJob.mailRequestBody && String(matchedJob.mailRequestBody).trim());
-        const upstream = await fetch(matchedJob.mailApiUrl, {
-          method: hasBody ? "POST" : "GET",
-          headers: hasBody
-            ? { "content-type": "application/json", accept: "application/json, text/plain, */*" }
-            : { accept: "application/json, text/plain, */*" },
-          body: hasBody ? matchedJob.mailRequestBody : undefined,
-          signal: AbortSignal.timeout(12_000),
-        });
-        const raw = (await upstream.text()).slice(0, 200_000);
-        if (!upstream.ok) {
-          sendJson(res, 502, { error: `收件接口返回 HTTP ${upstream.status}` }, { "cache-control": "no-store" });
-          return;
-        }
-        sendJson(res, 200, {
-          ok: true,
-          contentType: upstream.headers.get("content-type") || "",
-          raw,
-        }, { "cache-control": "no-store" });
-      } catch (err) {
-        sendJson(res, 502, { error: err?.name === "TimeoutError" ? "获取邮件超时，请稍后重试" : "暂时无法连接收件服务，请稍后重试" }, { "cache-control": "no-store" });
+      const cacheKey = matchedJob.shareToken;
+      const forceFresh = requestUrl.searchParams.get("fresh") === "1";
+      const cached = !forceFresh ? giftMailCache.get(cacheKey) : null;
+      if (cached && Date.now() - cached.at < GIFT_MAIL_CACHE_TTL_MS) {
+        sendJson(res, 200, cached.payload, { "cache-control": "no-store" });
+        return;
       }
+      let pending = giftMailInFlight.get(cacheKey);
+      if (!pending) {
+        pending = fetchGiftMailUpstream(matchedJob.mailApiUrl, matchedJob.mailRequestBody)
+          .finally(() => { giftMailInFlight.delete(cacheKey); });
+        giftMailInFlight.set(cacheKey, pending);
+      }
+      const result = await pending;
+      if (!result.ok) {
+        sendJson(res, result.status || 502, { error: result.error }, { "cache-control": "no-store" });
+        return;
+      }
+      const payload = { ok: true, contentType: result.contentType, raw: result.raw };
+      giftMailCache.set(cacheKey, { at: Date.now(), payload });
+      if (giftMailCache.size > 256) {
+        const oldest = giftMailCache.keys().next().value;
+        if (oldest) giftMailCache.delete(oldest);
+      }
+      sendJson(res, 200, payload, { "cache-control": "no-store" });
       return;
     }
     let password = matchedJob.password || "";

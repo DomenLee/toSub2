@@ -181,6 +181,7 @@ export default function GiftCardPage({ token }) {
   const [showEarlierMails, setShowEarlierMails] = useState(false);
   const [autoRefreshMail, setAutoRefreshMail] = useState(true);
   const copyTimerRef = useRef(null);
+  const mailInFlightRef = useRef(false);
 
   useEffect(() => {
     const previousTitle = document.title;
@@ -226,17 +227,20 @@ export default function GiftCardPage({ token }) {
     };
   }, [opened, unwrapping, card?.totpSecret]);
 
-  const fetchLatestMail = useCallback(async () => {
+  const fetchLatestMail = useCallback(async ({ fresh = false } = {}) => {
     if (!card?.hasMailbox && !card?.mailApiUrl) return;
+    if (mailInFlightRef.current) return;
+    mailInFlightRef.current = true;
     setMailState((prev) => ({ ...prev, loading: true }));
     try {
-      const response = await window.fetch(`/api/gift/${encodeURIComponent(token)}/mail`, {
+      const endpoint = `/api/gift/${encodeURIComponent(token)}/mail${fresh ? "?fresh=1" : ""}`;
+      const response = await window.fetch(endpoint, {
         cache: "no-store",
         headers: { accept: "application/json" },
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error(data.error || `收件接口返回 HTTP ${response.status}`);
+        throw new Error(data.error || `邮箱服务暂时不可用（HTTP ${response.status}），请稍后重试`);
       }
       const parsed = data.empty ? { empty: true, code: "", items: [] } : parseLatestMailPayload(data.raw || "");
       setMailState({
@@ -251,17 +255,28 @@ export default function GiftCardPage({ token }) {
         ...prev,
         loading: false,
         corsBlocked: false,
-        error: err?.message || "获取最新邮件失败",
+        error: prev.items.length ? "" : (err?.message || "获取最新邮件失败，请稍后点击「刷新邮件」重试"),
       }));
+    } finally {
+      mailInFlightRef.current = false;
     }
   }, [token, card?.hasMailbox, card?.mailApiUrl]);
 
   useEffect(() => {
     if ((!opened && !unwrapping) || (!card?.hasMailbox && !card?.mailApiUrl)) return undefined;
-    void fetchLatestMail();
-    if (!opened || !autoRefreshMail) return undefined;
-    const timer = setInterval(() => { void fetchLatestMail(); }, 10_000);
-    return () => clearInterval(timer);
+    let stopped = false;
+    let timer = null;
+    const loop = async () => {
+      await fetchLatestMail();
+      if (!stopped && opened && autoRefreshMail) {
+        timer = window.setTimeout(loop, 15_000);
+      }
+    };
+    void loop();
+    return () => {
+      stopped = true;
+      if (timer) window.clearTimeout(timer);
+    };
   }, [opened, unwrapping, card?.hasMailbox, card?.mailApiUrl, autoRefreshMail, fetchLatestMail]);
 
   useEffect(() => () => {
@@ -491,7 +506,7 @@ export default function GiftCardPage({ token }) {
                     <button
                       type="button"
                       className="gift-mini-action"
-                      onClick={() => void fetchLatestMail()}
+                      onClick={() => void fetchLatestMail({ fresh: true })}
                       disabled={mailState.loading}
                     >
                       <RefreshCw size={13} className={mailState.loading ? "spin" : ""} />
