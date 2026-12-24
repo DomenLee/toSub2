@@ -2289,7 +2289,7 @@ function ConsoleApp() {
           </div>
         )}
 
-        <div className={`table-frame journal-table view-${view}`}>
+        <div className={`table-frame journal-table view-${view}${screen === "halfprice" ? " halfprice-table" : ""}`}>
           <table>
             <thead>
               <tr>
@@ -3306,6 +3306,7 @@ function JobRow(props) {
 function formatSubscriptionPlatform(sub) {
   if (!sub) return "";
   const p = String(sub.platform || "").toLowerCase();
+  if (!p || p === "chatgpt_not_purchased" || p === "not_purchased" || p === "none") return "";
   if (p.includes("android") || p.includes("google")) return "Google Play";
   if (p.includes("ios") || p.includes("apple")) return "App Store";
   if (sub.isStripe || p === "chatgpt_web") return "Web(Stripe)";
