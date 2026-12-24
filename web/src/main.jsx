@@ -241,6 +241,7 @@ function ConsoleApp() {
   const [healthFilter, setHealthFilter] = useState("");
   const [promoFilter, setPromoFilter] = useState("");
   const [usedFilter, setUsedFilter] = useState("");
+  const [renamedFilter, setRenamedFilter] = useState("");
   const [shareBanner, setShareBanner] = useState(null);
   const [serverBatchGroups, setServerBatchGroups] = useState(null);
   const [serverBlocked, setServerBlocked] = useState(null);
@@ -575,6 +576,7 @@ function ConsoleApp() {
     const requestTag = isNurtureScreen ? nurtureTagFilter : "";
     const requestPromo = screen === "halfprice" ? promoFilter : "";
     const requestUsed = screen === "halfprice" ? usedFilter : "";
+    const requestRenamed = screen === "halfprice" ? renamedFilter : "";
     const params = new URLSearchParams();
     params.set("page", String(page));
     if (queryText) params.set("query", queryText);
@@ -586,6 +588,7 @@ function ConsoleApp() {
     if (healthFilter) params.set("health", healthFilter);
     if (requestPromo) params.set("promoFilter", requestPromo);
     if (requestUsed) params.set("usedFilter", requestUsed);
+    if (requestRenamed) params.set("renamedFilter", requestRenamed);
     if (requestCategory && requestCategory !== "all") params.set("category", requestCategory);
     if (filters.batchKey) params.set("batchKey", filters.batchKey);
     const readCurrentPage = () => emailFilter.length
@@ -603,6 +606,7 @@ function ConsoleApp() {
             health: healthFilter,
             promoFilter: requestPromo,
             usedFilter: requestUsed,
+            renamedFilter: requestRenamed,
             category: requestCategory,
             batchKey: filters.batchKey,
           }),
@@ -643,7 +647,7 @@ function ConsoleApp() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [token, emailFilter, page, screen, filters.query, filters.range, filters.status, filters.category, filters.batchKey, nurtureStatusFilter, nurtureTagFilter, exportStateFilter, healthFilter, promoFilter, usedFilter]);
+  }, [token, emailFilter, page, screen, filters.query, filters.range, filters.status, filters.category, filters.batchKey, nurtureStatusFilter, nurtureTagFilter, exportStateFilter, healthFilter, promoFilter, usedFilter, renamedFilter]);
 
   useEffect(() => {
     if (!token || !features.sub2apiMonitor) return undefined;
@@ -1923,9 +1927,9 @@ function ConsoleApp() {
           <div className="quick-state-filter" role="group" aria-label="快捷状态筛选">
             <button
               type="button"
-              className={`quick-state-chip${!exportStateFilter && !healthFilter && !usedFilter ? " active" : ""}`}
-              aria-pressed={!exportStateFilter && !healthFilter && !usedFilter}
-              onClick={() => { setExportStateFilter(""); setHealthFilter(""); setUsedFilter(""); setPage(1); }}
+              className={`quick-state-chip${!exportStateFilter && !healthFilter && !usedFilter && !renamedFilter ? " active" : ""}`}
+              aria-pressed={!exportStateFilter && !healthFilter && !usedFilter && !renamedFilter}
+              onClick={() => { setExportStateFilter(""); setHealthFilter(""); setUsedFilter(""); setRenamedFilter(""); setPage(1); }}
             >
               <span>全部</span>
               {serverQuickCounts && <span className="tab-count">{serverQuickCounts.all ?? 0}</span>}
@@ -1977,6 +1981,25 @@ function ConsoleApp() {
                 >
                   <span>已使用</span>
                   <span className="tab-count">{serverNurtureStats?.used ?? 0}</span>
+                </button>
+                <span className="quick-filter-divider" aria-hidden="true" />
+                <button
+                  type="button"
+                  className={`quick-state-chip renamed${renamedFilter === "renamed" ? " active" : ""}`}
+                  aria-pressed={renamedFilter === "renamed"}
+                  onClick={() => { setRenamedFilter((current) => current === "renamed" ? "" : "renamed"); setPage(1); }}
+                >
+                  <span>已换绑邮箱</span>
+                  <span className="tab-count">{serverNurtureStats?.renamed ?? 0}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`quick-state-chip unrenamed${renamedFilter === "unrenamed" ? " active" : ""}`}
+                  aria-pressed={renamedFilter === "unrenamed"}
+                  onClick={() => { setRenamedFilter((current) => current === "unrenamed" ? "" : "unrenamed"); setPage(1); }}
+                >
+                  <span>未换绑邮箱</span>
+                  <span className="tab-count">{serverNurtureStats?.unrenamed ?? 0}</span>
                 </button>
               </>
             )}
@@ -2308,7 +2331,7 @@ function ConsoleApp() {
             </thead>
             <TaskBody cards={view === "cards"}>
               {!hasJobSnapshot && <tr><td colSpan="8" role="status">{snapshotStatus}</td></tr>}
-              {hasJobSnapshot && !jobs.length && <EmptyState nurture={screen === "nurture"} halfprice={screen === "halfprice"} filtered={Boolean(emailFilter.length || filters.query || (isNurtureScreen ? (nurtureStatusFilter || nurtureTagFilter || promoFilter || usedFilter) : filters.status) || filters.range !== "all" || (screen === "tasks" && filters.category !== "all") || filters.batchKey)} />}
+              {hasJobSnapshot && !jobs.length && <EmptyState nurture={screen === "nurture"} halfprice={screen === "halfprice"} filtered={Boolean(emailFilter.length || filters.query || (isNurtureScreen ? (nurtureStatusFilter || nurtureTagFilter || promoFilter || usedFilter || renamedFilter) : filters.status) || filters.range !== "all" || (screen === "tasks" && filters.category !== "all") || filters.batchKey)} />}
               {jobs.map(renderJob)}
             </TaskBody>
           </table>
@@ -3713,9 +3736,17 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
           <span className="card-operation">· {operationLabel(job.lastOperationType)}</span>
           {/* journal-weekly-tag */}
         </div>
-        {job.nurture && Array.isArray(job.nurtureTags) && job.nurtureTags.length > 0 && (
+        {job.nurture && ((Array.isArray(job.nurtureTags) && job.nurtureTags.length > 0) || job.halfPriceMode) && (
           <div className="nurture-row-tags" aria-label="账号标签">
-            {job.nurtureTags.map((tag) => (
+            {job.halfPriceMode && (
+              <span
+                className={`nurture-row-tag ${job.emailRenamedFrom ? "email-renamed" : "email-unrenamed"}`}
+                title={job.emailRenamedFrom ? `原邮箱：${job.emailRenamedFrom}` : "尚未换绑邮箱"}
+              >
+                {job.emailRenamedFrom ? "已换绑邮箱" : "未换绑邮箱"}
+              </span>
+            )}
+            {(Array.isArray(job.nurtureTags) ? job.nurtureTags : []).map((tag) => (
               <span
                 key={tag}
                 className={`nurture-row-tag${tag === "已接码" ? " verified" : tag === "未接码" ? " unverified" : tag === "已导出" ? " exported" : tag === "半价资格" ? " halfprice" : ""}`}

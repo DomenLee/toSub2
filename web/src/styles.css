@@ -1934,3 +1934,27 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   padding: 6px 12px;
   font-size: 13px;
 }
+
+.nurture-row-tag.email-renamed {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+
+.nurture-row-tag.email-unrenamed {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+  color: #64748b;
+}
+
+.quick-state-chip.renamed.active {
+  background: #ecfdf5;
+  border-color: #34d399;
+  color: #047857;
+}
+
+.quick-state-chip.unrenamed.active {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+  color: #334155;
+}

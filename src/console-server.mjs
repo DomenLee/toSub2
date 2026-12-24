@@ -620,6 +620,7 @@ async function handleApi(req, res, requestUrl) {
       health: requestUrl.searchParams.get("health") || "",
       promoFilter: requestUrl.searchParams.get("promoFilter") || "",
       usedFilter: requestUrl.searchParams.get("usedFilter") || "",
+      renamedFilter: requestUrl.searchParams.get("renamedFilter") || "",
       category: requestUrl.searchParams.get("category") || "all",
       batchKey: requestUrl.searchParams.get("batchKey") || "",
       ids: idsParam ? idsParam.split(",").map((v) => v.trim()).filter(Boolean).slice(0, 200) : null,
@@ -645,6 +646,7 @@ async function handleApi(req, res, requestUrl) {
       health: typeof body.health === "string" ? body.health : "",
       promoFilter: typeof body.promoFilter === "string" ? body.promoFilter : "",
       usedFilter: typeof body.usedFilter === "string" ? body.usedFilter : "",
+      renamedFilter: typeof body.renamedFilter === "string" ? body.renamedFilter : "",
       category: typeof body.category === "string" ? body.category : "all",
       batchKey: typeof body.batchKey === "string" ? body.batchKey : "",
       ids: Array.isArray(body.ids) ? body.ids.map((v) => String(v || "").trim()).filter(Boolean).slice(0, 200) : null,
@@ -1389,6 +1391,7 @@ async function sendJobsPage(res, requestedPage, options = {}) {
   const healthFilter = String(normalizedOptions.health || "");
   const promoFilter = String(normalizedOptions.promoFilter || "");
   const usedFilter = String(normalizedOptions.usedFilter || "");
+  const renamedFilter = String(normalizedOptions.renamedFilter || "");
   const category = String(normalizedOptions.category || "all");
   const batchKey = String(normalizedOptions.batchKey || "");
   const idSet = normalizedOptions.ids?.length ? new Set(normalizedOptions.ids) : null;
@@ -1427,6 +1430,8 @@ async function sendJobsPage(res, requestedPage, options = {}) {
     if (healthFilter === "dead" && !isJobDead(job, blockedSet)) return false;
     if (usedFilter === "used" && !job.halfPriceUsed) return false;
     if (usedFilter === "unused" && job.halfPriceUsed) return false;
+    if (renamedFilter === "renamed" && !job.emailRenamedFrom) return false;
+    if (renamedFilter === "unrenamed" && job.emailRenamedFrom) return false;
     if (promoFilter) {
       const bucket = halfPricePromoBucket(job);
       if (promoFilter === "any") {
@@ -1457,7 +1462,7 @@ async function sendJobsPage(res, requestedPage, options = {}) {
   const page = idSet ? 1 : Math.min(requestedPage, totalPages);
   const start = (page - 1) * PAGE_SIZE;
   const pageJobs = idSet ? visibleJobs : visibleJobs.slice(start, start + PAGE_SIZE);
-  const hasFilter = Boolean(emailSet || idSet || search || status || nurtureStatus || promoFilter || usedFilter || batchKey || range !== "all" || (category !== "all" && category !== "nurture" && category !== "halfprice"));
+  const hasFilter = Boolean(emailSet || idSet || search || status || nurtureStatus || promoFilter || usedFilter || renamedFilter || batchKey || range !== "all" || (category !== "all" && category !== "nurture" && category !== "halfprice"));
   const activeNurtureScope = category === "halfprice" ? halfPriceJobs : nurtureJobs;
   const selectionSource = emailSet ? visibleJobs : (category === "halfprice" ? halfPriceJobs : category === "nurture" ? nurtureJobs : taskJobs);
   const promoCounts = { any: 0, m1: 0, m2: 0, m3: 0, other: 0, none: 0, unknown: 0 };
@@ -1496,6 +1501,8 @@ async function sendJobsPage(res, requestedPage, options = {}) {
       halfPriceEligible: promoCounts.any,
       used: activeNurtureScope.filter((job) => job.halfPriceUsed === true).length,
       unused: activeNurtureScope.filter((job) => !job.halfPriceUsed).length,
+      renamed: activeNurtureScope.filter((job) => Boolean(job.emailRenamedFrom)).length,
+      unrenamed: activeNurtureScope.filter((job) => !job.emailRenamedFrom).length,
       promoCounts,
     },
     categories: { all: taskJobs.length, pool: poolCount, local: taskJobs.length - poolCount, nurture: nurtureJobs.length, halfPrice: halfPriceJobs.length },
