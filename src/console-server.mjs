@@ -355,7 +355,6 @@ function getConsoleUrls(host, port) {
 }
 
 const GIFT_MAIL_TIMEOUT_MS = 15_000;
-const GIFT_MAIL_STREAM_MAX_MS = 90_000;
 const GIFT_MAIL_CACHE_TTL_MS = 8_000;
 const giftMailInFlight = new Map();
 const giftMailCache = new Map();
@@ -446,58 +445,8 @@ async function handleApi(req, res, requestUrl) {
       return;
     }
     if (isMailRelay) {
-      if (!matchedJob.mailApiUrl) {
+      if (!matchedJob.mailApiUrl || isStreamingMailApiUrl(matchedJob.mailApiUrl)) {
         sendJson(res, 200, { ok: true, empty: true, raw: "" }, { "cache-control": "no-store" });
-        return;
-      }
-      const wantsStream = requestUrl.searchParams.get("stream") === "1"
-        || (isStreamingMailApiUrl(matchedJob.mailApiUrl) && String(req.headers.accept || "").includes("text/event-stream"));
-      if (wantsStream) {
-        const upstreamUrl = new URL(matchedJob.mailApiUrl);
-        if (isStreamingMailApiUrl(matchedJob.mailApiUrl)) upstreamUrl.searchParams.set("stream", "1");
-        const controller = new AbortController();
-        const maxTimer = setTimeout(() => controller.abort(), GIFT_MAIL_STREAM_MAX_MS);
-        const onClientClose = () => controller.abort();
-        req.on("close", onClientClose);
-        res.writeHead(200, {
-          "Content-Type": "text/event-stream; charset=utf-8",
-          "Cache-Control": "no-store, no-cache",
-          Connection: "keep-alive",
-          "X-Accel-Buffering": "no",
-        });
-        try {
-          const upstream = await fetch(upstreamUrl.toString(), {
-            method: "GET",
-            headers: {
-              accept: "text/event-stream",
-              "user-agent": "Mozilla/5.0 ChatGPT-Onboarding-Console/1.0",
-            },
-            redirect: "follow",
-            signal: controller.signal,
-          });
-          if (!upstream.ok || !upstream.body) {
-            res.write(`event: mail_error\ndata: ${JSON.stringify({ error: "该临时邮箱已失效" })}\n\n`);
-            res.end();
-            return;
-          }
-          const reader = upstream.body.getReader();
-          while (!res.writableEnded) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            if (value && value.length) res.write(Buffer.from(value));
-          }
-          if (!res.writableEnded) res.end();
-        } catch (err) {
-          if (!res.writableEnded) {
-            if (err?.name !== "AbortError") {
-              res.write(`event: mail_error\ndata: ${JSON.stringify({ error: "该临时邮箱已失效" })}\n\n`);
-            }
-            res.end();
-          }
-        } finally {
-          clearTimeout(maxTimer);
-          req.off("close", onClientClose);
-        }
         return;
       }
       const cacheKey = matchedJob.shareToken;
@@ -552,12 +501,14 @@ async function handleApi(req, res, requestUrl) {
     } else {
       promoLabel = "ChatGPT 专属账号";
     }
+    const externalStreamMail = Boolean(matchedJob.mailApiUrl && isStreamingMailApiUrl(matchedJob.mailApiUrl));
     sendJson(res, 200, {
       email: matchedJob.email,
       password,
       totpSecret,
       hasMailbox: Boolean(matchedJob.mailApiUrl),
-      mailMode: matchedJob.mailApiUrl ? (isStreamingMailApiUrl(matchedJob.mailApiUrl) ? "stream" : "inbox") : null,
+      mailMode: matchedJob.mailApiUrl ? (externalStreamMail ? "external" : "inbox") : null,
+      externalMailUrl: externalStreamMail ? matchedJob.mailApiUrl : null,
       promoLabel,
       isHalfPrice: Boolean(sub?.isHalfPrice),
       planType: sub?.planType || "free",
