@@ -613,6 +613,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .nurture-plan-pill.free { background: #eef1f4; color: #5b6670; }
 .nurture-plan-pill.delinquent { background: #fef2f2; color: #b91c1c; }
 .nurture-promo-pill { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+.nurture-promo-pill.halfprice, .nurture-row-tag.halfprice { background: #fffbeb; color: #b45309; border: 1px solid #fcd34d; }
 .nurture-sub-meta { color: #52606d; font-size: 11px; font-variant-numeric: tabular-nums; line-height: 1.4; }
 .account-credentials-card {
   margin-bottom: 12px;
@@ -1804,4 +1805,132 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .topbar { align-items: flex-start; }
   .summary { width: 100%; margin-left: 0; justify-content: flex-start; }
   .bulk-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Half-price row prominent action buttons & share banner */
+.quick-filter-divider {
+  display: inline-block;
+  width: 1px;
+  height: 18px;
+  background: #e2e8f0;
+  margin: 0 4px;
+  align-self: center;
+}
+
+.quick-state-chip.used.active {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #92400e;
+}
+
+.halfprice-promo-filter .promo-chip[aria-pressed="true"] {
+  background: #fffbeb;
+  border-color: #f59e0b;
+  color: #92400e;
+}
+
+.row-actions-inline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.halfprice-row-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+
+.halfprice-row-btn:hover {
+  transform: translateY(-1px);
+}
+
+.halfprice-row-btn.used-toggle {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  color: #15803d;
+}
+
+.halfprice-row-btn.used-toggle:hover {
+  background: #dcfce7;
+  border-color: #86efac;
+}
+
+.halfprice-row-btn.used-toggle.is-used {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #475569;
+}
+
+.halfprice-row-btn.used-toggle.is-used:hover {
+  background: #e2e8f0;
+}
+
+.halfprice-row-btn.share-btn {
+  background: linear-gradient(135deg, #fef3c7, #fde68a);
+  border-color: #f59e0b;
+  color: #92400e;
+  box-shadow: 0 1px 3px rgba(217, 119, 6, 0.14);
+}
+
+.halfprice-row-btn.share-btn:hover {
+  background: linear-gradient(135deg, #fde68a, #fcd34d);
+  color: #78350f;
+}
+
+.gift-share-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #fffbeb, #fef3c7);
+  border: 1px solid #fcd34d;
+  color: #78350f;
+  flex-wrap: wrap;
+}
+
+.gift-share-banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 220px;
+}
+
+.gift-share-banner-body strong {
+  font-size: 13px;
+}
+
+.gift-share-banner-body code {
+  font-size: 12px;
+  color: #92400e;
+  word-break: break-all;
+}
+
+.gift-share-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gift-share-open-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  font-size: 13px;
 }

@@ -14,6 +14,9 @@ export function Logout() {
 }
 
 export default function Auth({ children }) {
+  if (typeof window !== "undefined" && /^\/gift\/[A-Za-z0-9_-]{32,64}$/.test(window.location.pathname)) {
+    return children;
+  }
   const [session, setSession] = useState(null);
   const [checking, setChecking] = useState(true);
   const [notice, setNotice] = useState("");

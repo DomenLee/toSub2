@@ -7,6 +7,7 @@ const idle = lifetime;
 const hash = value => crypto.createHash("sha256").update(value).digest();
 const equal = (left, right) => crypto.timingSafeEqual(hash(String(left)), hash(String(right)));
 const asset = pathname => pathname === "/favicon.svg" || /^\/assets\/[a-zA-Z0-9_.-]+\.(js|css|svg|png|woff2?)$/.test(pathname);
+const giftRoute = pathname => /^\/(?:gift\/[A-Za-z0-9_-]{32,64}|api\/gift\/[A-Za-z0-9_-]{32,64}(?:\/mail)?)$/.test(pathname);
 
 async function readLogin(req) {
   if (!/^application\/json(?:;|$)/i.test(req.headers["content-type"] || "")) throw new Error("invalid login body");
@@ -68,6 +69,7 @@ export async function createAuth({ passwordFile = process.env.CONSOLE_PASSWORD_F
     const read = ["GET", "HEAD"].includes(req.method);
     if (req.headers.origin && req.headers.origin !== origin) return json(res, 403, { error: "请求来源不受信任，请从控制台页面重试。" });
     if (read && pathname === "/healthz") return json(res, 200, { status: "ok" });
+    if (read && giftRoute(pathname)) return true;
     if (read && (pathname === "/login" || asset(pathname))) return true;
     try { await refreshPassword(); }
     catch { return json(res, 503, { error: "登录服务暂不可用，请管理员检查访问凭据配置后重试。" }); }

@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Copy, Download, LayoutGrid, List, RefreshCw, Search, Trash2 } from "lucide-react";
 
-export const pages = { overview: "账号概览", tasks: "授权任务", nurture: "养号列表", usage: "分组额度", pool: "邮箱池", smsPool: "接码 CDK 池" };
+export const pages = { overview: "账号概览", tasks: "授权任务", nurture: "养号列表", halfprice: "半价账号", usage: "分组额度", pool: "邮箱池", smsPool: "接码 CDK 池" };
 
 const inactive = new Set(["queued", "completed", "failed", "reauth_required", "resume_available", "canceled"]);
 
@@ -83,8 +83,10 @@ export function journalRows(rows, { query, range, status, nurtureStatus = "", ta
   const since = range === "today" ? today : range === "week" ? today - 6 * day : 0;
   const time = job => Date.parse(job.lastOperationAt || job.createdAt) || 0;
   return rows.filter(job => {
-    if (category === "nurture") {
-      if (!job.nurture) return false;
+    if (category === "halfprice") {
+      if (!job.halfPriceMode) return false;
+    } else if (category === "nurture") {
+      if (!job.nurture || job.halfPriceMode) return false;
     } else if (job.nurture) {
       return false;
     }

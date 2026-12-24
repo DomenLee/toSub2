@@ -254,6 +254,38 @@ try {
   assert.equal(parsedSub.discountPercent, 100);
   assert.equal(parsedSub.activeUntil, "2027-01-18T14:41:37Z");
 
+  const parsedHalfPrice = parseSubscriptionSnapshot(
+    {
+      accounts: {
+        "acc-hp": {
+          account: { plan_type: "free", structure: "personal" },
+          entitlement: { has_active_subscription: false, subscription_plan: "chatgptfreeplan" },
+          has_eligible_promotion: true,
+          eligible_promo_campaigns: {
+            plus: {
+              id: "plus-1-month-50-pct-off",
+              metadata: {
+                discount: { percentage: 50 },
+                duration: { num_periods: 1, period: "month" },
+                promotion_type_label: "1-month 50% off",
+                processor: "stripe",
+              },
+              offer_eligibility_expires_at: null,
+            },
+          },
+        },
+      },
+    },
+    null,
+    "2026-12-24T09:10:00.000Z",
+  );
+  assert.equal(parsedHalfPrice.planType, "free");
+  assert.equal(parsedHalfPrice.hasEligiblePromotion, true);
+  assert.equal(parsedHalfPrice.isHalfPrice, true);
+  assert.equal(parsedHalfPrice.eligiblePromo.id, "plus-1-month-50-pct-off");
+  assert.equal(parsedHalfPrice.eligiblePromo.discountPercent, 50);
+  assert.equal(parsedHalfPrice.eligiblePromo.durationPeriods, 1);
+
   await keepalive.stop();
   console.log("PASS: session keepalive 1h schedule, exported-stop, subscription snapshot, same-region 711Proxy fallback, custom-proxy isolation and 24h auto-relogin guard");
 } finally {

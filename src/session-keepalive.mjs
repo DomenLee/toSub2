@@ -62,6 +62,23 @@ export function parseSubscriptionSnapshot(checkJson, subJson = null, checkedAt =
   const discountPercent = activeDiscount?.discount_type === "percentage" && Number.isFinite(Number(activeDiscount?.amount))
     ? Number(activeDiscount.amount)
     : null;
+  const plusPromo = entry?.eligible_promo_campaigns?.plus || null;
+  const plusPromoMeta = plusPromo?.metadata || {};
+  const eligiblePromo = plusPromo?.id ? {
+    id: String(plusPromo.id).trim().slice(0, 80),
+    label: String(plusPromoMeta.promotion_type_label || plusPromoMeta.title || plusPromo.id).trim().slice(0, 80),
+    discountPercent: Number.isFinite(Number(plusPromoMeta?.discount?.percentage)) ? Number(plusPromoMeta.discount.percentage) : null,
+    durationPeriods: Number.isFinite(Number(plusPromoMeta?.duration?.num_periods)) ? Number(plusPromoMeta.duration.num_periods) : null,
+    durationPeriod: typeof plusPromoMeta?.duration?.period === "string" ? plusPromoMeta.duration.period : null,
+    processor: typeof plusPromoMeta?.processor === "string" ? plusPromoMeta.processor : null,
+    expiresAt: typeof plusPromo.offer_eligibility_expires_at === "string" ? plusPromo.offer_eligibility_expires_at : null,
+  } : null;
+  const isHalfPrice = Boolean(
+    eligiblePromo && (
+      eligiblePromo.discountPercent === 50
+      || /50[-_]?pct[-_]?off|50[-_]?off|half/i.test(eligiblePromo.id)
+    ),
+  );
   return {
     planType,
     isActive,
@@ -78,6 +95,9 @@ export function parseSubscriptionSnapshot(checkJson, subJson = null, checkedAt =
     isDelinquent,
     promoCampaign,
     discountPercent,
+    hasEligiblePromotion: Boolean(entry?.has_eligible_promotion || eligiblePromo),
+    eligiblePromo,
+    isHalfPrice,
     checkedAt,
   };
 }
@@ -623,7 +643,7 @@ export function createSessionKeepalive({
   }
 
   async function refreshSubscription(job) {
-    if (!job || job.deleted || !job.nurture) return { ok: false, skipped: true, error: "非养号任务" };
+    if (!job || job.deleted || (!job.nurture && !job.sessionOnly)) return { ok: false, skipped: true, error: "仅支持已获取 Session 的账号" };
     if (job.status !== "completed" || !job.sessionReady) return { ok: false, skipped: true, error: "账号尚未完成网页登录" };
     if (inFlight.has(job.id)) return { ok: false, skipped: true, error: "该账号正在同步中" };
     inFlight.add(job.id);

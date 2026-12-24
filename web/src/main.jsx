@@ -15,6 +15,7 @@ import {
   ExternalLink,
   FileText,
   Filter,
+  Gift,
   Globe2,
   KeyRound,
   ListPlus,
@@ -34,6 +35,7 @@ import {
   X,
 } from "lucide-react";
 import { pages, Profile, TaskBody, TaskTools, NurtureTools, CategoryTabs, BatchColorFilter, PoolList, SmsPoolList, cardStates, copyTextToClipboard, downloadCdkText, useRowMenu, journalTime, journalRows, isBlockedJob, accountCategory, recentBatchGroups } from "./Journal.jsx";
+import GiftCardPage from "./GiftCard.jsx";
 import "./styles.css";
 import "./journal.css";
 
@@ -145,6 +147,16 @@ function PoolOptions({ token, value, onChange, busy, legend = "号池设置 · �
 }
 
 function App() {
+  const giftMatch = typeof window !== "undefined"
+    ? window.location.pathname.match(/^\/gift\/([A-Za-z0-9_-]{32,64})$/)
+    : null;
+  if (giftMatch) {
+    return <GiftCardPage token={giftMatch[1]} />;
+  }
+  return <ConsoleApp />;
+}
+
+function ConsoleApp() {
   const [screen, setScreen] = useState("tasks");
   const [showAllIssues, setShowAllIssues] = useState(false);
   const syncSection = useRef(null);
@@ -182,6 +194,8 @@ function App() {
   const [batchSkipPool, setBatchSkipPool] = useState(false);
   const [batchSessionOnly, setBatchSessionOnly] = useState(false);
   const [batchNurture, setBatchNurture] = useState(false);
+  const [batchHalfPrice, setBatchHalfPrice] = useState(false);
+  const [batchAutoChangeEmail, setBatchAutoChangeEmail] = useState(true);
   const [batchClearOtherSessions, setBatchClearOtherSessions] = useState(true);
   const [batchNurtureAuthorize, setBatchNurtureAuthorize] = useState(false);
   const [batchNurtureTags, setBatchNurtureTags] = useState([]);
@@ -225,15 +239,19 @@ function App() {
   const [nurtureTagFilter, setNurtureTagFilter] = useState("");
   const [exportStateFilter, setExportStateFilter] = useState("");
   const [healthFilter, setHealthFilter] = useState("");
+  const [promoFilter, setPromoFilter] = useState("");
+  const [usedFilter, setUsedFilter] = useState("");
+  const [shareBanner, setShareBanner] = useState(null);
   const [serverBatchGroups, setServerBatchGroups] = useState(null);
   const [serverBlocked, setServerBlocked] = useState(null);
   const [overviewIssueJobs, setOverviewIssueJobs] = useState([]);
-  const activeQueryCategory = screen === "nurture" ? "nurture" : filters.category;
+  const isNurtureScreen = screen === "nurture" || screen === "halfprice";
+  const activeQueryCategory = screen === "halfprice" ? "halfprice" : screen === "nurture" ? "nurture" : filters.category;
   const filteredRows = useMemo(
     () => (serverFiltered
       ? allRows
-      : journalRows(allRows, { ...filters, category: activeQueryCategory, nurtureStatus: screen === "nurture" ? nurtureStatusFilter : "", tag: screen === "nurture" ? nurtureTagFilter : "", exportState: exportStateFilter, health: healthFilter }, linkedAccountDetails)),
-    [serverFiltered, allRows, filters, activeQueryCategory, screen, nurtureStatusFilter, nurtureTagFilter, exportStateFilter, healthFilter, linkedAccountDetails],
+      : journalRows(allRows, { ...filters, category: activeQueryCategory, nurtureStatus: isNurtureScreen ? nurtureStatusFilter : "", tag: isNurtureScreen ? nurtureTagFilter : "", exportState: exportStateFilter, health: healthFilter }, linkedAccountDetails)),
+    [serverFiltered, allRows, filters, activeQueryCategory, isNurtureScreen, nurtureStatusFilter, nurtureTagFilter, exportStateFilter, healthFilter, linkedAccountDetails],
   );
   const totalPages = serverFiltered
     ? Math.max(1, serverTotalPages)
@@ -552,18 +570,22 @@ function App() {
     let timer;
     const controller = new AbortController();
     const queryText = filters.query.trim();
-    const requestCategory = screen === "nurture" ? "nurture" : filters.category;
-    const requestNurtureStatus = screen === "nurture" ? nurtureStatusFilter : "";
-    const requestTag = screen === "nurture" ? nurtureTagFilter : "";
+    const requestCategory = screen === "halfprice" ? "halfprice" : screen === "nurture" ? "nurture" : filters.category;
+    const requestNurtureStatus = isNurtureScreen ? nurtureStatusFilter : "";
+    const requestTag = isNurtureScreen ? nurtureTagFilter : "";
+    const requestPromo = screen === "halfprice" ? promoFilter : "";
+    const requestUsed = screen === "halfprice" ? usedFilter : "";
     const params = new URLSearchParams();
     params.set("page", String(page));
     if (queryText) params.set("query", queryText);
     if (filters.range && filters.range !== "all") params.set("range", filters.range);
-    if (filters.status && screen !== "nurture") params.set("status", filters.status);
+    if (filters.status && !isNurtureScreen) params.set("status", filters.status);
     if (requestNurtureStatus) params.set("nurtureStatus", requestNurtureStatus);
     if (requestTag) params.set("tag", requestTag);
     if (exportStateFilter) params.set("exportState", exportStateFilter);
     if (healthFilter) params.set("health", healthFilter);
+    if (requestPromo) params.set("promoFilter", requestPromo);
+    if (requestUsed) params.set("usedFilter", requestUsed);
     if (requestCategory && requestCategory !== "all") params.set("category", requestCategory);
     if (filters.batchKey) params.set("batchKey", filters.batchKey);
     const readCurrentPage = () => emailFilter.length
@@ -574,11 +596,13 @@ function App() {
             emails: emailFilter,
             query: queryText,
             range: filters.range,
-            status: screen === "nurture" ? "" : filters.status,
+            status: isNurtureScreen ? "" : filters.status,
             nurtureStatus: requestNurtureStatus,
             tag: requestTag,
             exportState: exportStateFilter,
             health: healthFilter,
+            promoFilter: requestPromo,
+            usedFilter: requestUsed,
             category: requestCategory,
             batchKey: filters.batchKey,
           }),
@@ -619,7 +643,7 @@ function App() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [token, emailFilter, page, screen, filters.query, filters.range, filters.status, filters.category, filters.batchKey, nurtureStatusFilter, nurtureTagFilter, exportStateFilter, healthFilter]);
+  }, [token, emailFilter, page, screen, filters.query, filters.range, filters.status, filters.category, filters.batchKey, nurtureStatusFilter, nurtureTagFilter, exportStateFilter, healthFilter, promoFilter, usedFilter]);
 
   useEffect(() => {
     if (!token || !features.sub2apiMonitor) return undefined;
@@ -1061,11 +1085,12 @@ function App() {
         body: JSON.stringify({
           text: batchText,
           proxyUrl: accountProxyUrl.trim(),
-          nurture: batchNurture,
-          ...(batchNurture ? { clearOtherSessions: batchClearOtherSessions, nurtureAuthorize: batchNurtureAuthorize } : {}),
-          ...(batchNurture && batchNurtureTags.length ? { nurtureTags: batchNurtureTags } : {}),
-          skipPool: batchNurture ? true : batchSkipPool,
-          sessionOnly: batchNurture ? true : batchSessionOnly,
+          nurture: batchNurture || batchHalfPrice,
+          ...(batchHalfPrice ? { halfPriceMode: true, autoChangeEmail: batchAutoChangeEmail } : {}),
+          ...((batchNurture || batchHalfPrice) ? { clearOtherSessions: batchClearOtherSessions, nurtureAuthorize: batchHalfPrice ? false : batchNurtureAuthorize } : {}),
+          ...((batchNurture || batchHalfPrice) && batchNurtureTags.length ? { nurtureTags: batchNurtureTags } : {}),
+          skipPool: (batchNurture || batchHalfPrice) ? true : batchSkipPool,
+          sessionOnly: (batchNurture || batchHalfPrice) ? true : batchSessionOnly,
           ...(showPool ? batchPool : {}),
         }),
       });
@@ -1074,8 +1099,8 @@ function App() {
       const returnedJobs = Array.isArray(data.jobs) ? data.jobs : [];
       setPage(1);
       setJobs((current) => mergeJobs(returnedJobs, current));
-      setScreen(batchNurture ? "nurture" : "tasks");
-      if (batchNurture) setNurtureStatusFilter("");
+      setScreen(batchHalfPrice ? "halfprice" : batchNurture ? "nurture" : "tasks");
+      if (batchNurture || batchHalfPrice) setNurtureStatusFilter("");
       if (createdCount === 0 && updatedCount > 0 && returnedJobs.length === 1) {
         setFilters({ query: returnedJobs[0].email, range: "all", status: "", category: "all", batchKey: "" });
         setUploadNotice(`账号 ${returnedJobs[0].email} 已存在，已沿用原任务并为你定位（如需重跑请点击重新授权或强制重新登录）`);
@@ -1527,6 +1552,49 @@ function App() {
     }
   }
 
+  async function toggleHalfPriceUsed(job) {
+    if (!token || !job?.id) return;
+    const nextUsed = !job.halfPriceUsed;
+    setError("");
+    try {
+      const data = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/halfprice-used`, {
+        method: "POST",
+        body: JSON.stringify({ used: nextUsed }),
+      });
+      setJobs((current) => current.map((row) => (
+        row.id === job.id
+          ? { ...row, halfPriceUsed: data.halfPriceUsed, halfPriceUsedAt: data.halfPriceUsedAt }
+          : row
+      )));
+      setUploadNotice(`${job.email} 已标记为${nextUsed ? "已使用" : "未使用"}`);
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  }
+
+  async function shareHalfPriceJob(job) {
+    if (!token || !job?.id) return;
+    setError("");
+    try {
+      const data = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/share`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      const url = `${window.location.origin}${data.path}`;
+      let copied = false;
+      try {
+        await copyTextToClipboard(url);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+      setShareBanner({ email: job.email, url, copied });
+      setUploadNotice(copied ? `已生成并复制 ${job.email} 的礼品卡分享链接` : `已生成 ${job.email} 的礼品卡分享链接`);
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  }
+
   function locateTask(id) {
     setFilters({ query: id, range: "all", status: "", category: "all", batchKey: "" });
     setSelectedJobIds(new Set());
@@ -1556,6 +1624,8 @@ function App() {
           onNurtureAuthorize={job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status) ? () => triggerNurtureAuthorize([job.id]) : undefined}
           onRefreshSubscription={job.nurture && job.sessionReady ? () => triggerSubscriptionRefresh([job.id]) : undefined}
           onOpenBillingPortal={job.nurture && job.sessionReady && (!job.nurtureSubscription || job.nurtureSubscription.isStripe) ? () => openBillingPortal(job) : undefined}
+          onToggleHalfPriceUsed={job.halfPriceMode ? () => toggleHalfPriceUsed(job) : undefined}
+          onShareHalfPrice={() => shareHalfPriceJob(job)}
           onEnablePool={(job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status)) || (job.skipPool && !job.sessionOnly) ? () => openEnablePool([job]) : undefined}
           sub2apiUploadAvailable={Boolean(features.sub2apiUpload && sub2apiSettings.baseUrl && sub2apiSettings.adminApiKey)}
           totpSetupAvailable={Boolean(features.totpSetup)}
@@ -1650,7 +1720,7 @@ function App() {
         </div>
         <nav className="journal-nav" aria-label="工作台">{Object.entries(pages).filter(([key]) => {
           if (key === "smsPool") return features.smsCdkPool;
-          if (key === "nurture") return Boolean(features.nurture);
+          if (key === "nurture" || key === "halfprice") return Boolean(features.nurture);
           return key === "tasks" || (key === "pool" ? features.emailChange : features.linkedAccounts);
         }).map(([key,title]) =>
           <button key={key} data-screen={key} type="button" aria-current={screen === key ? "page" : undefined} onClick={() => {
@@ -1673,10 +1743,12 @@ function App() {
           <div><h1>{pages[screen]}</h1><p>{screen === "tasks"
             ? taskSummary
             : screen === "nurture" ? nurtureSummary
+            : screen === "halfprice" ? <span className="nurture-summary-inline"><span>半价账号 {serverNurtureStats?.total ?? 0}</span><span>已确认半价 {serverNurtureStats?.halfPriceEligible ?? 0}</span><span>保活正常 {serverNurtureStats?.alive ?? 0}</span><span>自动登录 → 查半价 → 换绑 → 清空会话保活</span></span>
             : screen === "overview" ? "账号调度状态与待处理事项" : screen === "usage" ? "当前托管账号的已有额度快照" : `可用邮箱 ${emailPool.available ?? "—"} 个`}</p></div>
           {screen === "pool" ? <button className="primary-button" onClick={() => { setEmailPoolError(""); setEmailPoolNotice(""); setEmailPoolOpen(true); }}><Plus size={16} />导入邮箱</button>
-            : screen === "nurture" ? <button className="primary-button batch-add-button" onClick={() => { setBatchError(""); setBatchNurture(true); setBatchSkipPool(true); setBatchSessionOnly(true); setBatchOpen(true); }} disabled={!token}><ListPlus size={16} />批量导入养号</button>
-            : <button className="primary-button batch-add-button" onClick={() => { setBatchError(""); setBatchNurture(false); setBatchOpen(true); }} disabled={!token}><ListPlus size={16} />批量添加任务</button>}
+            : screen === "halfprice" ? <button className="primary-button batch-add-button" onClick={() => { setBatchError(""); setBatchHalfPrice(true); setBatchNurture(true); setBatchAutoChangeEmail(true); setBatchClearOtherSessions(true); setBatchNurtureAuthorize(false); setBatchSkipPool(true); setBatchSessionOnly(true); setBatchOpen(true); }} disabled={!token}><ListPlus size={16} />批量导入半价号</button>
+            : screen === "nurture" ? <button className="primary-button batch-add-button" onClick={() => { setBatchError(""); setBatchHalfPrice(false); setBatchNurture(true); setBatchSkipPool(true); setBatchSessionOnly(true); setBatchOpen(true); }} disabled={!token}><ListPlus size={16} />批量导入养号</button>
+            : <button className="primary-button batch-add-button" onClick={() => { setBatchError(""); setBatchHalfPrice(false); setBatchNurture(false); setBatchOpen(true); }} disabled={!token}><ListPlus size={16} />批量添加任务</button>}
         </div>}
         {error && (
           <div className="global-error" role="alert">
@@ -1817,15 +1889,43 @@ function App() {
             <button type="button" onClick={() => setUploadNotice("")} title="关闭"><X size={16} /></button>
           </div>
         )}
+        {shareBanner && (
+          <div className="gift-share-banner" role="status">
+            <Gift size={16} />
+            <div className="gift-share-banner-body">
+              <strong>{shareBanner.email} 的礼品卡链接</strong>
+              <code>{shareBanner.url}</code>
+            </div>
+            <div className="gift-share-banner-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={async () => {
+                  try {
+                    await copyTextToClipboard(shareBanner.url);
+                    setShareBanner((prev) => prev ? { ...prev, copied: true } : null);
+                  } catch {}
+                }}
+              >
+                {shareBanner.copied ? <Check size={14} /> : <Copy size={14} />}
+                {shareBanner.copied ? "已复制链接" : "复制链接"}
+              </button>
+              <a className="primary-button gift-share-open-link" href={shareBanner.url} target="_blank" rel="noopener noreferrer">
+                <ExternalLink size={14} />打开礼品卡
+              </a>
+              <button type="button" className="icon-button" onClick={() => setShareBanner(null)} title="关闭"><X size={15} /></button>
+            </div>
+          </div>
+        )}
 
-        {(screen === "tasks" || screen === "nurture") && <>
+        {(screen === "tasks" || isNurtureScreen) && <>
           {screen === "tasks" && <CategoryTabs value={filters.category} counts={categoryCounts} onChange={(value) => changeFilter("category", value)} />}
           <div className="quick-state-filter" role="group" aria-label="快捷状态筛选">
             <button
               type="button"
-              className={`quick-state-chip${!exportStateFilter && !healthFilter ? " active" : ""}`}
-              aria-pressed={!exportStateFilter && !healthFilter}
-              onClick={() => { setExportStateFilter(""); setHealthFilter(""); setPage(1); }}
+              className={`quick-state-chip${!exportStateFilter && !healthFilter && !usedFilter ? " active" : ""}`}
+              aria-pressed={!exportStateFilter && !healthFilter && !usedFilter}
+              onClick={() => { setExportStateFilter(""); setHealthFilter(""); setUsedFilter(""); setPage(1); }}
             >
               <span>全部</span>
               {serverQuickCounts && <span className="tab-count">{serverQuickCounts.all ?? 0}</span>}
@@ -1857,8 +1957,114 @@ function App() {
               <span>失活账号</span>
               {serverQuickCounts && <span className="tab-count">{serverQuickCounts.dead ?? 0}</span>}
             </button>
+            {screen === "halfprice" && (
+              <>
+                <span className="quick-filter-divider" aria-hidden="true" />
+                <button
+                  type="button"
+                  className={`quick-state-chip${usedFilter === "unused" ? " active" : ""}`}
+                  aria-pressed={usedFilter === "unused"}
+                  onClick={() => { setUsedFilter((current) => current === "unused" ? "" : "unused"); setPage(1); }}
+                >
+                  <span>未使用</span>
+                  <span className="tab-count">{serverNurtureStats?.unused ?? 0}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`quick-state-chip used${usedFilter === "used" ? " active" : ""}`}
+                  aria-pressed={usedFilter === "used"}
+                  onClick={() => { setUsedFilter((current) => current === "used" ? "" : "used"); setPage(1); }}
+                >
+                  <span>已使用</span>
+                  <span className="tab-count">{serverNurtureStats?.used ?? 0}</span>
+                </button>
+              </>
+            )}
           </div>
-          {(screen === "nurture" || filters.category !== "pool") && (
+          {screen === "halfprice" && (
+            <div className="batch-color-filter halfprice-promo-filter" role="group" aria-label="半价活动筛选">
+              <span className="batch-color-label">半价活动</span>
+              <div className="batch-color-chips">
+                <button
+                  type="button"
+                  className="batch-color-chip"
+                  aria-pressed={!promoFilter}
+                  onClick={() => { setPromoFilter(""); setPage(1); }}
+                >
+                  <span>全部活动</span>
+                  <span className="tab-count">{serverNurtureStats?.total ?? 0}</span>
+                </button>
+                <button
+                  type="button"
+                  className="batch-color-chip promo-chip"
+                  aria-pressed={promoFilter === "any"}
+                  onClick={() => { setPromoFilter(promoFilter === "any" ? "" : "any"); setPage(1); }}
+                >
+                  <span>全部半价</span>
+                  <span className="tab-count">{serverNurtureStats?.promoCounts?.any ?? 0}</span>
+                </button>
+                <button
+                  type="button"
+                  className="batch-color-chip promo-chip"
+                  aria-pressed={promoFilter === "1m"}
+                  onClick={() => { setPromoFilter(promoFilter === "1m" ? "" : "1m"); setPage(1); }}
+                >
+                  <span>1个月半价</span>
+                  <span className="tab-count">{serverNurtureStats?.promoCounts?.m1 ?? 0}</span>
+                </button>
+                <button
+                  type="button"
+                  className="batch-color-chip promo-chip"
+                  aria-pressed={promoFilter === "2m"}
+                  onClick={() => { setPromoFilter(promoFilter === "2m" ? "" : "2m"); setPage(1); }}
+                >
+                  <span>2个月半价</span>
+                  <span className="tab-count">{serverNurtureStats?.promoCounts?.m2 ?? 0}</span>
+                </button>
+                <button
+                  type="button"
+                  className="batch-color-chip promo-chip"
+                  aria-pressed={promoFilter === "3m"}
+                  onClick={() => { setPromoFilter(promoFilter === "3m" ? "" : "3m"); setPage(1); }}
+                >
+                  <span>3个月半价</span>
+                  <span className="tab-count">{serverNurtureStats?.promoCounts?.m3 ?? 0}</span>
+                </button>
+                {(serverNurtureStats?.promoCounts?.other ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    className="batch-color-chip promo-chip"
+                    aria-pressed={promoFilter === "other"}
+                    onClick={() => { setPromoFilter(promoFilter === "other" ? "" : "other"); setPage(1); }}
+                  >
+                    <span>其他半价</span>
+                    <span className="tab-count">{serverNurtureStats?.promoCounts?.other ?? 0}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="batch-color-chip"
+                  aria-pressed={promoFilter === "none"}
+                  onClick={() => { setPromoFilter(promoFilter === "none" ? "" : "none"); setPage(1); }}
+                >
+                  <span>无半价</span>
+                  <span className="tab-count">{serverNurtureStats?.promoCounts?.none ?? 0}</span>
+                </button>
+                {(serverNurtureStats?.promoCounts?.unknown ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    className="batch-color-chip"
+                    aria-pressed={promoFilter === "unknown"}
+                    onClick={() => { setPromoFilter(promoFilter === "unknown" ? "" : "unknown"); setPage(1); }}
+                  >
+                    <span>待查验</span>
+                    <span className="tab-count">{serverNurtureStats?.promoCounts?.unknown ?? 0}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {(isNurtureScreen || filters.category !== "pool") && (
             <BatchColorFilter
               groups={batchGroups}
               value={filters.batchKey}
@@ -1866,7 +2072,7 @@ function App() {
               onSelectGroup={features.bulkActions ? selectBatchGroup : undefined}
             />
           )}
-          {screen === "nurture" && serverNurtureTags.length > 0 && (
+          {isNurtureScreen && serverNurtureTags.length > 0 && (
             <div className="batch-color-filter nurture-tag-filter" role="group" aria-label="养号标签筛选">
               <span className="batch-color-label">标签筛选</span>
               <div className="batch-color-chips">
@@ -1914,7 +2120,7 @@ function App() {
               <span className="blocked-cleanup-hint">选中后可点击“批量删除”，按需勾选联动清理 Sub2API 关联账号</span>
             </div>
           )}
-          {screen === "nurture" ? (
+          {isNurtureScreen ? (
             <NurtureTools
               query={filters.query}
               nurtureStatus={nurtureStatusFilter}
@@ -2000,7 +2206,7 @@ function App() {
                     导出原始信息
                   </button>
                 )}
-                {screen === "nurture" && keepaliveEligibleSelected.length > 0 && (
+                {isNurtureScreen && keepaliveEligibleSelected.length > 0 && (
                   <button
                     type="button"
                     className="secondary-button bulk-button"
@@ -2011,7 +2217,7 @@ function App() {
                     立即保活（{keepaliveEligibleSelected.length}）
                   </button>
                 )}
-                {screen === "nurture" && nurtureAuthorizeEligibleSelected.length > 0 && (
+                {isNurtureScreen && nurtureAuthorizeEligibleSelected.length > 0 && (
                   <button
                     type="button"
                     className="secondary-button bulk-button"
@@ -2023,7 +2229,7 @@ function App() {
                     授权 / 绑手机（{nurtureAuthorizeEligibleSelected.length}）
                   </button>
                 )}
-                {screen === "nurture" && subscriptionEligibleSelected.length > 0 && (
+                {isNurtureScreen && subscriptionEligibleSelected.length > 0 && (
                   <button
                     type="button"
                     className="secondary-button bulk-button"
@@ -2096,13 +2302,13 @@ function App() {
                     aria-label="选择当前页全部任务"
                   />
                 </th>
-                <th>账号</th><th>登录方式</th><th>任务状态</th><th>{screen === "nurture" ? "保活状态" : "号池状态"}</th><th>最近操作</th><th>时间</th>
+                <th>账号</th><th>登录方式</th><th>任务状态</th><th>{isNurtureScreen ? "保活状态" : "号池状态"}</th><th>最近操作</th><th>时间</th>
                 <th className="actions-heading">操作</th>
               </tr>
             </thead>
             <TaskBody cards={view === "cards"}>
               {!hasJobSnapshot && <tr><td colSpan="8" role="status">{snapshotStatus}</td></tr>}
-              {hasJobSnapshot && !jobs.length && <EmptyState nurture={screen === "nurture"} filtered={Boolean(emailFilter.length || filters.query || (screen === "nurture" ? (nurtureStatusFilter || nurtureTagFilter) : filters.status) || filters.range !== "all" || (screen === "tasks" && filters.category !== "all") || filters.batchKey)} />}
+              {hasJobSnapshot && !jobs.length && <EmptyState nurture={screen === "nurture"} halfprice={screen === "halfprice"} filtered={Boolean(emailFilter.length || filters.query || (isNurtureScreen ? (nurtureStatusFilter || nurtureTagFilter || promoFilter || usedFilter) : filters.status) || filters.range !== "all" || (screen === "tasks" && filters.category !== "all") || filters.batchKey)} />}
               {jobs.map(renderJob)}
             </TaskBody>
           </table>
@@ -2752,10 +2958,14 @@ function App() {
       )}
       {batchOpen && (
         <Dialog
-          title={batchNurture ? "批量导入养号账号" : "批量添加任务"}
-          subtitle={batchNurture ? `${countBatchLines(batchText)} 条 · 网页登录后保留 Session，每 1 小时自动同 IP/同地区保活` : `${countBatchLines(batchText)} 条，超出并发上限后自动排队`}
+          title={batchHalfPrice ? "批量导入半价账号" : batchNurture ? "批量导入养号账号" : "批量添加任务"}
+          subtitle={batchHalfPrice
+            ? `${countBatchLines(batchText)} 条 · 自动登录 → 查验半价资格 → 自动换绑邮箱 → 清空会话并进入 1 小时保活`
+            : batchNurture
+              ? `${countBatchLines(batchText)} 条 · 网页登录后保留 Session，每 1 小时自动同 IP/同地区保活`
+              : `${countBatchLines(batchText)} 条，超出并发上限后自动排队`}
           busy={batchBusy}
-          onClose={() => { setBatchOpen(false); setBatchNurture(false); setBatchClearOtherSessions(true); setBatchNurtureAuthorize(false); }}
+          onClose={() => { setBatchOpen(false); setBatchHalfPrice(false); setBatchNurture(false); setBatchAutoChangeEmail(true); setBatchClearOtherSessions(true); setBatchNurtureAuthorize(false); }}
           onSubmit={createBatch}
           initialFocus="#batch-input"
         >
@@ -2775,9 +2985,27 @@ function App() {
                 ? "每行：邮箱----编码请求体，或 邮箱----密码----编码请求体；邮箱及可识别字段顺序不限"
                 : "每行一个账号：自动识别邮箱、密码、邮件 API 和 2FA，字段顺序不限"}
             </p></details>
-            {batchNurture ? (
+            {(batchNurture || batchHalfPrice) ? (
               <>
-                <p className="batch-mode">当前模式 · 养号保活（自动分批次，登录后保留 Session，每 1 小时保活，会话失效自动密码+2FA重登）</p>
+                <p className="batch-mode">
+                  {batchHalfPrice
+                    ? `当前模式 · 半价账号流水线（自动登录 → 查验半价资格 → 命中后自动从邮箱池换绑 → 清空其他会话并进入 1 小时保活；邮箱池可用 ${emailPool.available ?? 0} 个）`
+                    : "当前模式 · 养号保活（自动分批次，登录后保留 Session，每 1 小时保活，会话失效自动密码+2FA重登）"}
+                </p>
+                {batchHalfPrice && (
+                  <label className="batch-pool-option">
+                    <input
+                      type="checkbox"
+                      checked={batchAutoChangeEmail}
+                      disabled={batchBusy}
+                      onChange={(event) => setBatchAutoChangeEmail(event.target.checked)}
+                    />
+                    <span>
+                      <strong>命中半价资格后自动从邮箱池换绑邮箱（默认开启）</strong>
+                      <small>仅对确认有半价资格（如 Plus 1 个月 5 折）的账号消耗邮箱池换绑；无半价资格的账号自动标为“无半价”并跳过换绑</small>
+                    </span>
+                  </label>
+                )}
                 <label className="batch-pool-option">
                   <input
                     type="checkbox"
@@ -2786,22 +3014,24 @@ function App() {
                     onChange={(event) => setBatchClearOtherSessions(event.target.checked)}
                   />
                   <span>
-                    <strong>导入时清空其他会话（踢掉其他设备后自动重登）</strong>
-                    <small>首次登录后自动调用全设备注销并立即同 IP 重登，仅保留本次干净会话；已开启 2FA 时会自动等待下一个 30 秒周期</small>
+                    <strong>{batchHalfPrice ? "换绑完成后清空其他会话并进入保活（默认开启）" : "导入时清空其他会话（踢掉其他设备后自动重登）"}</strong>
+                    <small>{batchHalfPrice ? "换绑成功后自动用新邮箱重登、调用全设备注销踢掉旧会话，再建立干净会话进入 1 小时保活" : "首次登录后自动调用全设备注销并立即同 IP 重登，仅保留本次干净会话；已开启 2FA 时会自动等待下一个 30 秒周期"}</small>
                   </span>
                 </label>
-                <label className="batch-pool-option">
-                  <input
-                    type="checkbox"
-                    checked={batchNurtureAuthorize}
-                    disabled={batchBusy}
-                    onChange={(event) => setBatchNurtureAuthorize(event.target.checked)}
-                  />
-                  <span>
-                    <strong>导入时直接授权并自动绑手机号（仍留在养号池）</strong>
-                    <small>勾选后会执行 Codex OAuth 并自动调用接码池绑定手机号，成功后自动打上“已接码”标签并继续 1 小时保活，不入号池</small>
-                  </span>
-                </label>
+                {!batchHalfPrice && (
+                  <label className="batch-pool-option">
+                    <input
+                      type="checkbox"
+                      checked={batchNurtureAuthorize}
+                      disabled={batchBusy}
+                      onChange={(event) => setBatchNurtureAuthorize(event.target.checked)}
+                    />
+                    <span>
+                      <strong>导入时直接授权并自动绑手机号（仍留在养号池）</strong>
+                      <small>勾选后会执行 Codex OAuth 并自动调用接码池绑定手机号，成功后自动打上“已接码”标签并继续 1 小时保活，不入号池</small>
+                    </span>
+                  </label>
+                )}
                 <div className="nurture-tag-picker">
                   <div className="nurture-tag-picker-head">
                     <strong>账号标签（可选，可多选）</strong>
@@ -2964,14 +3194,14 @@ function App() {
   );
 }
 
-function EmptyState({ filtered = false, nurture = false }) {
+function EmptyState({ filtered = false, nurture = false, halfprice = false }) {
   return (
     <tr>
       <td colSpan="8">
         <div className="empty-state">
           <div><Mail size={24} /></div>
-          <h3>{filtered ? "没有匹配账号" : nurture ? "暂无养号账号" : "暂无授权任务"}</h3>
-          <p>{filtered ? "试试其他邮箱、任务编号或筛选条件。" : nurture ? "点击“批量导入养号”添加账号，登录后每 1 小时自动同步保活。" : "点击“批量添加任务”添加账号。"}</p>
+          <h3>{filtered ? "没有匹配账号" : halfprice ? "暂无半价账号" : nurture ? "暂无养号账号" : "暂无授权任务"}</h3>
+          <p>{filtered ? "试试其他邮箱、任务编号或筛选条件。" : halfprice ? "点击“批量导入半价号”添加账号，自动登录后查验半价资格、换绑邮箱、清空会话并进入 1 小时保活。" : nurture ? "点击“批量导入养号”添加账号，登录后每 1 小时自动同步保活。" : "点击“批量添加任务”添加账号。"}</p>
         </div>
       </td>
     </tr>
@@ -3100,11 +3330,15 @@ function NurtureSubscriptionBadge({ sub }) {
   const endShort = endIso ? journalTime(endIso).slice(0, 10) : "";
   const endVerb = sub.cancelsAt ? "取消" : (sub.willRenew === false ? "到期" : "续费");
   const isFreePromo = sub.promoCampaign === "plus-1-month-free" || sub.discountPercent === 100;
+  const eligiblePromoLabel = sub.isHalfPrice
+    ? `半价资格${sub.eligiblePromo?.durationPeriods ? ` · ${sub.eligiblePromo.durationPeriods}个月5折` : " · 5折"}`
+    : (sub.eligiblePromo?.label ? `促销 · ${sub.eligiblePromo.label}` : "");
   return (
-    <div className="nurture-sub-line" title={endIso ? `到期/续费时间：${journalTime(endIso)}` : undefined}>
+    <div className="nurture-sub-line" title={endIso ? `到期/续费时间：${journalTime(endIso)}` : (sub.eligiblePromo?.id ? `命中活动：${sub.eligiblePromo.id}` : undefined)}>
       <span className={`nurture-plan-pill ${sub.isDelinquent ? "delinquent" : planClass}`}>
         {planLabel}{sub.isDelinquent ? " · 欠费" : ""}
       </span>
+      {eligiblePromoLabel && <span className={`nurture-promo-pill${sub.isHalfPrice ? " halfprice" : ""}`}>{eligiblePromoLabel}</span>}
       {isFreePromo && <span className="nurture-promo-pill">首月免费</span>}
       {countryCurrency && <span className="nurture-sub-meta">{countryCurrency}</span>}
       {platformLabel && <span className="nurture-sub-meta">{platformLabel}</span>}
@@ -3144,7 +3378,7 @@ function NurtureHealth({ job }) {
   );
 }
 
-function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, onRefreshSubscription, onOpenBillingPortal, onEnablePool, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
+function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, onRefreshSubscription, onOpenBillingPortal, onToggleHalfPriceUsed, onShareHalfPrice, onEnablePool, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
   const terminal = ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
   const [value, setValue] = useState("");
   const [smsCdk, setSmsCdk] = useState("");
@@ -3483,7 +3717,7 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
             {job.nurtureTags.map((tag) => (
               <span
                 key={tag}
-                className={`nurture-row-tag${tag === "已接码" ? " verified" : tag === "未接码" ? " unverified" : tag === "已导出" ? " exported" : ""}`}
+                className={`nurture-row-tag${tag === "已接码" ? " verified" : tag === "未接码" ? " unverified" : tag === "已导出" ? " exported" : tag === "半价资格" ? " halfprice" : ""}`}
                 title={tag === "已导出" && job.exportedAt ? `导出时间：${journalTime(job.exportedAt)}` : undefined}
               >
                 {tag === "已导出" && job.exportedAt ? `已导出 ${journalTime(job.exportedAt).slice(5)}` : tag}
@@ -3783,7 +4017,31 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
         <small className="created-time">开始于 {journalTime(job.createdAt)}</small>
       </td>
       <td className="actions-cell" data-label="操作">
-        <button ref={menu.trigger} type="button" className="actions-toggle" aria-label={`更多操作 ${job.email}`} aria-expanded={actionsOpen} aria-controls={actionsId} onClick={() => setActionsOpen(v => !v)}><span aria-hidden="true">···</span><span className="sr-only">{actionsOpen ? "收起" : "更多"}</span></button>
+        <div className="row-actions-inline">
+          {onToggleHalfPriceUsed && (
+            <button
+              type="button"
+              className={`halfprice-row-btn used-toggle${job.halfPriceUsed ? " is-used" : ""}`}
+              onClick={onToggleHalfPriceUsed}
+              title={job.halfPriceUsed ? (job.halfPriceUsedAt ? `已于 ${journalTime(job.halfPriceUsedAt)} 标记已使用，点击改为未使用` : "点击改为未使用") : "标记为已使用"}
+            >
+              <Check size={13} />
+              {job.halfPriceUsed ? "已使用" : "标记已用"}
+            </button>
+          )}
+          {onShareHalfPrice && job.halfPriceMode && (
+            <button
+              type="button"
+              className="halfprice-row-btn share-btn"
+              onClick={onShareHalfPrice}
+              title="生成并复制专属礼品卡分享链接"
+            >
+              <Gift size={13} />
+              分享
+            </button>
+          )}
+          <button ref={menu.trigger} type="button" className="actions-toggle" aria-label={`更多操作 ${job.email}`} aria-expanded={actionsOpen} aria-controls={actionsId} onClick={() => setActionsOpen(v => !v)}><span aria-hidden="true">···</span><span className="sr-only">{actionsOpen ? "收起" : "更多"}</span></button>
+        </div>
         <div id={actionsId} ref={menu.panel} className={`row-actions-extra${actionsOpen ? " open" : ""}`} onClick={e => {
           if (!e.target.closest("button")) return;
           menu.trigger.current?.focus();
@@ -3791,6 +4049,11 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
         }}>
           {onLocate && <button type="button" onClick={onLocate}>定位授权任务</button>}
           {accountActions && <button type="button" className="account-detail-button" onClick={accountActions.detail}>账号详情</button>}
+          {onShareHalfPrice && !job.halfPriceMode && (
+            <button type="button" className="keepalive-button" onClick={onShareHalfPrice} disabled={submitting} title="生成并复制专属礼品卡分享链接">
+              <Gift size={16} />分享礼品卡
+            </button>
+          )}
           {onKeepalive && (
             <button type="button" className="keepalive-button" onClick={onKeepalive} disabled={submitting || job.nurtureKeepaliveBusy} title="立即使用当前 Session 与同地区 IP 同步保活">
               <RefreshCw size={16} className={job.nurtureKeepaliveBusy ? "spin" : ""} />立即保活

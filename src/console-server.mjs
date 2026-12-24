@@ -387,6 +387,93 @@ async function handleApi(req, res, requestUrl) {
     return;
   }
 
+  const giftMatch = requestUrl.pathname.match(/^\/api\/gift\/([A-Za-z0-9_-]{32,64})(\/mail)?$/);
+  if (req.method === "GET" && giftMatch) {
+    const requestedToken = giftMatch[1];
+    const isMailRelay = Boolean(giftMatch[2]);
+    const requestedBuf = Buffer.from(requestedToken, "utf8");
+    let matchedJob = null;
+    for (const candidate of jobs.values()) {
+      if (candidate.deleted || !candidate.shareToken) continue;
+      const candidateBuf = Buffer.from(candidate.shareToken, "utf8");
+      if (candidateBuf.length === requestedBuf.length && crypto.timingSafeEqual(candidateBuf, requestedBuf)) {
+        matchedJob = candidate;
+        break;
+      }
+    }
+    if (!matchedJob) {
+      sendJson(res, 404, { error: "礼品卡不存在或已失效" }, { "cache-control": "no-store" });
+      return;
+    }
+    if (isMailRelay) {
+      if (!matchedJob.mailApiUrl) {
+        sendJson(res, 200, { ok: true, empty: true, raw: "" }, { "cache-control": "no-store" });
+        return;
+      }
+      try {
+        const hasBody = Boolean(matchedJob.mailRequestBody && String(matchedJob.mailRequestBody).trim());
+        const upstream = await fetch(matchedJob.mailApiUrl, {
+          method: hasBody ? "POST" : "GET",
+          headers: hasBody
+            ? { "content-type": "application/json", accept: "application/json, text/plain, */*" }
+            : { accept: "application/json, text/plain, */*" },
+          body: hasBody ? matchedJob.mailRequestBody : undefined,
+          signal: AbortSignal.timeout(12_000),
+        });
+        const raw = (await upstream.text()).slice(0, 200_000);
+        if (!upstream.ok) {
+          sendJson(res, 502, { error: `收件接口返回 HTTP ${upstream.status}` }, { "cache-control": "no-store" });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          contentType: upstream.headers.get("content-type") || "",
+          raw,
+        }, { "cache-control": "no-store" });
+      } catch (err) {
+        sendJson(res, 502, { error: err?.name === "TimeoutError" ? "获取邮件超时，请稍后重试" : "暂时无法连接收件服务，请稍后重试" }, { "cache-control": "no-store" });
+      }
+      return;
+    }
+    let password = matchedJob.password || "";
+    let totpSecret = matchedJob.totpSecret || "";
+    if ((!password && matchedJob.hasPasswordCredential) || (!totpSecret && matchedJob.hasTotpCredential)) {
+      const stored = await loadStoredLoginCredentials(matchedJob.email).catch(() => ({}));
+      password ||= stored.password || "";
+      totpSecret ||= stored.totpSecret || "";
+    }
+    const sub = matchedJob.nurtureSubscription || null;
+    const eligiblePromo = sub?.eligiblePromo || null;
+    let promoLabel = "";
+    if (eligiblePromo?.durationPeriods) {
+      const unit = eligiblePromo.durationPeriod === "month" ? "个月" : eligiblePromo.durationPeriod === "year" ? "年" : "期";
+      promoLabel = `${eligiblePromo.durationPeriods} ${unit}正价账号`;
+    } else if (eligiblePromo?.id) {
+      const m = String(eligiblePromo.id).match(/(\d+)[-_]?month/i);
+      promoLabel = m ? `${m[1]} 个月正价账号` : "Plus 正价账号";
+    } else if (matchedJob.halfPriceMode || sub?.isHalfPrice) {
+      promoLabel = "Plus 正价账号";
+    } else if (String(sub?.planType || "").toLowerCase() === "pro") {
+      promoLabel = "ChatGPT Pro 账号";
+    } else if (String(sub?.planType || "").toLowerCase() === "plus") {
+      promoLabel = "ChatGPT Plus 账号";
+    } else {
+      promoLabel = "ChatGPT 专属账号";
+    }
+    sendJson(res, 200, {
+      email: matchedJob.email,
+      password,
+      totpSecret,
+      hasMailbox: Boolean(matchedJob.mailApiUrl),
+      promoLabel,
+      isHalfPrice: Boolean(sub?.isHalfPrice),
+      planType: sub?.planType || "free",
+      used: Boolean(matchedJob.halfPriceUsed),
+      createdAt: matchedJob.shareCreatedAt || matchedJob.createdAt,
+    }, { "cache-control": "no-store" });
+    return;
+  }
+
   if (req.headers["x-console-token"] !== consoleToken) {
     sendJson(res, 403, { error: "Invalid console token" });
     return;
@@ -499,6 +586,8 @@ async function handleApi(req, res, requestUrl) {
       tag: requestUrl.searchParams.get("tag") || "",
       exportState: requestUrl.searchParams.get("exportState") || "",
       health: requestUrl.searchParams.get("health") || "",
+      promoFilter: requestUrl.searchParams.get("promoFilter") || "",
+      usedFilter: requestUrl.searchParams.get("usedFilter") || "",
       category: requestUrl.searchParams.get("category") || "all",
       batchKey: requestUrl.searchParams.get("batchKey") || "",
       ids: idsParam ? idsParam.split(",").map((v) => v.trim()).filter(Boolean).slice(0, 200) : null,
@@ -522,6 +611,8 @@ async function handleApi(req, res, requestUrl) {
       tag: typeof body.tag === "string" ? body.tag : "",
       exportState: typeof body.exportState === "string" ? body.exportState : "",
       health: typeof body.health === "string" ? body.health : "",
+      promoFilter: typeof body.promoFilter === "string" ? body.promoFilter : "",
+      usedFilter: typeof body.usedFilter === "string" ? body.usedFilter : "",
       category: typeof body.category === "string" ? body.category : "all",
       batchKey: typeof body.batchKey === "string" ? body.batchKey : "",
       ids: Array.isArray(body.ids) ? body.ids.map((v) => String(v || "").trim()).filter(Boolean).slice(0, 200) : null,
@@ -574,11 +665,15 @@ async function handleApi(req, res, requestUrl) {
     if (body.skipPool !== undefined && typeof body.skipPool !== "boolean") throw httpError(400, "不导入到号池选项必须为布尔值");
     if (body.sessionOnly !== undefined && typeof body.sessionOnly !== "boolean") throw httpError(400, "仅获取 Session 选项必须为布尔值");
     if (body.nurture !== undefined && typeof body.nurture !== "boolean") throw httpError(400, "养号模式选项必须为布尔值");
+    if (body.halfPriceMode !== undefined && typeof body.halfPriceMode !== "boolean") throw httpError(400, "半价账号模式选项必须为布尔值");
+    if (body.autoChangeEmail !== undefined && typeof body.autoChangeEmail !== "boolean") throw httpError(400, "自动换绑邮箱选项必须为布尔值");
     if (body.clearOtherSessions !== undefined && typeof body.clearOtherSessions !== "boolean") throw httpError(400, "清空其他会话选项必须为布尔值");
     if (body.nurtureAuthorize !== undefined && typeof body.nurtureAuthorize !== "boolean") throw httpError(400, "养号自动授权选项必须为布尔值");
-    const nurture = body.nurture === true;
+    const halfPriceMode = body.halfPriceMode === true;
+    const nurture = halfPriceMode || body.nurture === true;
+    const autoChangeEmail = halfPriceMode && body.autoChangeEmail !== false;
     const clearOtherSessions = nurture && body.clearOtherSessions === true;
-    const nurtureAuthorize = nurture && body.nurtureAuthorize === true;
+    const nurtureAuthorize = nurture && !halfPriceMode && body.nurtureAuthorize === true;
     const nurtureTags = nurture ? normalizeNurtureTags(body.nurtureTags) : [];
     const skipPool = nurture ? true : body.skipPool === true;
     const sessionOnly = nurture ? true : body.sessionOnly === true;
@@ -605,7 +700,7 @@ async function handleApi(req, res, requestUrl) {
         await updateJobCredentials(existing, entry, { proxyUrl, hasProxyUpdate: true });
         return { job: existing, updated: true };
       }
-      return { job: await startJob(entry.email, entry, proxyUrl, { nurture, nurtureTags, clearOtherSessions, nurtureAuthorize, skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
+      return { job: await startJob(entry.email, entry, proxyUrl, { nurture, halfPriceMode, autoChangeEmail, nurtureTags, clearOtherSessions, nurtureAuthorize, skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
     })));
     sendJson(res, 201, {
       jobs: results.map((item) => publicJob(item.job)),
@@ -776,6 +871,46 @@ async function handleApi(req, res, requestUrl) {
       mailRequestBody: job.mailRequestBody || "",
       proxyUrl,
       currentPhone: job.currentPhone || "",
+    }, { "cache-control": "no-store" });
+    return;
+  }
+
+  const halfPriceUsedMatch = requestUrl.pathname.match(/^\/api\/jobs\/([^/]+)\/halfprice-used$/);
+  if (req.method === "POST" && halfPriceUsedMatch) {
+    const job = jobs.get(halfPriceUsedMatch[1]);
+    if (!job || job.deleted) throw httpError(404, "未找到该任务");
+    const body = await readJson(req);
+    if (typeof body.used !== "boolean") throw httpError(400, "使用状态必须为布尔值");
+    job.halfPriceUsed = body.used;
+    job.halfPriceUsedAt = body.used ? new Date().toISOString() : null;
+    job.updatedAt = new Date().toISOString();
+    await saveJobMetadata(job);
+    sendJson(res, 200, {
+      ok: true,
+      id: job.id,
+      halfPriceUsed: job.halfPriceUsed,
+      halfPriceUsedAt: job.halfPriceUsedAt,
+    }, { "cache-control": "no-store" });
+    return;
+  }
+
+  const shareMatch = requestUrl.pathname.match(/^\/api\/jobs\/([^/]+)\/share$/);
+  if (req.method === "POST" && shareMatch) {
+    const job = jobs.get(shareMatch[1]);
+    if (!job || job.deleted) throw httpError(404, "未找到该任务");
+    const body = await readJson(req).catch(() => ({}));
+    if (!job.shareToken || body?.regenerate === true) {
+      job.shareToken = crypto.randomBytes(32).toString("base64url");
+      job.shareCreatedAt = new Date().toISOString();
+      job.updatedAt = job.shareCreatedAt;
+      await saveJobMetadata(job);
+    }
+    sendJson(res, 200, {
+      ok: true,
+      id: job.id,
+      token: job.shareToken,
+      path: `/gift/${job.shareToken}`,
+      createdAt: job.shareCreatedAt,
     }, { "cache-control": "no-store" });
     return;
   }
@@ -1191,6 +1326,24 @@ async function handleApi(req, res, requestUrl) {
   sendJson(res, 405, { error: "Method not allowed" });
 }
 
+function halfPricePromoBucket(job) {
+  const sub = job?.nurtureSubscription || null;
+  if (!sub || !sub.checkedAt) return "unknown";
+  if (!sub.isHalfPrice) return "none";
+  const promo = sub.eligiblePromo || null;
+  let months = null;
+  if (promo?.durationPeriods && (!promo.durationPeriod || promo.durationPeriod === "month")) {
+    months = Number(promo.durationPeriods);
+  } else if (promo?.id) {
+    const m = String(promo.id).match(/(\d+)[-_]?month/i);
+    if (m) months = Number(m[1]);
+  }
+  if (months === 1) return "1m";
+  if (months === 2) return "2m";
+  if (months === 3) return "3m";
+  return "other";
+}
+
 async function sendJobsPage(res, requestedPage, options = {}) {
   await syncCompletedOutputs();
   const normalizedOptions = Array.isArray(options) ? { emailFilter: options } : (options || {});
@@ -1202,12 +1355,15 @@ async function sendJobsPage(res, requestedPage, options = {}) {
   const tagFilter = String(normalizedOptions.tag || "").trim().toLowerCase();
   const exportState = String(normalizedOptions.exportState || "");
   const healthFilter = String(normalizedOptions.health || "");
+  const promoFilter = String(normalizedOptions.promoFilter || "");
+  const usedFilter = String(normalizedOptions.usedFilter || "");
   const category = String(normalizedOptions.category || "all");
   const batchKey = String(normalizedOptions.batchKey || "");
   const idSet = normalizedOptions.ids?.length ? new Set(normalizedOptions.ids) : null;
 
   const allJobs = listUniqueJobs().sort((a, b) => jobSortTimestamp(b) - jobSortTimestamp(a));
-  const nurtureJobs = allJobs.filter((job) => job.nurture === true);
+  const halfPriceJobs = allJobs.filter((job) => job.halfPriceMode === true);
+  const nurtureJobs = allJobs.filter((job) => job.nurture === true && !job.halfPriceMode);
   const taskJobs = allJobs.filter((job) => !job.nurture);
   const blockedSet = getExternalBlockedJobIds();
   if (normalizedOptions.blockedIds?.length) {
@@ -1223,7 +1379,7 @@ async function sendJobsPage(res, requestedPage, options = {}) {
   const today = Math.floor((Date.now() + offset) / day) * day - offset;
   const since = range === "today" ? today : range === "week" ? today - 6 * day : 0;
 
-  const scopeJobs = idSet ? allJobs : (category === "nurture" ? nurtureJobs : taskJobs);
+  const scopeJobs = idSet ? allJobs : (category === "halfprice" ? halfPriceJobs : category === "nurture" ? nurtureJobs : taskJobs);
   const visibleJobs = scopeJobs.filter((job) => {
     if (idSet && !idSet.has(job.id)) return false;
     if (emailSet && !emailSet.has(job.email.toLowerCase())) return false;
@@ -1237,6 +1393,16 @@ async function sendJobsPage(res, requestedPage, options = {}) {
     if (exportState === "exported" && !isJobExported(job)) return false;
     if (healthFilter === "alive" && !isJobAlive(job, blockedSet)) return false;
     if (healthFilter === "dead" && !isJobDead(job, blockedSet)) return false;
+    if (usedFilter === "used" && !job.halfPriceUsed) return false;
+    if (usedFilter === "unused" && job.halfPriceUsed) return false;
+    if (promoFilter) {
+      const bucket = halfPricePromoBucket(job);
+      if (promoFilter === "any") {
+        if (!job.nurtureSubscription?.isHalfPrice) return false;
+      } else if (bucket !== promoFilter) {
+        return false;
+      }
+    }
     if (nurtureStatus) {
       const effectiveNurtureStatus = job.nurtureStatus || (job.sessionReady ? "alive" : "pending");
       if (effectiveNurtureStatus !== nurtureStatus) return false;
@@ -1259,8 +1425,20 @@ async function sendJobsPage(res, requestedPage, options = {}) {
   const page = idSet ? 1 : Math.min(requestedPage, totalPages);
   const start = (page - 1) * PAGE_SIZE;
   const pageJobs = idSet ? visibleJobs : visibleJobs.slice(start, start + PAGE_SIZE);
-  const hasFilter = Boolean(emailSet || idSet || search || status || nurtureStatus || batchKey || range !== "all" || (category !== "all" && category !== "nurture"));
-  const selectionSource = emailSet ? visibleJobs : (category === "nurture" ? nurtureJobs : taskJobs);
+  const hasFilter = Boolean(emailSet || idSet || search || status || nurtureStatus || promoFilter || usedFilter || batchKey || range !== "all" || (category !== "all" && category !== "nurture" && category !== "halfprice"));
+  const activeNurtureScope = category === "halfprice" ? halfPriceJobs : nurtureJobs;
+  const selectionSource = emailSet ? visibleJobs : (category === "halfprice" ? halfPriceJobs : category === "nurture" ? nurtureJobs : taskJobs);
+  const promoCounts = { any: 0, m1: 0, m2: 0, m3: 0, other: 0, none: 0, unknown: 0 };
+  for (const job of activeNurtureScope) {
+    const bucket = halfPricePromoBucket(job);
+    if (job.nurtureSubscription?.isHalfPrice) promoCounts.any += 1;
+    if (bucket === "1m") promoCounts.m1 += 1;
+    else if (bucket === "2m") promoCounts.m2 += 1;
+    else if (bucket === "3m") promoCounts.m3 += 1;
+    else if (bucket === "other") promoCounts.other += 1;
+    else if (bucket === "none") promoCounts.none += 1;
+    else promoCounts.unknown += 1;
+  }
 
   sendJson(res, 200, {
     serverFiltered: true,
@@ -1276,23 +1454,27 @@ async function sendJobsPage(res, requestedPage, options = {}) {
       failed: taskJobs.filter((job) => job.status === "failed").length,
     },
     nurtureStats: {
-      total: nurtureJobs.length,
-      alive: nurtureJobs.filter((job) => (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) === "alive").length,
-      expired: nurtureJobs.filter((job) => job.nurtureStatus === "expired").length,
-      relogin: nurtureJobs.filter((job) => job.nurtureStatus === "relogin").length,
-      stopped: nurtureJobs.filter((job) => job.nurtureStatus === "stopped").length,
-      pending: nurtureJobs.filter((job) => !job.sessionReady && job.nurtureStatus !== "expired" && job.nurtureStatus !== "relogin" && job.nurtureStatus !== "stopped").length,
-      error: nurtureJobs.filter((job) => job.nurtureStatus === "error").length,
+      total: activeNurtureScope.length,
+      alive: activeNurtureScope.filter((job) => (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) === "alive").length,
+      expired: activeNurtureScope.filter((job) => job.nurtureStatus === "expired").length,
+      relogin: activeNurtureScope.filter((job) => job.nurtureStatus === "relogin").length,
+      stopped: activeNurtureScope.filter((job) => job.nurtureStatus === "stopped").length,
+      pending: activeNurtureScope.filter((job) => !job.sessionReady && job.nurtureStatus !== "expired" && job.nurtureStatus !== "relogin" && job.nurtureStatus !== "stopped").length,
+      error: activeNurtureScope.filter((job) => job.nurtureStatus === "error").length,
+      halfPriceEligible: promoCounts.any,
+      used: activeNurtureScope.filter((job) => job.halfPriceUsed === true).length,
+      unused: activeNurtureScope.filter((job) => !job.halfPriceUsed).length,
+      promoCounts,
     },
-    categories: { all: taskJobs.length, pool: poolCount, local: taskJobs.length - poolCount, nurture: nurtureJobs.length },
+    categories: { all: taskJobs.length, pool: poolCount, local: taskJobs.length - poolCount, nurture: nurtureJobs.length, halfPrice: halfPriceJobs.length },
     quickCounts: {
       all: scopeJobs.length,
       unexported: scopeJobs.filter((job) => !isJobExported(job)).length,
       alive: scopeJobs.filter((job) => isJobAlive(job, blockedSet)).length,
       dead: scopeJobs.filter((job) => isJobDead(job, blockedSet)).length,
     },
-    nurtureTags: computeNurtureTagSummary(nurtureJobs),
-    batchGroups: computeRecentBatchGroups(category === "nurture" ? nurtureJobs : taskJobs),
+    nurtureTags: computeNurtureTagSummary(activeNurtureScope),
+    batchGroups: computeRecentBatchGroups(category === "halfprice" ? halfPriceJobs : category === "nurture" ? nurtureJobs : taskJobs),
     blocked: { count: blockedJobIds.length, jobIds: blockedJobIds },
   });
 }
@@ -1386,6 +1568,12 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     lastOperationAt: createdAt,
     lastOperationType: options.nurture ? "nurture" : options.sessionOnly ? "session_only" : "initial_authorization",
     nurture: options.nurture === true,
+    halfPriceMode: options.halfPriceMode === true,
+    autoChangeEmail: options.halfPriceMode === true && options.autoChangeEmail !== false,
+    halfPriceUsed: false,
+    halfPriceUsedAt: null,
+    shareToken: null,
+    shareCreatedAt: null,
     nurtureTags: options.nurture === true ? normalizeNurtureTags(options.nurtureTags) : [],
     nurtureStatus: options.nurture === true ? "pending" : null,
     nurtureLastKeepaliveAt: null,
@@ -1626,7 +1814,7 @@ function launchJob(job, options = {}) {
         job.sessionPath,
         "--checkpoint",
         job.checkpointPath,
-        ...(job.clearOtherSessions && !job.otherSessionsCleared ? ["--clear-other-sessions"] : []),
+        ...(job.clearOtherSessions && !job.otherSessionsCleared && !(job.halfPriceMode && job.autoChangeEmail && !job.emailRenamedFrom) ? ["--clear-other-sessions"] : []),
         "--verbose",
       ]
       : [
@@ -1744,7 +1932,7 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
       touch(job);
       await saveJobMetadata(job);
       if (job.nurture) {
-        void sessionKeepalive.refreshSubscription(job).catch(() => {});
+        void runPostSessionLoginChecks(job).catch(() => {});
       }
       scheduleQueuedJobs();
       return;
@@ -1807,6 +1995,60 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
   }
   await finishSub2ApiAutoRepairFailure(job);
   scheduleQueuedJobs();
+}
+
+async function runPostSessionLoginChecks(job) {
+  if (!job || job.deleted || !job.nurture || !job.sessionReady) return;
+  const outcome = await sessionKeepalive.refreshSubscription(job);
+  if (job.deleted) return;
+  const sub = job.nurtureSubscription;
+  if (sub?.isHalfPrice) {
+    job.nurtureTags = normalizeNurtureTags([
+      ...(job.nurtureTags || []).filter((tag) => tag !== "无半价"),
+      "半价资格",
+    ]);
+  } else if (outcome.ok && job.halfPriceMode) {
+    job.nurtureTags = normalizeNurtureTags([
+      ...(job.nurtureTags || []).filter((tag) => tag !== "半价资格"),
+      "无半价",
+    ]);
+    job.prompt = "已查验：当前账号无半价资格，未执行换绑";
+    touch(job);
+    await saveJobMetadata(job);
+    return;
+  }
+
+  if (job.halfPriceMode && sub?.isHalfPrice) {
+    const promoLabel = sub.eligiblePromo?.label || "50% off";
+    if (job.autoChangeEmail && !job.emailRenamedFrom) {
+      appendJobLog(job, `[halfprice] 已确认半价资格（${promoLabel}），正在自动从邮箱池换绑邮箱。\n`);
+      job.prompt = `已确认半价资格（${promoLabel}），正在自动从邮箱池换绑邮箱`;
+      touch(job);
+      await saveJobMetadata(job);
+      try {
+        await withEmailJobLock(job.email, () => startEmailChange(job, { usePool: true }));
+      } catch (error) {
+        job.emailChangeError = `已确认半价资格，但自动换绑未启动：${error?.message || "请检查邮箱池后手动换绑"}`;
+        job.prompt = "已确认半价资格，请检查邮箱池后手动换绑";
+        touch(job);
+        await saveJobMetadata(job);
+      }
+      return;
+    }
+    if (!job.autoChangeEmail && job.clearOtherSessions && !job.otherSessionsCleared) {
+      appendJobLog(job, `[halfprice] 已确认半价资格（${promoLabel}），正在清空其他会话并进入保活模式。\n`);
+      job.attempt += 1;
+      job.parserTail = "";
+      recordJobOperation(job, "session_only");
+      enqueueJob(job, "session_only", "已确认半价资格，正在清空其他会话并建立干净会话");
+      return;
+    }
+    if (job.otherSessionsCleared) {
+      job.prompt = `半价资格已确认（${promoLabel}），已清空其他会话并进入 1 小时保活`;
+    }
+  }
+  touch(job);
+  await saveJobMetadata(job);
 }
 
 function handleChildCloseFailure(job, mode, runId, error) {
@@ -4874,6 +5116,12 @@ function publicJob(job) {
     lastError: job.lastError,
     canDownload: Boolean(job.resultSaved),
     nurture: Boolean(job.nurture),
+    halfPriceMode: Boolean(job.halfPriceMode),
+    autoChangeEmail: Boolean(job.autoChangeEmail),
+    halfPriceUsed: Boolean(job.halfPriceUsed),
+    halfPriceUsedAt: job.halfPriceUsedAt || null,
+    hasShareToken: Boolean(job.shareToken),
+    shareToken: job.shareToken || null,
     nurtureTags: Array.isArray(job.nurtureTags) ? job.nurtureTags : [],
     nurtureStatus: job.nurture ? (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) : null,
     nurtureLastKeepaliveAt: job.nurtureLastKeepaliveAt || null,
@@ -4948,6 +5196,12 @@ function publicSelectionJob(job) {
     email: job.email,
     status: job.status,
     nurture: Boolean(job.nurture),
+    halfPriceMode: Boolean(job.halfPriceMode),
+    autoChangeEmail: Boolean(job.autoChangeEmail),
+    halfPriceUsed: Boolean(job.halfPriceUsed),
+    halfPriceUsedAt: job.halfPriceUsedAt || null,
+    hasShareToken: Boolean(job.shareToken),
+    shareToken: job.shareToken || null,
     nurtureTags: Array.isArray(job.nurtureTags) ? job.nurtureTags : [],
     nurtureStatus: job.nurture ? (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) : null,
     exported: isJobExported(job),
@@ -5286,6 +5540,12 @@ async function syncCompletedOutputs(force = false) {
             parserTail: "",
             resultSaved: Boolean(metadata.result_saved && (await fileExists(outputPath))),
             nurture: metadata.nurture === true,
+            halfPriceMode: metadata.half_price_mode === true,
+            autoChangeEmail: metadata.auto_change_email === true,
+            halfPriceUsed: metadata.half_price_used === true,
+            halfPriceUsedAt: metadata.half_price_used_at || null,
+            shareToken: typeof metadata.share_token === "string" && /^[A-Za-z0-9_-]{32,64}$/.test(metadata.share_token) ? metadata.share_token : null,
+            shareCreatedAt: metadata.share_created_at || null,
             nurtureTags: metadata.nurture === true ? normalizeNurtureTags(metadata.nurture_tags) : [],
             nurtureStatus: metadata.nurture === true ? (metadata.nurture_status || "alive") : null,
             nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || restoredAt,
@@ -6513,6 +6773,12 @@ async function saveJobMetadata(job) {
         last_error: job.lastError || null,
         result_saved: Boolean(job.resultSaved),
         nurture: Boolean(job.nurture),
+        half_price_mode: Boolean(job.halfPriceMode),
+        auto_change_email: Boolean(job.autoChangeEmail),
+        half_price_used: Boolean(job.halfPriceUsed),
+        half_price_used_at: job.halfPriceUsedAt || null,
+        share_token: job.shareToken || null,
+        share_created_at: job.shareCreatedAt || null,
         nurture_tags: Array.isArray(job.nurtureTags) ? job.nurtureTags : [],
         nurture_status: job.nurture ? (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) : null,
         nurture_last_keepalive_at: job.nurtureLastKeepaliveAt || null,

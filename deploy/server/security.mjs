@@ -9,7 +9,7 @@ if (key.length !== 32) throw new Error("Credential encryption key must contain 3
 const credentialRoot = process.env.CREDENTIAL_ROOT || "/data/credentials";
 
 export async function serveStatic(req, res, pathname) {
-  const relative = ["/", "/login"].includes(pathname) ? "index.html" : pathname.slice(1);
+  const relative = ["/", "/login"].includes(pathname) || /^\/gift\/[A-Za-z0-9_-]{32,64}$/.test(pathname) ? "index.html" : pathname.slice(1);
   const allowedAsset = relative === "favicon.svg" || /^assets\/[a-zA-Z0-9_.-]+\.(js|css|svg|png|woff2?)$/.test(relative);
   if (!["GET", "HEAD"].includes(req.method) || (relative !== "index.html" && !allowedAsset)) {
     res.writeHead(404);
