@@ -3842,9 +3842,19 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
           <div className="row-error"><CircleAlert size={13} aria-hidden="true" /><span>添加密码：{extractResponseMessage(job.passwordAddError)}</span></div>
         )}
         {job.emailChangeError && !isRunning && !isQueued && (
-          <div className="row-error" role={job.status === "change_email_otp" ? "alert" : undefined}><CircleAlert size={13} aria-hidden="true" /><span>换绑邮箱：{extractResponseMessage(job.emailChangeError)}</span></div>
+          /HTTP 403|begin_forbidden/i.test(String(job.emailChangeError)) ? (
+            <div className="row-soft-hint" role="status" title={extractResponseMessage(job.emailChangeError)}>
+              <span>换绑冷却中（OpenAI 403 风控限制，建议满 25 小时后重试）</span>
+              {job.emailChangeReviewAt && <EmailChangeWait key={job.emailChangeReviewAt} until={job.emailChangeReviewAt} />}
+            </div>
+          ) : (
+            <>
+              <div className="row-error" role={job.status === "change_email_otp" ? "alert" : undefined}><CircleAlert size={13} aria-hidden="true" /><span>换绑邮箱：{extractResponseMessage(job.emailChangeError)}</span></div>
+              {job.emailChangeReviewAt && <EmailChangeWait key={job.emailChangeReviewAt} until={job.emailChangeReviewAt} />}
+            </>
+          )
         )}
-        {job.emailChangeReviewAt && <EmailChangeWait key={job.emailChangeReviewAt} until={job.emailChangeReviewAt} />}
+        {!job.emailChangeError && job.emailChangeReviewAt && <EmailChangeWait key={job.emailChangeReviewAt} until={job.emailChangeReviewAt} />}
         {job.pendingNewEmail && <div className="phone-target"><Mail size={13} />正在换绑到：<strong>{job.pendingNewEmail}</strong></div>}
         {job.mailApiError && job.status === "email_otp" && <div className="mail-error"><CircleAlert size={13} aria-hidden="true" /><span>{job.mailApiError}</span></div>}
         {job.currentPhone && ["working", "phone", "phone_otp"].includes(job.status) && (
