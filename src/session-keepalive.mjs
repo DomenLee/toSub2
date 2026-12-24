@@ -102,8 +102,14 @@ export function parseSubscriptionSnapshot(checkJson, subJson = null, checkedAt =
   };
 }
 
+function isPermanentBanText(value) {
+  return /(?:account|user)_(?:deactivated|deleted|suspended|disabled)|(?:your|this) account (?:has been|is) (?:deleted|deactivated|suspended|disabled)|account has been (?:deleted|deactivated|suspended|disabled)|deleted or deactivated/i.test(String(value || ""));
+}
+
 async function fetchSubscriptionWithTransport(transport, { accessToken, cookieHeader, identity, now = Date.now }) {
-  if (!accessToken) return null;
+  if (!accessToken) {
+    return { subscription: null, expired: true, banned: false, status: 401, error: "会话缺少有效访问令牌，需要重新登录" };
+  }
   const headers = {
     accept: "application/json",
     "accept-language": identity.acceptLanguage,
@@ -119,10 +125,36 @@ async function fetchSubscriptionWithTransport(transport, { accessToken, cookieHe
       retryProxyConnection: false,
       headers,
     });
-    if (!checkRes.ok) return null;
-    const checkJson = JSON.parse(await checkRes.text() || "null");
-    if (!checkJson || typeof checkJson !== "object") return null;
-    const { accountId } = pickPrimaryAccountEntry(checkJson);
+    const checkText = await checkRes.text();
+    if (checkRes.status === 401) {
+      let errJson = null;
+      try { errJson = JSON.parse(checkText || "null"); } catch {}
+      const code = String(errJson?.error?.code || errJson?.code || "").trim();
+      const detail = `${code} ${errJson?.error?.message || errJson?.detail || checkText}`;
+      const banned = isPermanentBanText(detail);
+      return {
+        subscription: null,
+        expired: true,
+        banned,
+        status: 401,
+        error: banned
+          ? "账号已被封禁或停用"
+          : (code ? `会话令牌已失效（${code}）` : "会话令牌已失效（HTTP 401）"),
+      };
+    }
+    if (checkRes.status === 403) {
+      if (isPermanentBanText(checkText)) {
+        return { subscription: null, expired: true, banned: true, status: 403, error: "账号已被封禁或停用" };
+      }
+      return { subscription: null, expired: false, banned: false, status: 403, error: null };
+    }
+    if (!checkRes.ok) return { subscription: null, expired: false, banned: false, status: checkRes.status, error: null };
+    const checkJson = JSON.parse(checkText || "null");
+    if (!checkJson || typeof checkJson !== "object") return { subscription: null, expired: false, banned: false, status: checkRes.status, error: null };
+    const { accountId, entry } = pickPrimaryAccountEntry(checkJson);
+    if (entry?.account?.is_deactivated === true) {
+      return { subscription: null, expired: true, banned: true, status: 200, error: "账号已被封禁或停用" };
+    }
     let subJson = null;
     if (accountId) {
       try {
@@ -137,9 +169,15 @@ async function fetchSubscriptionWithTransport(transport, { accessToken, cookieHe
         }
       } catch {}
     }
-    return parseSubscriptionSnapshot(checkJson, subJson, new Date(now()).toISOString());
+    return {
+      subscription: parseSubscriptionSnapshot(checkJson, subJson, new Date(now()).toISOString()),
+      expired: false,
+      banned: false,
+      status: 200,
+      error: null,
+    };
   } catch {
-    return null;
+    return { subscription: null, expired: false, banned: false, status: 0, error: null };
   }
 }
 
@@ -275,12 +313,23 @@ export async function probeChatgptSession({
     }
 
     const accessToken = typeof payload?.accessToken === "string" ? payload.accessToken.trim() : "";
-    const subscription = await fetchSubscriptionWithTransport(transport, {
+    const subCheck = await fetchSubscriptionWithTransport(transport, {
       accessToken,
       cookieHeader,
       identity,
       now,
     });
+    if (subCheck.expired) {
+      return {
+        ok: false,
+        expired: true,
+        banned: Boolean(subCheck.banned),
+        retryable: false,
+        status: subCheck.status || 401,
+        error: subCheck.error || "会话令牌已失效，需要重新登录",
+      };
+    }
+    const subscription = subCheck.subscription;
 
     let exitInfo = null;
     if (effectiveProxy) {
@@ -577,7 +626,7 @@ export function createSessionKeepalive({
           await saveJobMetadata(job);
           return { ok: false, status: "stopped", reason: "已导出账号当前会话已失效，已停止保活" };
         }
-        if (canAutoRelogin(job, { manual })) {
+        if (!result.banned && canAutoRelogin(job, { manual })) {
           job.nurtureStatus = "relogin";
           job.nurtureLastAutoReloginAt = timestamp;
           job.nurtureNextKeepaliveAt = null;

@@ -286,6 +286,63 @@ try {
   assert.equal(parsedHalfPrice.eligiblePromo.discountPercent, 50);
   assert.equal(parsedHalfPrice.eligiblePromo.durationPeriods, 1);
 
+  // 7. token_revoked triggers auto-relogin; explicit ban skips auto-relogin
+  const revokedJob = {
+    id: "job-revoked",
+    email: "revoked@example.com",
+    status: "completed",
+    nurture: true,
+    sessionOnly: true,
+    sessionReady: true,
+    sessionPath: path.join(tmpDir, "revoked-session.json"),
+    password: "pass",
+    totpSecret: "JBSWY3DPEHPK3PXP",
+    hasPasswordCredential: true,
+    hasTotpCredential: true,
+    nurtureStatus: "alive",
+    nurtureKeepaliveCount: 1,
+    nurtureLastAutoReloginAt: null,
+  };
+  await fs.writeFile(revokedJob.sessionPath, JSON.stringify({ version: 1, email: revokedJob.email, cookies: [{ name: "a", value: "b", domain: "chatgpt.com" }] }));
+  let revokedRelogins = 0;
+  const revokedKa = createSessionKeepalive({
+    jobs: new Map([[revokedJob.id, revokedJob]]),
+    now: () => clock,
+    probeSession: async () => ({ ok: false, expired: true, banned: false, retryable: false, status: 401, error: "会话令牌已失效（token_revoked）" }),
+    reloginJob: async () => { revokedRelogins += 1; },
+    saveJobMetadata: async () => {},
+    appendJobLog: () => {},
+    touch: () => {},
+  });
+  const revokedRes = await revokedKa.trigger(revokedJob);
+  assert.equal(revokedRes.reloginStarted, true);
+  assert.equal(revokedRelogins, 1);
+  assert.equal(revokedJob.nurtureStatus, "relogin");
+  await revokedKa.stop();
+
+  const bannedJob = {
+    ...revokedJob,
+    id: "job-banned",
+    email: "banned@example.com",
+    nurtureStatus: "alive",
+    nurtureLastAutoReloginAt: null,
+  };
+  let bannedRelogins = 0;
+  const bannedKa = createSessionKeepalive({
+    jobs: new Map([[bannedJob.id, bannedJob]]),
+    now: () => clock,
+    probeSession: async () => ({ ok: false, expired: true, banned: true, retryable: false, status: 401, error: "账号已被封禁或停用" }),
+    reloginJob: async () => { bannedRelogins += 1; },
+    saveJobMetadata: async () => {},
+    appendJobLog: () => {},
+    touch: () => {},
+  });
+  const bannedRes = await bannedKa.trigger(bannedJob);
+  assert.equal(bannedRes.status, "expired");
+  assert.equal(bannedRelogins, 0);
+  assert.equal(bannedJob.nurtureStatus, "expired");
+  await bannedKa.stop();
+
   await keepalive.stop();
   console.log("PASS: session keepalive 1h schedule, exported-stop, subscription snapshot, same-region 711Proxy fallback, custom-proxy isolation and 24h auto-relogin guard");
 } finally {
