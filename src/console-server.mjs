@@ -354,7 +354,7 @@ function getConsoleUrls(host, port) {
   ];
 }
 
-const GIFT_MAIL_TIMEOUT_MS = 45_000;
+const GIFT_MAIL_TIMEOUT_MS = 15_000;
 const GIFT_MAIL_CACHE_TTL_MS = 8_000;
 const giftMailInFlight = new Map();
 const giftMailCache = new Map();
@@ -366,38 +366,22 @@ async function fetchGiftMailUpstream(mailApiUrl, mailRequestBody) {
     "user-agent": "Mozilla/5.0 ChatGPT-Onboarding-Console/1.0",
     ...(hasBody ? { "content-type": "application/json" } : {}),
   };
-  let lastError = null;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const upstream = await fetch(mailApiUrl, {
-        method: hasBody ? "POST" : "GET",
-        headers,
-        body: hasBody ? mailRequestBody : undefined,
-        redirect: "follow",
-        signal: AbortSignal.timeout(GIFT_MAIL_TIMEOUT_MS),
-      });
-      const raw = (await upstream.text()).slice(0, 200_000);
-      if (upstream.ok) {
-        return { ok: true, contentType: upstream.headers.get("content-type") || "", raw };
-      }
-      lastError = `邮箱服务暂时繁忙（HTTP ${upstream.status}），请稍后点击「刷新邮件」重试`;
-      if (upstream.status >= 500 && attempt === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        continue;
-      }
-      return { ok: false, status: 502, error: lastError };
-    } catch (err) {
-      lastError = err?.name === "TimeoutError"
-        ? "邮箱服务响应较慢（请求超时），请稍后点击「刷新邮件」重试"
-        : "暂时无法连接邮箱服务，请稍后重试";
-      if (attempt === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        continue;
-      }
-      return { ok: false, status: 502, error: lastError };
+  try {
+    const upstream = await fetch(mailApiUrl, {
+      method: hasBody ? "POST" : "GET",
+      headers,
+      body: hasBody ? mailRequestBody : undefined,
+      redirect: "follow",
+      signal: AbortSignal.timeout(GIFT_MAIL_TIMEOUT_MS),
+    });
+    const raw = (await upstream.text()).slice(0, 200_000);
+    if (upstream.ok) {
+      return { ok: true, contentType: upstream.headers.get("content-type") || "", raw };
     }
+    return { ok: false, error: "该临时邮箱已失效" };
+  } catch {
+    return { ok: false, error: "该临时邮箱已失效" };
   }
-  return { ok: false, status: 502, error: lastError || "获取邮件失败，请稍后重试" };
 }
 
 async function handleApi(req, res, requestUrl) {
@@ -471,7 +455,7 @@ async function handleApi(req, res, requestUrl) {
       }
       const result = await pending;
       if (!result.ok) {
-        sendJson(res, result.status || 502, { error: result.error }, { "cache-control": "no-store" });
+        sendJson(res, 200, { ok: false, expired: true, error: result.error || "该临时邮箱已失效" }, { "cache-control": "no-store" });
         return;
       }
       const payload = { ok: true, contentType: result.contentType, raw: result.raw };

@@ -239,8 +239,9 @@ export default function GiftCardPage({ token }) {
         headers: { accept: "application/json" },
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.error || `邮箱服务暂时不可用（HTTP ${response.status}），请稍后重试`);
+      if (!response.ok || data.ok === false) {
+        if (data.expired) setAutoRefreshMail(false);
+        throw new Error(data.error || "该临时邮箱已失效");
       }
       const parsed = data.empty ? { empty: true, code: "", items: [] } : parseLatestMailPayload(data.raw || "");
       setMailState({
@@ -255,7 +256,7 @@ export default function GiftCardPage({ token }) {
         ...prev,
         loading: false,
         corsBlocked: false,
-        error: prev.items.length ? "" : (err?.message || "获取最新邮件失败，请稍后点击「刷新邮件」重试"),
+        error: prev.items.length ? "" : (err?.message || "该临时邮箱已失效"),
       }));
     } finally {
       mailInFlightRef.current = false;
