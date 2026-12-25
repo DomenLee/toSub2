@@ -33,72 +33,79 @@ input.on("line", () => {});
 
   await start();
 
-  // 1. Pool-only tasks with idle non-pool: 3 base + 1 borrowed = 4 active, 1 queued
-  const poolBatch = await createBatch([1, 2, 3, 4, 5].map((n) => `pool-${n}@example.invalid----pw----${mailApiUrl}`));
-  assert.equal(poolBatch.length, 5);
+  // 1. Tasks-only with idle nurture & halfprice: 3 base + 2 borrowed = 5 active, 1 queued
+  const tasksBatch = await createBatch([1, 2, 3, 4, 5, 6].map((n) => `task-${n}@example.invalid----pw----${mailApiUrl}`));
+  assert.equal(tasksBatch.length, 6);
   await waitFor(async () => {
-    const snap = await page();
-    return snap.stats.active === 4 && snap.stats.queued === 1;
+    const snap = await page("all");
+    return snap.stats.active === 5 && snap.stats.queued === 1;
   });
-  let snap = await page();
-  assert.equal(snap.stats.active, 4, "pool lane must borrow 1 slot when non-pool is idle");
+  let snap = await page("all");
+  assert.equal(snap.stats.active, 5, "tasks lane must borrow 2 slots when nurture and halfprice are idle");
   assert.equal(snap.stats.queued, 1);
-  const queuedPool = snap.jobs.find((job) => job.status === "queued");
-  assert.equal(queuedPool.queuePosition, 1);
+  const queuedTask = snap.jobs.find((job) => job.status === "queued");
+  assert.equal(queuedTask.queuePosition, 1);
 
-  // 2. Non-pool tasks arrive while pool holds 1 borrowed slot: non-pool starts 2 immediately (total 6 active)
-  const nonPoolBatch = await createBatch(
-    [1, 2, 3].map((n) => `local-${n}@example.invalid----pw----${mailApiUrl}`),
-    { skipPool: true },
+  // 2. Nurture tasks arrive while tasks holds 2 borrowed slots and halfprice is idle:
+  //    nurture gets 3 immediately (base 3 - 2 borrowed + 2 idle from halfprice = 3), 1 queued
+  const nurtureBatch = await createBatch(
+    [1, 2, 3, 4].map((n) => `nurture-${n}@example.invalid----pw----${mailApiUrl}`),
+    { nurture: true, skipPool: true, sessionOnly: true },
   );
-  const sessionOnlyBatch = await createBatch(
-    [`session-1@example.invalid----pw----${mailApiUrl}`],
-    { sessionOnly: true },
+  assert.equal(nurtureBatch.length, 4);
+  await waitFor(async () => {
+    const nSnap = await page("nurture");
+    return nSnap.jobs.filter((j) => j.status !== "queued" && j.status !== "canceled").length === 3
+      && nSnap.jobs.filter((j) => j.status === "queued").length === 1;
+  });
+  const nurtureQueued = (await page("nurture")).jobs.filter((j) => j.status === "queued");
+  assert.equal(nurtureQueued.length, 1);
+  assert.equal(nurtureQueued[0].queuePosition, 1, "nurture queue position must be independent of tasks queue");
+
+  // 3. Halfprice tasks arrive while tasks=5 and nurture=3 (total 8 active, global cap 10):
+  //    halfprice immediately starts 2 (global remaining 10 - 8 = 2), 3 queued
+  const hpBatch = await createBatch(
+    [1, 2, 3, 4, 5].map((n) => `hp-${n}@example.invalid----pw----${mailApiUrl}`),
+    { nurture: true, halfPriceMode: true, halfPriceCheckOnly: true, skipPool: true, sessionOnly: true },
   );
-  const allNonPool = [...nonPoolBatch, ...sessionOnlyBatch];
-  assert.equal(allNonPool.length, 4);
-
+  assert.equal(hpBatch.length, 5);
   await waitFor(async () => {
-    const current = await page();
-    return current.stats.active === 6 && current.stats.queued === 3;
-  });
-  snap = await page();
-  const activePoolJobs = snap.jobs.filter((job) => !job.skipPool && !job.sessionOnly && job.status !== "queued");
-  const activeNonPoolJobs = snap.jobs.filter((job) => (job.skipPool || job.sessionOnly) && job.status !== "queued");
-  const queuedNonPoolJobs = snap.jobs.filter((job) => (job.skipPool || job.sessionOnly) && job.status === "queued");
-  assert.equal(activePoolJobs.length, 4);
-  assert.equal(activeNonPoolJobs.length, 2, "non-pool must get 2 slots while pool still holds 1 borrowed slot");
-  assert.equal(queuedNonPoolJobs.length, 2);
-  assert.deepEqual(queuedNonPoolJobs.map((job) => job.queuePosition).sort((a, b) => a - b), [1, 2], "non-pool queue positions must be independent of pool queue");
-
-  // 3. Cancel 1 active pool job -> pool drops 4 -> 3 (cannot borrow), returned slot goes to non-pool (3 + 3 = 6)
-  await cancel(activePoolJobs[0].id);
-  await waitFor(async () => {
-    const current = await page();
-    const curPoolActive = current.jobs.filter((job) => !job.skipPool && !job.sessionOnly && job.status !== "queued" && job.status !== "canceled");
-    const curNonPoolActive = current.jobs.filter((job) => (job.skipPool || job.sessionOnly) && job.status !== "queued" && job.status !== "canceled");
-    return curPoolActive.length === 3 && curNonPoolActive.length === 3;
+    const hSnap = await page("halfprice");
+    return hSnap.jobs.filter((j) => j.status !== "queued" && j.status !== "canceled").length === 2
+      && hSnap.jobs.filter((j) => j.status === "queued").length === 3;
   });
 
-  // 4. Cancel all remaining pool jobs -> non-pool immediately borrows 1 slot and reaches 4 active
-  snap = await page();
-  for (const job of snap.jobs.filter((item) => !item.skipPool && !item.sessionOnly && item.status !== "canceled")) {
-    await cancel(job.id);
-  }
+  // 4. Cancel 2 active tasks jobs -> tasks drops 5 -> 3 (returned 2 borrowed slots go to halfprice -> 4 active)
+  const activeTaskJobs = (await page("all")).jobs.filter((j) => j.status !== "queued" && j.status !== "canceled");
+  await cancel(activeTaskJobs[0].id);
+  await cancel(activeTaskJobs[1].id);
   await waitFor(async () => {
-    const current = await page();
-    const curNonPoolActive = current.jobs.filter((job) => (job.skipPool || job.sessionOnly) && job.status !== "queued" && job.status !== "canceled");
-    return current.stats.active === 4 && current.stats.queued === 0 && curNonPoolActive.length === 4;
+    const tActive = (await page("all")).jobs.filter((j) => j.status !== "queued" && j.status !== "canceled").length;
+    const hActive = (await page("halfprice")).jobs.filter((j) => j.status !== "queued" && j.status !== "canceled").length;
+    return tActive === 3 && hActive === 4;
   });
 
-  // 5. While non-pool has 4 active, adding a 5th non-pool job stays queued (max 1 borrowed slot)
-  const fifthNonPool = await createBatch([`local-5@example.invalid----pw----${mailApiUrl}`], { skipPool: true });
-  assert.equal(fifthNonPool[0].status, "queued");
-  snap = await page();
-  assert.equal(snap.stats.active, 4, "non-pool must not borrow more than 1 slot from idle pool");
-  assert.equal(snap.stats.queued, 1);
+  // 5. Cancel all tasks & nurture jobs -> halfprice borrows +2 idle slots and reaches 5 active (all 5 running)
+  for (const job of (await page("all")).jobs.filter((j) => j.status !== "canceled")) await cancel(job.id);
+  for (const job of (await page("nurture")).jobs.filter((j) => j.status !== "canceled")) await cancel(job.id);
+  await waitFor(async () => {
+    const hSnap = await page("halfprice");
+    return hSnap.jobs.filter((j) => j.status !== "queued" && j.status !== "canceled").length === 5
+      && hSnap.jobs.filter((j) => j.status === "queued").length === 0;
+  });
 
-  console.log("PASS: console server separates pool/non-pool concurrency (3 each + 1 idle borrow) end-to-end");
+  // 6. Add 2 more halfprice jobs -> 6th starts (4 + 2 borrow = 6), 7th stays queued
+  await createBatch(
+    [6, 7].map((n) => `hp-${n}@example.invalid----pw----${mailApiUrl}`),
+    { nurture: true, halfPriceMode: true, halfPriceCheckOnly: true, skipPool: true, sessionOnly: true },
+  );
+  await waitFor(async () => {
+    const hSnap = await page("halfprice");
+    return hSnap.jobs.filter((j) => j.status !== "queued" && j.status !== "canceled").length === 6
+      && hSnap.jobs.filter((j) => j.status === "queued").length === 1;
+  });
+
+  console.log("PASS: console server separates tasks/nurture/halfprice concurrency (3/3/4 + 2 idle borrow) end-to-end");
 } catch (error) {
   error.message += `\nConsole output:\n${logs}`;
   throw error;
@@ -165,8 +172,9 @@ async function cancel(id) {
   assert.equal(response.status, 200, await response.clone().text());
 }
 
-async function page() {
-  const response = await fetch(`${baseUrl}/api/jobs?page=1`, { headers });
+async function page(category = "all") {
+  const query = category && category !== "all" ? `&category=${encodeURIComponent(category)}` : "";
+  const response = await fetch(`${baseUrl}/api/jobs?page=1${query}`, { headers });
   assert.equal(response.status, 200);
   return response.json();
 }
