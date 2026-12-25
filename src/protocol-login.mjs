@@ -472,6 +472,7 @@ async function run() {
               rl,
               deviceId: web?.deviceId || client.jar.value("oai-did", `${chatgptBase}/`) || crypto.randomUUID(),
               resultPath,
+              rotate: Boolean(args.rotateTotp),
             });
           } catch (error) {
             if (!isExpiredCheckpointError(error)) throw error;
@@ -496,6 +497,7 @@ async function run() {
             rl,
             deviceId: web.deviceId,
             resultPath,
+            rotate: Boolean(args.rotateTotp),
           });
         }
         console.log(
@@ -1018,8 +1020,8 @@ function isNewPasswordPage(value) {
   }
 }
 
-async function setupChatgptTotp(client, { chatgptBase, email, rl, deviceId, resultPath }) {
-  console.log("[2/3] Check current 2FA status");
+async function setupChatgptTotp(client, { chatgptBase, email, rl, deviceId, resultPath, rotate = false }) {
+  console.log(rotate ? "[2/3] Check and replace current 2FA" : "[2/3] Check current 2FA status");
   const enablePage = await client.follow(`${chatgptBase}/?action=enable&factor=totp`, {
     referer: `${chatgptBase}/`,
   });
@@ -1034,9 +1036,30 @@ async function setupChatgptTotp(client, { chatgptBase, email, rl, deviceId, resu
     referer: `${chatgptBase}/`,
   });
   if (hasEnabledTotp(currentInfo)) {
-    await writePrivateJson(resultPath, { version: 1, already_enabled: true, email });
-    console.log("[2fa-already-enabled] This account already has TOTP 2FA enabled.");
-    return;
+    if (!rotate) {
+      await writePrivateJson(resultPath, { version: 1, already_enabled: true, email });
+      console.log("[2fa-already-enabled] This account already has TOTP 2FA enabled.");
+      return;
+    }
+    const existingFactors = (Array.isArray(currentInfo?.factors?.totp) ? currentInfo.factors.totp : [])
+      .filter((factor) => factor && typeof factor.id === "string" && factor.id.trim());
+    if (!existingFactors.length) {
+      throw new Error("TOTP_ROTATE_FACTOR_MISSING: Existing TOTP factor ID not found");
+    }
+    console.log(`[2fa-rotate] Disabling ${existingFactors.length} existing TOTP factor(s) before enrolling a new 2FA key.`);
+    for (const factor of existingFactors) {
+      await client.getJson(
+        "POST",
+        `${chatgptBase}/backend-api/accounts/mfa/user/disable_in_house`,
+        {
+          headers: chatgptMfaHeaders({ chatgptBase, accessToken, deviceId }, "/backend-api/accounts/mfa/user/disable_in_house"),
+          origin: chatgptBase,
+          referer: `${chatgptBase}/`,
+          json: { factor_id: factor.id },
+        },
+      );
+    }
+    console.log("[2fa-rotate] Previous TOTP 2FA disabled; enrolling a new 2FA key.");
   }
 
   const { data: enrollment } = await client.getJson(
@@ -2724,6 +2747,7 @@ function parseArgs(argv) {
     else if (item === "--web-only") args.webOnly = true;
     else if (item === "--clear-other-sessions") args.clearOtherSessions = true;
     else if (item === "--setup-totp") args.setupTotp = true;
+    else if (item === "--rotate-totp") { args.setupTotp = true; args.rotateTotp = true; }
     else if (item === "--add-password") args.addPassword = true;
     else if (item === "--change-email") args.changeEmail = true;
     else if (item.startsWith("--email-change-session-in=")) args.emailChangeSessionIn = item.slice("--email-change-session-in=".length);

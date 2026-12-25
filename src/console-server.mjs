@@ -914,6 +914,17 @@ async function handleApi(req, res, requestUrl) {
     return;
   }
 
+  const quotaMatch = requestUrl.pathname.match(/^\/api\/jobs\/([^/]+)\/quota$/);
+  if (req.method === "POST" && quotaMatch) {
+    const job = jobs.get(quotaMatch[1]);
+    if (!job || job.deleted) throw httpError(404, "未找到该任务");
+    if (!job.sessionReady) throw httpError(409, "账号尚未完成网页登录，无法查询账号额度");
+    const outcome = await sessionKeepalive.fetchQuota(job);
+    if (!outcome.ok) throw httpError(502, outcome.error || "查询账号额度失败");
+    sendJson(res, 200, { email: job.email, quota: outcome.quota }, { "cache-control": "no-store" });
+    return;
+  }
+
   const credentialsMatch = requestUrl.pathname.match(/^\/api\/jobs\/([^/]+)\/credentials$/);
   if (req.method === "POST" && credentialsMatch) {
     const job = jobs.get(credentialsMatch[1]);
@@ -1273,7 +1284,7 @@ async function handleApi(req, res, requestUrl) {
     return;
   }
 
-  const match = /^\/api\/jobs\/([a-f0-9-]+)(?:\/(input|cancel|retry|regenerate|relogin|setup-2fa|add-password|change-email|logs|download|sms-number|sms-switch|luban-number))?$/.exec(requestUrl.pathname);
+  const match = /^\/api\/jobs\/([a-f0-9-]+)(?:\/(input|cancel|retry|regenerate|relogin|setup-2fa|rotate-2fa|add-password|change-email|logs|download|sms-number|sms-switch|luban-number))?$/.exec(requestUrl.pathname);
   if (!match) {
     sendJson(res, 404, { error: "Not found" });
     return;
@@ -1365,6 +1376,12 @@ async function handleApi(req, res, requestUrl) {
   if (req.method === "POST" && action === "setup-2fa") {
     const body = await readJson(req);
     await withEmailJobLock(job.email, () => startTotpSetup(job, body));
+    sendJson(res, 200, { job: publicJob(job) });
+    return;
+  }
+  if (req.method === "POST" && action === "rotate-2fa") {
+    const body = await readJson(req);
+    await withEmailJobLock(job.email, () => startTotpRotate(job, body));
     sendJson(res, 200, { job: publicJob(job) });
     return;
   }
@@ -1849,7 +1866,7 @@ function launchJob(job, options = {}) {
           PROTOCOL_SCRIPT,
           "--email",
           job.email,
-          "--setup-totp",
+          job.totpRotate ? "--rotate-totp" : "--setup-totp",
           "--totp-result",
           job.totpResultPath,
           ...(job.totpSetupResumesAuthorization ? ["--resume-checkpoint", job.checkpointPath] : []),
@@ -2459,6 +2476,7 @@ async function startTotpSetup(job, options = {}) {
   job.totpSetupError = null;
   job.totpSetupAttempt = (job.totpSetupAttempt || 0) + 1;
   job.totpSetupResumesAuthorization = resumeAuthorization;
+  job.totpRotate = false;
   job.proxyRiskRetryCount = 0;
   job.proxyConnectionFailureCount = 0;
   job.directTlsFallbackAttempted = false;
@@ -2476,6 +2494,48 @@ async function startTotpSetup(job, options = {}) {
   recordJobOperation(job, "setup_2fa");
   appendJobLog(job, `\n[2fa] 开始第 ${job.totpSetupAttempt} 次 2FA 设置，原授权文件保持不变。\n`);
   enqueueJob(job, "totp_setup", "正在重新验证账号并准备设置 2FA");
+}
+
+async function startTotpRotate(job, options = {}) {
+  if (!canRotateTotp(job)) {
+    throw httpError(409, "当前任务状态不支持在线更换 2FA");
+  }
+  await reloadMissingJobCredentials(job);
+  if (Object.hasOwn(options, "proxyUrl")) {
+    job.proxyUrl = normalizeProxyUrl(options.proxyUrl);
+    await saveStoredLoginCredentials(job.email, job);
+  }
+  stopMailPolling(job);
+  releaseSmsNumber(job, "idle");
+  job.queueRunId = null;
+  job.runId = crypto.randomUUID();
+  job.child?.kill("SIGTERM");
+  job.child = null;
+  job.currentPhone = null;
+  job.phoneError = null;
+  await removePrivateFile(job.totpResultPath);
+  job.totpSetupSecret = null;
+  job.totpSetupUri = null;
+  job.totpSetupError = null;
+  job.totpSetupAttempt = (job.totpSetupAttempt || 0) + 1;
+  job.totpSetupResumesAuthorization = false;
+  job.totpRotate = true;
+  job.proxyRiskRetryCount = 0;
+  job.proxyConnectionFailureCount = 0;
+  job.directTlsFallbackAttempted = false;
+  job.proxyRiskRestarting = false;
+  job.proxySessionAttemptIds.clear();
+  job.proxyAttemptParserTail = "";
+  job.lastError = null;
+  job.mailApiError = null;
+  job.smsError = null;
+  job.passwordAddError = null;
+  if (!job.emailChangeRemotePending && !job.pendingNewEmail) job.emailChangeError = null;
+  job.proxyRegionOverride = null;
+  job.parserTail = "";
+  recordJobOperation(job, "rotate_2fa");
+  appendJobLog(job, `\n[2fa-rotate] 开始第 ${job.totpSetupAttempt} 次在线更换 2FA（自动关闭旧 2FA 并绑定新密钥）。\n`);
+  enqueueJob(job, "totp_setup", "正在重新验证账号并准备更换 2FA");
 }
 
 async function startPasswordAdd(job, options = {}) {
@@ -2998,6 +3058,8 @@ async function loadTotpSetupResult(job) {
 
 async function finishTotpSetup(job, code, signal) {
   const resumeAuthorization = Boolean(job.totpSetupResumesAuthorization);
+  const wasRotate = Boolean(job.totpRotate);
+  job.totpRotate = false;
   let result = null;
   try {
     result = await loadTotpSetupResult(job);
@@ -3019,10 +3081,12 @@ async function finishTotpSetup(job, code, signal) {
     job.totpKnownEnabled = true;
     const persisted = await saveStoredLoginCredentials(job.email, job);
     job.prompt = activationSucceeded && code !== 0
-      ? "2FA 已激活并保存，但最终状态确认未完成"
+      ? (wasRotate ? "新 2FA 已激活并保存，但最终状态确认未完成" : "2FA 已激活并保存，但最终状态确认未完成")
       : resumeAuthorization
         ? "2FA 已设置并安全保存，可以继续未完成的 Codex 授权"
-        : "2FA 已设置并安全保存，可以继续下载或重新授权";
+        : wasRotate
+          ? "2FA 密钥已在线更换并安全保存"
+          : "2FA 已设置并安全保存，可以继续下载或重新授权";
     job.totpSetupError = !persisted
       ? "当前系统不支持持久凭据存储，2FA 密钥已保留在私有结果文件中，请不要删除该任务目录"
       : activationSucceeded && code !== 0
@@ -5362,6 +5426,7 @@ function publicJob(job) {
     canRegenerate: job.status === "completed" && job.resultSaved,
     canForceRelogin: canForceRelogin(job),
     canSetupTotp: canSetupTotp(job),
+    canRotateTotp: canRotateTotp(job),
     canAddPassword: canAddPassword(job),
     restartRequired: job.restartRequired,
     proxyConfigured: Boolean(job.proxyUrl || job.activeProxyUrl || autoProxy.isEnabled()),
@@ -5407,6 +5472,7 @@ function publicSelectionJob(job) {
     canRegenerate: job.status === "completed" && job.resultSaved,
     canForceRelogin: canForceRelogin(job),
     canSetupTotp: canSetupTotp(job),
+    canRotateTotp: canRotateTotp(job),
     canAddPassword: canAddPassword(job),
   };
 }
@@ -5420,6 +5486,12 @@ function canSetupTotp(job) {
   if (job.status === "completed" && job.resultSaved) return true;
   return Boolean(job.loginCheckpointAvailable)
     && ["phone", "phone_otp", "resume_available", "failed", "canceled", "reauth_required"].includes(job.status);
+}
+
+function canRotateTotp(job) {
+  if (job.deleted) return false;
+  if (!["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status)) return false;
+  return Boolean(job.totpSecret || job.hasTotpCredential || job.totpKnownEnabled || job.sessionReady || job.resultSaved);
 }
 
 function canAddPassword(job) {

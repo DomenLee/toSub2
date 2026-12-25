@@ -239,6 +239,7 @@ function ConsoleApp() {
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchError, setBatchError] = useState("");
   const [enablePoolJobs, setEnablePoolJobs] = useState(null);
+  const [quotaModal, setQuotaModal] = useState(null);
   const [enablePoolOptions, setEnablePoolOptions] = useState({});
   const [enablePoolBusy, setEnablePoolBusy] = useState(false);
   const [enablePoolError, setEnablePoolError] = useState("");
@@ -1607,6 +1608,24 @@ function ConsoleApp() {
     }
   }
 
+  async function openQuotaDialog(job) {
+    if (!token || !job?.id) return;
+    setQuotaModal({ job, loading: true, data: null, error: "" });
+    try {
+      const result = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/quota`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      setQuotaModal((current) => (current?.job?.id === job.id
+        ? { job, loading: false, data: result.quota || null, error: "" }
+        : current));
+    } catch (requestError) {
+      setQuotaModal((current) => (current?.job?.id === job.id
+        ? { job, loading: false, data: null, error: requestError.message || "查询账号额度失败" }
+        : current));
+    }
+  }
+
   async function toggleHalfPriceUsed(job) {
     if (!token || !job?.id) return null;
     const nextUsed = !job.halfPriceUsed;
@@ -1680,6 +1699,7 @@ function ConsoleApp() {
           onKeepalive={job.nurture && job.sessionReady ? () => triggerKeepalive([job.id]) : undefined}
           onNurtureAuthorize={job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status) ? () => triggerNurtureAuthorize([job.id]) : undefined}
           onRefreshSubscription={job.sessionReady ? () => triggerSubscriptionRefresh([job.id]) : undefined}
+          onQueryQuota={job.sessionReady ? () => openQuotaDialog(job) : undefined}
           onOpenBillingPortal={job.nurture && job.sessionReady && (!job.nurtureSubscription || job.nurtureSubscription.isStripe) ? () => openBillingPortal(job) : undefined}
           onToggleHalfPriceUsed={job.halfPriceMode ? () => toggleHalfPriceUsed(job) : undefined}
           onShareHalfPrice={() => shareHalfPriceJob(job)}
@@ -3265,6 +3285,112 @@ function ConsoleApp() {
             </div>
         </Dialog>
       )}
+      {quotaModal && (
+        <Dialog
+          title="账号可用额度"
+          subtitle={quotaModal.job.email}
+          busy={quotaModal.loading}
+          onClose={() => setQuotaModal(null)}
+        >
+          <div className="quota-modal-body">
+            {quotaModal.loading ? (
+              <div className="quota-modal-loading">
+                <LoaderCircle className="spin" size={20} />
+                <span>正在实时查询 {quotaModal.job.email} 的可用额度…</span>
+              </div>
+            ) : quotaModal.error ? (
+              <div className="dialog-error" role="alert">{quotaModal.error}</div>
+            ) : quotaModal.data ? (() => {
+              const q = quotaModal.data;
+              const formatWindowLabel = (sec, fallback) => {
+                if (!Number.isFinite(sec) || sec <= 0) return fallback;
+                if (sec % 86400 === 0) return `${sec / 86400} 天额度窗口`;
+                if (sec % 3600 === 0) return `${sec / 3600} 小时额度窗口`;
+                return `${Math.round(sec / 60)} 分钟窗口`;
+              };
+              const formatCountdown = (sec) => {
+                if (!Number.isFinite(sec) || sec <= 0) return "即将重置";
+                const days = Math.floor(sec / 86400);
+                const hours = Math.floor((sec % 86400) / 3600);
+                const mins = Math.floor((sec % 3600) / 60);
+                if (days > 0) return `${days} 天 ${hours} 小时后重置`;
+                if (hours > 0) return `${hours} 小时 ${mins} 分钟后重置`;
+                return `${Math.max(1, mins)} 分钟后重置`;
+              };
+              const renderWindowCard = (win, title) => {
+                if (!win) return null;
+                const rem = win.remainingPercent;
+                const used = win.usedPercent;
+                const tone = rem == null ? "neutral" : rem <= 20 ? "low" : rem <= 50 ? "mid" : "high";
+                return (
+                  <div className="quota-window-card" key={title}>
+                    <div className="quota-window-head">
+                      <strong>{title}</strong>
+                      <span className={`quota-window-pct ${tone}`}>{rem == null ? "未知" : `剩余 ${rem}%`}</span>
+                    </div>
+                    <div className="quota-bar-track" aria-hidden="true">
+                      <div className={`quota-bar-fill ${tone}`} style={{ width: `${rem == null ? 0 : rem}%` }} />
+                    </div>
+                    <div className="quota-window-meta">
+                      <span>{used == null ? "已用未知" : `已用 ${used}%`}</span>
+                      <span>
+                        {win.resetAfterSeconds != null ? formatCountdown(win.resetAfterSeconds) : ""}
+                        {win.resetAt ? ` · ${journalTime(win.resetAt)}` : ""}
+                      </span>
+                    </div>
+                  </div>
+                );
+              };
+              const planLabel = q.planType ? q.planType.toUpperCase() : "未知套餐";
+              return (
+                <>
+                  <div className="quota-summary-row">
+                    <span className="quota-plan-badge">{planLabel}</span>
+                    <span className={`quota-status-pill ${q.limitReached || q.allowed === false ? "limited" : "available"}`}>
+                      {q.limitReached || q.allowed === false ? "已触发限流" : "当前可用"}
+                    </span>
+                    {q.checkedAt && <span className="quota-checked-at">查询于 {journalTime(q.checkedAt)}</span>}
+                  </div>
+                  <div className="quota-window-list">
+                    {renderWindowCard(q.primaryWindow, formatWindowLabel(q.primaryWindow?.limitWindowSeconds, "短周期额度窗口"))}
+                    {renderWindowCard(q.secondaryWindow, formatWindowLabel(q.secondaryWindow?.limitWindowSeconds, "长周期额度窗口"))}
+                    {q.codeReviewRateLimit?.primaryWindow && renderWindowCard(q.codeReviewRateLimit.primaryWindow, "Code Review 额度窗口")}
+                    {Array.isArray(q.additionalLimits) && q.additionalLimits.map((extra, idx) => (
+                      <React.Fragment key={`${extra.limitName}-${idx}`}>
+                        {renderWindowCard(extra.primaryWindow, `${extra.limitName} · ${formatWindowLabel(extra.primaryWindow?.limitWindowSeconds, "主窗口")}`)}
+                        {renderWindowCard(extra.secondaryWindow, `${extra.limitName} · ${formatWindowLabel(extra.secondaryWindow?.limitWindowSeconds, "周窗口")}`)}
+                      </React.Fragment>
+                    ))}
+                    {!q.primaryWindow && !q.secondaryWindow && (
+                      <p className="quota-empty-note">当前套餐暂未返回分段额度窗口信息。</p>
+                    )}
+                  </div>
+                  {q.credits && (q.credits.hasCredits || q.credits.unlimited || (q.credits.balance && q.credits.balance !== "0")) && (
+                    <div className="quota-credits-row">
+                      <span>附加 Credits</span>
+                      <strong>{q.credits.unlimited ? "无限" : (q.credits.balance ?? "0")}</strong>
+                    </div>
+                  )}
+                </>
+              );
+            })() : null}
+            <div className="dialog-footer">
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={quotaModal.loading}
+                onClick={() => openQuotaDialog(quotaModal.job)}
+              >
+                {quotaModal.loading ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />}
+                重新查询
+              </button>
+              <button type="button" className="primary-button" onClick={() => setQuotaModal(null)}>
+                关闭
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
       {enablePoolJobs && (
         <Dialog
           title="转入号池"
@@ -3529,7 +3655,7 @@ function NurtureHealth({ job }) {
   );
 }
 
-function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, onRefreshSubscription, onOpenBillingPortal, onToggleHalfPriceUsed, onShareHalfPrice, onEnablePool, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
+function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, onRefreshSubscription, onQueryQuota, onOpenBillingPortal, onToggleHalfPriceUsed, onShareHalfPrice, onEnablePool, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
   const terminal = ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
   const [value, setValue] = useState("");
   const [smsCdk, setSmsCdk] = useState("");
@@ -3733,6 +3859,22 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
     setSubmitting(true);
     try {
       await apiFetch(token, `/api/jobs/${job.id}/setup-2fa`, {
+        method: "POST",
+        body: JSON.stringify({ proxyUrl: accountProxyUrl.trim() }),
+      });
+      onError("");
+    } catch (requestError) {
+      onError(requestError.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function rotateTotp() {
+    if (!window.confirm(`确定在线更换 ${job.email} 的 2FA 密钥吗？将自动关闭原 2FA、重新生成并激活新 2FA 密钥，并自动更新本地保存与礼品卡。`)) return;
+    setSubmitting(true);
+    try {
+      await apiFetch(token, `/api/jobs/${job.id}/rotate-2fa`, {
         method: "POST",
         body: JSON.stringify({ proxyUrl: accountProxyUrl.trim() }),
       });
@@ -4345,6 +4487,11 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
               <FileText size={16} />刷新订阅
             </button>
           )}
+          {onQueryQuota && (
+            <button type="button" className="keepalive-button" onClick={onQueryQuota} disabled={submitting} title="实时查询当前账号 5 小时 / 7 天可用额度">
+              <RefreshCw size={16} />查询账号额度
+            </button>
+          )}
           {onOpenBillingPortal && (
             <button type="button" className="keepalive-button" onClick={onOpenBillingPortal} disabled={submitting} title="在新窗口打开该账号的 Stripe 账单门户（查看发票与支付方式）">
               <ExternalLink size={16} />查看账单
@@ -4395,6 +4542,12 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
             <button type="button" className="icon-button" onClick={setupTotp} disabled={submitting} title="设置 2FA" aria-label="设置 2FA">
               {submitting ? <LoaderCircle className="spin" size={16} /> : <ShieldCheck size={16} />}
               设置 2FA
+            </button>
+          )}
+          {totpSetupAvailable && job.canRotateTotp && (
+            <button type="button" className="icon-button" onClick={rotateTotp} disabled={submitting} title="在线关闭原 2FA 并重新生成绑定新的 2FA 密钥" aria-label="改 2FA">
+              {submitting ? <LoaderCircle className="spin" size={16} /> : <ShieldCheck size={16} />}
+              改 2FA
             </button>
           )}
           {passwordAddAvailable && job.canAddPassword && (
@@ -4708,6 +4861,7 @@ function operationLabel(type) {
     automatic_relogin: "号池自动重登并授权",
     resume: "继续中断流程",
     setup_2fa: "设置 2FA",
+    rotate_2fa: "更换 2FA",
     add_password: "添加密码",
     change_email: "换绑邮箱",
     enable_pool: "转入号池",

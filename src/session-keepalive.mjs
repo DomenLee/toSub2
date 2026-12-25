@@ -20,6 +20,7 @@ const SESSION_URL = "https://chatgpt.com/api/auth/session";
 const ACCOUNTS_CHECK_URL = "https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27";
 const SUBSCRIPTIONS_URL = "https://chatgpt.com/backend-api/subscriptions";
 const CUSTOMER_PORTAL_URL = "https://chatgpt.com/backend-api/payments/customer_portal";
+const WHAM_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const PROBE_TIMEOUT_MS = 25_000;
 
 function pickPrimaryAccountEntry(checkJson) {
@@ -611,11 +612,175 @@ export async function fetchChatgptBillingPortal({
   }
 }
 
+function normalizeQuotaWindow(win) {
+  if (!win || typeof win !== "object") return null;
+  const usedRaw = Number(win.used_percent);
+  const usedPercent = Number.isFinite(usedRaw) ? Math.max(0, Math.min(100, Math.round(usedRaw))) : null;
+  const remainingPercent = usedPercent == null ? null : Math.max(0, 100 - usedPercent);
+  const limitWindowSeconds = Number.isFinite(Number(win.limit_window_seconds)) ? Number(win.limit_window_seconds) : null;
+  const resetAfterSeconds = Number.isFinite(Number(win.reset_after_seconds)) ? Math.max(0, Number(win.reset_after_seconds)) : null;
+  const resetAtSec = Number(win.reset_at);
+  const resetAt = Number.isFinite(resetAtSec) && resetAtSec > 0 ? new Date(resetAtSec * 1000).toISOString() : null;
+  if (usedPercent == null && limitWindowSeconds == null && resetAt == null) return null;
+  return {
+    usedPercent,
+    remainingPercent,
+    limitWindowSeconds,
+    resetAfterSeconds,
+    resetAt,
+  };
+}
+
+export function parseWhamUsageSnapshot(data, checkedAt = new Date().toISOString()) {
+  if (!data || typeof data !== "object") return null;
+  const rateLimit = data.rate_limit && typeof data.rate_limit === "object" ? data.rate_limit : {};
+  const primaryWindow = normalizeQuotaWindow(rateLimit.primary_window);
+  const secondaryWindow = normalizeQuotaWindow(rateLimit.secondary_window);
+  const codeReviewRateLimit = data.code_review_rate_limit && typeof data.code_review_rate_limit === "object"
+    ? {
+        allowed: typeof data.code_review_rate_limit.allowed === "boolean" ? data.code_review_rate_limit.allowed : null,
+        limitReached: Boolean(data.code_review_rate_limit.limit_reached),
+        primaryWindow: normalizeQuotaWindow(data.code_review_rate_limit.primary_window),
+        secondaryWindow: normalizeQuotaWindow(data.code_review_rate_limit.secondary_window),
+      }
+    : null;
+  const additionalLimits = Array.isArray(data.additional_rate_limits)
+    ? data.additional_rate_limits
+        .filter((item) => item && typeof item === "object")
+        .map((item) => ({
+          limitName: String(item.limit_name || item.metered_feature || "附加额度").trim().slice(0, 80),
+          allowed: typeof item.rate_limit?.allowed === "boolean" ? item.rate_limit.allowed : null,
+          limitReached: Boolean(item.rate_limit?.limit_reached),
+          primaryWindow: normalizeQuotaWindow(item.rate_limit?.primary_window),
+          secondaryWindow: normalizeQuotaWindow(item.rate_limit?.secondary_window),
+        }))
+        .filter((item) => item.primaryWindow || item.secondaryWindow)
+    : [];
+  const rawCredits = data.credits && typeof data.credits === "object" ? data.credits : null;
+  const credits = rawCredits
+    ? {
+        hasCredits: Boolean(rawCredits.has_credits),
+        unlimited: Boolean(rawCredits.unlimited),
+        overageLimitReached: Boolean(rawCredits.overage_limit_reached),
+        balance: rawCredits.balance == null ? null : String(rawCredits.balance),
+      }
+    : null;
+  const planType = typeof data.plan_type === "string" && data.plan_type.trim()
+    ? data.plan_type.trim().toLowerCase()
+    : null;
+  return {
+    planType,
+    allowed: typeof rateLimit.allowed === "boolean" ? rateLimit.allowed : null,
+    limitReached: Boolean(rateLimit.limit_reached),
+    rateLimitReachedType: typeof data.rate_limit_reached_type === "string" ? data.rate_limit_reached_type : null,
+    primaryWindow,
+    secondaryWindow,
+    codeReviewRateLimit: codeReviewRateLimit && (codeReviewRateLimit.primaryWindow || codeReviewRateLimit.secondaryWindow) ? codeReviewRateLimit : null,
+    additionalLimits,
+    credits,
+    checkedAt,
+  };
+}
+
+export async function fetchChatgptQuota({
+  sessionPath,
+  expectedEmail = "",
+  proxyUrl = null,
+  tlsProfile = null,
+  now = Date.now,
+}) {
+  let saved;
+  try {
+    saved = JSON.parse(await fs.readFile(sessionPath, "utf8"));
+  } catch {
+    return { ok: false, retryable: false, error: "未找到有效的网页会话文件，请先重新登录" };
+  }
+  if (!saved || saved.version !== 1 || !Array.isArray(saved.cookies) || !saved.cookies.length) {
+    return { ok: false, retryable: false, error: "网页会话内容无效，请先重新登录" };
+  }
+  const effectiveProxy = proxyUrl !== undefined ? proxyUrl : (saved.proxy_url || null);
+  const profile = String(tlsProfile || saved.tls_profile || process.env.TOSUB2_TLS_PROFILE || "chrome146").trim() || "chrome146";
+  const cookieHeader = cookieHeaderForUrl(saved.cookies, SESSION_URL, now());
+  if (!cookieHeader) {
+    return { ok: false, retryable: false, error: "本地会话 Cookie 已过期，请先重新登录" };
+  }
+  const identity = browserIdentityForTlsProfile(profile);
+  const transport = new TlsFingerprintTransport({ enabled: true, profile, cloudflareSolver: false });
+  try {
+    await transport.configure(effectiveProxy || null, { force: true });
+    const sessRes = await transport.request("GET", SESSION_URL, {
+      timeoutMs: PROBE_TIMEOUT_MS,
+      retryRiskControl: false,
+      retryProxyConnection: false,
+      headers: {
+        accept: "application/json",
+        "accept-language": identity.acceptLanguage,
+        cookie: cookieHeader,
+        referer: "https://chatgpt.com/",
+        "user-agent": identity.userAgent,
+      },
+    });
+    if (sessRes.status === 401 || sessRes.status === 403) {
+      return { ok: false, retryable: false, error: `会话已失效（HTTP ${sessRes.status}），请先重新登录` };
+    }
+    if (!sessRes.ok) {
+      return { ok: false, retryable: sessRes.status >= 500 || sessRes.status === 429, error: `会话校验返回 HTTP ${sessRes.status}` };
+    }
+    let sessJson = null;
+    try { sessJson = await sessRes.json(); } catch {}
+    const accessToken = typeof sessJson?.accessToken === "string" ? sessJson.accessToken.trim() : "";
+    const actualEmail = String(sessJson?.user?.email || "").trim().toLowerCase();
+    if (!accessToken) {
+      return { ok: false, retryable: false, error: "会话已过期，请先重新登录" };
+    }
+    if (expectedEmail && actualEmail && actualEmail !== String(expectedEmail).trim().toLowerCase()) {
+      return { ok: false, retryable: false, error: "会话邮箱与当前账号不匹配" };
+    }
+    const usageRes = await transport.request("GET", WHAM_USAGE_URL, {
+      timeoutMs: PROBE_TIMEOUT_MS,
+      retryRiskControl: false,
+      retryProxyConnection: false,
+      headers: {
+        accept: "application/json",
+        "accept-language": identity.acceptLanguage,
+        authorization: `Bearer ${accessToken}`,
+        cookie: cookieHeader,
+        origin: "https://chatgpt.com",
+        referer: "https://chatgpt.com/codex/settings/usage",
+        "user-agent": identity.userAgent,
+      },
+    });
+    const usageText = await usageRes.text();
+    if (usageRes.status === 401 || usageRes.status === 403) {
+      return { ok: false, retryable: false, error: `额度接口鉴权失败（HTTP ${usageRes.status}），请重新登录后再查` };
+    }
+    if (!usageRes.ok) {
+      return {
+        ok: false,
+        retryable: usageRes.status >= 500 || usageRes.status === 429,
+        error: `查询账号额度失败（HTTP ${usageRes.status}）`,
+      };
+    }
+    let usageJson = null;
+    try { usageJson = JSON.parse(usageText || "{}"); } catch {}
+    const quota = parseWhamUsageSnapshot(usageJson, new Date(now()).toISOString());
+    if (!quota) {
+      return { ok: false, retryable: false, error: "上游未返回有效额度数据" };
+    }
+    return { ok: true, quota };
+  } catch (error) {
+    return { ok: false, retryable: true, error: sanitizeKeepaliveError(error?.message || "代理或网络连接失败") };
+  } finally {
+    await transport.close().catch(() => {});
+  }
+}
+
 export function createSessionKeepalive({
   jobs,
   autoProxy,
   probeSession = probeChatgptSession,
   fetchBillingPortal = fetchChatgptBillingPortal,
+  fetchQuotaFn = fetchChatgptQuota,
   reloginJob,
   saveJobMetadata,
   touch,
@@ -908,6 +1073,34 @@ export function createSessionKeepalive({
     return result;
   }
 
+  async function fetchQuota(job) {
+    if (!job || job.deleted || !job.sessionReady) return { ok: false, error: "账号尚未完成网页登录" };
+    const savedMeta = await readSavedProxy(job.sessionPath);
+    const hasCustomProxy = Boolean(job.proxyUrl);
+    const initialProxy = hasCustomProxy ? job.proxyUrl : (savedMeta.proxyUrl || job.activeProxyUrl || null);
+    let result = await fetchQuotaFn({
+      sessionPath: job.sessionPath,
+      expectedEmail: job.email,
+      proxyUrl: initialProxy,
+      tlsProfile: savedMeta.tlsProfile,
+      now,
+    });
+    if (!result.ok && result.retryable && !hasCustomProxy && autoProxy?.isEnabled?.()) {
+      const targetRegion = job.proxyCountry || autoProxy.getRegion?.() || "JP";
+      const fallbackProxy = autoProxy.resolveProxyUrl?.(targetRegion);
+      if (fallbackProxy && fallbackProxy !== initialProxy) {
+        result = await fetchQuotaFn({
+          sessionPath: job.sessionPath,
+          expectedEmail: job.email,
+          proxyUrl: fallbackProxy,
+          tlsProfile: savedMeta.tlsProfile,
+          now,
+        });
+      }
+    }
+    return result;
+  }
+
   return {
     start() {
       if (stopped || timer) return;
@@ -924,6 +1117,7 @@ export function createSessionKeepalive({
     trigger: (job) => runJob(job, { manual: true }),
     refreshSubscription,
     openBillingPortal,
+    fetchQuota,
     isInFlight: (jobId) => inFlight.has(jobId),
     nextKeepaliveAt: () => nextAt(intervalMs, true),
     clampKeepaliveAt,
