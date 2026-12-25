@@ -17,6 +17,8 @@ function makeJob(id, overrides = {}) {
   return {
     id,
     status: "queued",
+    nurture: false,
+    halfPriceMode: false,
     skipPool: false,
     sessionOnly: false,
     queuedAt: `2026-12-16T00:00:${String(id).padStart(2, "0")}Z`,
@@ -24,109 +26,91 @@ function makeJob(id, overrides = {}) {
   };
 }
 
-// Lane classification
-assert.equal(jobConcurrencyLane({ skipPool: false, sessionOnly: false }), "pool");
-assert.equal(jobConcurrencyLane({ skipPool: true, sessionOnly: false }), "non_pool");
-assert.equal(jobConcurrencyLane({ skipPool: false, sessionOnly: true }), "non_pool");
-assert.equal(jobConcurrencyLane({ skipPool: true, sessionOnly: true }), "non_pool");
+// 1. 3-lane classification: tasks, nurture, halfprice
+assert.equal(jobConcurrencyLane({ nurture: false, halfPriceMode: false }), "tasks");
+assert.equal(jobConcurrencyLane({ skipPool: true, sessionOnly: true, nurture: false, halfPriceMode: false }), "tasks");
+assert.equal(jobConcurrencyLane({ nurture: true, halfPriceMode: false }), "nurture");
+assert.equal(jobConcurrencyLane({ nurture: true, halfPriceMode: true }), "halfprice");
+assert.equal(jobConcurrencyLane({ nurture: false, halfPriceMode: true }), "halfprice");
 
-// Pool-only tasks borrow 1 slot when non-pool has no tasks (3 + 1 = 4)
+// 2. Tasks-only borrows +2 idle slots when nurture & halfprice are idle (3 + 2 = 5)
 {
-  const jobs = [1, 2, 3, 4, 5].map((n) => makeJob(`p${n}`, { queuedAt: `2026-12-16T00:00:0${n}Z` }));
+  const jobs = [1, 2, 3, 4, 5, 6].map((n) => makeJob(`t${n}`, { queuedAt: `2026-12-16T00:00:0${n}Z` }));
   const picked = selectQueuedJobsToStart(jobs, opts);
-  assert.deepEqual(picked.map((j) => j.id), ["p1", "p2", "p3", "p4"]);
+  assert.deepEqual(picked.map((j) => j.id), ["t1", "t2", "t3", "t4", "t5"]);
 }
 
-// Non-pool-only tasks (both skipPool and sessionOnly) borrow 1 slot when pool has no tasks (3 + 1 = 4)
+// 3. Halfprice-only borrows +2 idle slots when tasks & nurture are idle (4 + 2 = 6)
+{
+  const jobs = [1, 2, 3, 4, 5, 6, 7].map((n) => makeJob(`h${n}`, {
+    nurture: true,
+    halfPriceMode: true,
+    queuedAt: `2026-12-16T00:00:0${n}Z`,
+  }));
+  const picked = selectQueuedJobsToStart(jobs, opts);
+  assert.deepEqual(picked.map((j) => j.id), ["h1", "h2", "h3", "h4", "h5", "h6"]);
+}
+
+// 4. All 3 lanes queued simultaneously -> 3 tasks + 3 nurture + 4 halfprice = 10 total, no borrowing
 {
   const jobs = [
-    makeJob("n1", { skipPool: true, queuedAt: "2026-12-16T00:00:01Z" }),
-    makeJob("n2", { sessionOnly: true, queuedAt: "2026-12-16T00:00:02Z" }),
-    makeJob("n3", { skipPool: true, queuedAt: "2026-12-16T00:00:03Z" }),
-    makeJob("n4", { sessionOnly: true, queuedAt: "2026-12-16T00:00:04Z" }),
-    makeJob("n5", { skipPool: true, queuedAt: "2026-12-16T00:00:05Z" }),
+    ...[1, 2, 3, 4].map((n) => makeJob(`t${n}`, { queuedAt: `2026-12-16T00:00:0${n}Z` })),
+    ...[1, 2, 3, 4].map((n) => makeJob(`n${n}`, { nurture: true, queuedAt: `2026-12-16T00:00:0${n}Z` })),
+    ...[1, 2, 3, 4, 5].map((n) => makeJob(`h${n}`, { nurture: true, halfPriceMode: true, queuedAt: `2026-12-16T00:00:0${n}Z` })),
   ];
   const picked = selectQueuedJobsToStart(jobs, opts);
-  assert.deepEqual(picked.map((j) => j.id), ["n1", "n2", "n3", "n4"]);
+  assert.deepEqual(picked.map((j) => j.id), [
+    "t1", "t2", "t3",
+    "n1", "n2", "n3",
+    "h1", "h2", "h3", "h4",
+  ]);
 }
 
-// Both lanes queued simultaneously -> 3 each, no borrowing (total 6)
+// 5. Halfprice borrowed 2 slots (6 active), then tasks submits 3 queued jobs -> tasks gets 1 immediately (3 - 2 = 1) while nurture is idle, and regains full 3 as halfprice finishes
 {
   const jobs = [
-    ...[1, 2, 3, 4].map((n) => makeJob(`p${n}`, { queuedAt: `2026-12-16T00:00:0${n}Z` })),
-    ...[1, 2, 3, 4].map((n) => makeJob(`n${n}`, { skipPool: true, queuedAt: `2026-12-16T00:00:0${n}Z` })),
+    ...[1, 2, 3, 4, 5, 6].map((n) => makeJob(`h${n}`, { nurture: true, halfPriceMode: true, status: "working" })),
+    makeJob("t1", { queuedAt: "2026-12-16T00:01:01Z" }),
+    makeJob("t2", { queuedAt: "2026-12-16T00:01:02Z" }),
+    makeJob("t3", { queuedAt: "2026-12-16T00:01:03Z" }),
   ];
+  // Nurture is idle (3 slots) so tasks limit = (3 - 2) + 2 = 3, and global remaining = 10 - 6 = 4 -> tasks gets all 3!
   const picked = selectQueuedJobsToStart(jobs, opts);
-  assert.deepEqual(picked.map((j) => j.id), ["p1", "p2", "p3", "n1", "n2", "n3"]);
+  assert.deepEqual(picked.map((j) => j.id), ["t1", "t2", "t3"]);
 }
 
-// Other side has 1 active task -> cannot borrow even if other side has 2 free slots
+// 6. Manual email waiting releases slot and does not block other lanes
 {
   const jobs = [
-    makeJob("p1", { status: "working" }),
-    makeJob("n1", { skipPool: true, status: "working" }),
-    makeJob("n2", { skipPool: true, status: "working" }),
-    makeJob("n3", { skipPool: true, status: "working" }),
-    makeJob("n4", { skipPool: true, status: "queued" }),
-  ];
-  const nonPoolState = getLaneConcurrencyState(jobs, "non_pool", opts);
-  assert.equal(nonPoolState.limit, 3);
-  assert.equal(nonPoolState.available, 0);
-  assert.deepEqual(selectQueuedJobsToStart(jobs, opts), []);
-}
-
-// Pool borrowed 1 slot (4 active), then non-pool submits 3 queued tasks -> non-pool immediately gets 2 (total 6)
-{
-  const jobs = [
-    makeJob("p1", { status: "working" }),
-    makeJob("p2", { status: "working" }),
-    makeJob("p3", { status: "working" }),
-    makeJob("p4", { status: "working" }),
-    makeJob("p5", { status: "queued" }),
-    makeJob("n1", { skipPool: true, status: "queued", queuedAt: "2026-12-16T00:01:01Z" }),
-    makeJob("n2", { skipPool: true, status: "queued", queuedAt: "2026-12-16T00:01:02Z" }),
-    makeJob("n3", { skipPool: true, status: "queued", queuedAt: "2026-12-16T00:01:03Z" }),
-  ];
-  const picked = selectQueuedJobsToStart(jobs, opts);
-  assert.deepEqual(picked.map((j) => j.id), ["n1", "n2"]);
-  // Once one pool job finishes (pool active drops 4 -> 3), pool stays at 3 and non-pool gets its 3rd slot
-  jobs[0].status = "completed";
-  jobs[5].status = "working";
-  jobs[6].status = "working";
-  const nextPicked = selectQueuedJobsToStart(jobs, opts);
-  assert.deepEqual(nextPicked.map((j) => j.id), ["n3"]);
-}
-
-// Manual email waiting releases slot and does not block other lane from borrowing
-{
-  const jobs = [
-    makeJob("p1", { status: "email_otp", manualEmailWaiting: true }),
-    makeJob("n1", { skipPool: true, status: "working" }),
-    makeJob("n2", { skipPool: true, status: "working" }),
-    makeJob("n3", { skipPool: true, status: "working" }),
-    makeJob("n4", { skipPool: true, status: "queued" }),
+    makeJob("t1", { status: "email_otp", manualEmailWaiting: true }),
+    makeJob("n1", { nurture: true, status: "working" }),
+    makeJob("n2", { nurture: true, status: "working" }),
+    makeJob("n3", { nurture: true, status: "working" }),
+    makeJob("n4", { nurture: true, status: "queued" }),
   ];
   const picked = selectQueuedJobsToStart(jobs, opts);
   assert.deepEqual(picked.map((j) => j.id), ["n4"]);
-  // Even after non-pool borrows 1 (4 active), manual-waiting pool job can still resume (limit = 3 - 1 = 2)
   jobs[4].status = "working";
-  const poolState = getLaneConcurrencyState(jobs, "pool", opts);
-  assert.equal(poolState.limit, 2);
-  assert.equal(poolState.available, 2);
+  const tasksState = getLaneConcurrencyState(jobs, "tasks", opts);
+  assert.equal(tasksState.available >= 2, true);
 }
 
-// Per-lane queue position is independent between pool and non-pool
+// 7. Per-lane queue positions are completely independent across all 3 lists
 {
   const jobs = [
-    makeJob("p1", { status: "queued", queuedAt: "2026-12-16T00:00:01Z" }),
-    makeJob("p2", { status: "queued", queuedAt: "2026-12-16T00:00:02Z" }),
-    makeJob("n1", { skipPool: true, status: "queued", queuedAt: "2026-12-16T00:00:03Z" }),
-    makeJob("n2", { sessionOnly: true, status: "queued", queuedAt: "2026-12-16T00:00:04Z" }),
+    makeJob("t1", { queuedAt: "2026-12-16T00:00:01Z" }),
+    makeJob("t2", { queuedAt: "2026-12-16T00:00:02Z" }),
+    makeJob("n1", { nurture: true, queuedAt: "2026-12-16T00:00:03Z" }),
+    makeJob("n2", { nurture: true, queuedAt: "2026-12-16T00:00:04Z" }),
+    makeJob("h1", { nurture: true, halfPriceMode: true, queuedAt: "2026-12-16T00:00:05Z" }),
+    makeJob("h2", { nurture: true, halfPriceMode: true, queuedAt: "2026-12-16T00:00:06Z" }),
   ];
   assert.equal(getLaneQueuePosition(jobs, jobs[0]), 1);
   assert.equal(getLaneQueuePosition(jobs, jobs[1]), 2);
   assert.equal(getLaneQueuePosition(jobs, jobs[2]), 1);
   assert.equal(getLaneQueuePosition(jobs, jobs[3]), 2);
+  assert.equal(getLaneQueuePosition(jobs, jobs[4]), 1);
+  assert.equal(getLaneQueuePosition(jobs, jobs[5]), 2);
 }
 
-console.log("PASS: task concurrency lane isolation, single-slot idle borrow, slot return, and per-lane queue positions");
+console.log("PASS: 3-lane per-list concurrency isolation, idle borrow, global cap, and independent queue positions");

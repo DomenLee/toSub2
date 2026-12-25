@@ -31,9 +31,10 @@ import {
 } from "./gptplusch-sms.mjs";
 import { DirectTlsProfileProbe, proxySupportsSessionRotation } from "./tls-transport.mjs";
 import {
+  DEFAULT_HALFPRICE_MAX_ACTIVE_JOBS,
   DEFAULT_IDLE_BORROW_SLOTS,
-  DEFAULT_NON_POOL_MAX_ACTIVE_JOBS,
-  DEFAULT_POOL_MAX_ACTIVE_JOBS,
+  DEFAULT_NURTURE_MAX_ACTIVE_JOBS,
+  DEFAULT_TASKS_MAX_ACTIVE_JOBS,
   getLaneConcurrencyState,
   getLaneQueuePosition,
   jobConcurrencyLane,
@@ -42,8 +43,21 @@ import {
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 4399;
-const POOL_MAX_ACTIVE_JOBS = readIntegerEnv("TOSUB2_POOL_MAX_ACTIVE_JOBS", DEFAULT_POOL_MAX_ACTIVE_JOBS, 1);
-const NON_POOL_MAX_ACTIVE_JOBS = readIntegerEnv("TOSUB2_NON_POOL_MAX_ACTIVE_JOBS", DEFAULT_NON_POOL_MAX_ACTIVE_JOBS, 1);
+const TASKS_MAX_ACTIVE_JOBS = readIntegerEnv(
+  "TOSUB2_TASKS_MAX_ACTIVE_JOBS",
+  readIntegerEnv("TOSUB2_POOL_MAX_ACTIVE_JOBS", DEFAULT_TASKS_MAX_ACTIVE_JOBS, 1),
+  1,
+);
+const NURTURE_MAX_ACTIVE_JOBS = readIntegerEnv(
+  "TOSUB2_NURTURE_MAX_ACTIVE_JOBS",
+  readIntegerEnv("TOSUB2_NON_POOL_MAX_ACTIVE_JOBS", DEFAULT_NURTURE_MAX_ACTIVE_JOBS, 1),
+  1,
+);
+const HALFPRICE_MAX_ACTIVE_JOBS = readIntegerEnv(
+  "TOSUB2_HALFPRICE_MAX_ACTIVE_JOBS",
+  DEFAULT_HALFPRICE_MAX_ACTIVE_JOBS,
+  1,
+);
 const IDLE_BORROW_SLOTS = readIntegerEnv("TOSUB2_IDLE_BORROW_SLOTS", DEFAULT_IDLE_BORROW_SLOTS, 0);
 const DEFAULT_TLS_PROFILE = "chrome146";
 const MAX_BATCH_JOBS = 500;
@@ -5546,8 +5560,9 @@ function isWaitingForManualEmail(job) {
 
 function taskConcurrencyOptions() {
   return {
-    poolLimit: POOL_MAX_ACTIVE_JOBS,
-    nonPoolLimit: NON_POOL_MAX_ACTIVE_JOBS,
+    tasksLimit: TASKS_MAX_ACTIVE_JOBS,
+    nurtureLimit: NURTURE_MAX_ACTIVE_JOBS,
+    halfpriceLimit: HALFPRICE_MAX_ACTIVE_JOBS,
     idleBorrow: IDLE_BORROW_SLOTS,
     isActiveSlot: occupiesActiveSlot,
   };
