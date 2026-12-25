@@ -684,75 +684,111 @@ export function parseWhamUsageSnapshot(data, checkedAt = new Date().toISOString(
 
 export async function fetchChatgptQuota({
   sessionPath,
+  outputPath = null,
   expectedEmail = "",
   proxyUrl = null,
   tlsProfile = null,
   now = Date.now,
 }) {
-  let saved;
+  let saved = null;
   try {
-    saved = JSON.parse(await fs.readFile(sessionPath, "utf8"));
-  } catch {
-    return { ok: false, retryable: false, error: "未找到有效的网页会话文件，请先重新登录" };
+    const parsed = JSON.parse(await fs.readFile(sessionPath, "utf8"));
+    if (parsed && parsed.version === 1 && Array.isArray(parsed.cookies) && parsed.cookies.length) {
+      saved = parsed;
+    }
+  } catch {}
+
+  let oauthCreds = null;
+  if (!saved && outputPath) {
+    try {
+      const raw = JSON.parse(await fs.readFile(outputPath, "utf8"));
+      const creds = raw?.accounts?.[0]?.credentials;
+      if (creds && typeof creds.access_token === "string" && creds.access_token.trim()) {
+        oauthCreds = {
+          accessToken: creds.access_token.trim(),
+          accountId: typeof creds.chatgpt_account_id === "string" ? creds.chatgpt_account_id.trim() : "",
+        };
+      }
+    } catch {}
   }
-  if (!saved || saved.version !== 1 || !Array.isArray(saved.cookies) || !saved.cookies.length) {
-    return { ok: false, retryable: false, error: "网页会话内容无效，请先重新登录" };
+
+  if (!saved && !oauthCreds) {
+    return { ok: false, retryable: false, error: "未找到有效的网页会话或 OAuth 授权文件，请先重新登录或授权" };
   }
-  const effectiveProxy = proxyUrl !== undefined ? proxyUrl : (saved.proxy_url || null);
-  const profile = String(tlsProfile || saved.tls_profile || process.env.TOSUB2_TLS_PROFILE || "chrome146").trim() || "chrome146";
-  const cookieHeader = cookieHeaderForUrl(saved.cookies, SESSION_URL, now());
-  if (!cookieHeader) {
-    return { ok: false, retryable: false, error: "本地会话 Cookie 已过期，请先重新登录" };
-  }
+  const effectiveProxy = proxyUrl !== undefined ? proxyUrl : (saved?.proxy_url || null);
+  const profile = String(tlsProfile || saved?.tls_profile || process.env.TOSUB2_TLS_PROFILE || "chrome146").trim() || "chrome146";
   const identity = browserIdentityForTlsProfile(profile);
   const transport = new TlsFingerprintTransport({ enabled: true, profile, cloudflareSolver: false });
   try {
     await transport.configure(effectiveProxy || null, { force: true });
-    const sessRes = await transport.request("GET", SESSION_URL, {
-      timeoutMs: PROBE_TIMEOUT_MS,
-      retryRiskControl: false,
-      retryProxyConnection: false,
-      headers: {
-        accept: "application/json",
-        "accept-language": identity.acceptLanguage,
-        cookie: cookieHeader,
-        referer: "https://chatgpt.com/",
-        "user-agent": identity.userAgent,
-      },
-    });
-    if (sessRes.status === 401 || sessRes.status === 403) {
-      return { ok: false, retryable: false, error: `会话已失效（HTTP ${sessRes.status}），请先重新登录` };
+    let accessToken = "";
+    let cookieHeader = "";
+    let accountId = "";
+
+    if (saved) {
+      cookieHeader = cookieHeaderForUrl(saved.cookies, SESSION_URL, now());
+      if (!cookieHeader) {
+        return { ok: false, retryable: false, error: "本地会话 Cookie 已过期，请先重新登录" };
+      }
+      const sessRes = await transport.request("GET", SESSION_URL, {
+        timeoutMs: PROBE_TIMEOUT_MS,
+        retryRiskControl: false,
+        retryProxyConnection: false,
+        headers: {
+          accept: "application/json",
+          "accept-language": identity.acceptLanguage,
+          cookie: cookieHeader,
+          referer: "https://chatgpt.com/",
+          "user-agent": identity.userAgent,
+        },
+      });
+      if (sessRes.status === 401 || sessRes.status === 403) {
+        return { ok: false, retryable: false, error: `会话已失效（HTTP ${sessRes.status}），请先重新登录` };
+      }
+      if (!sessRes.ok) {
+        return { ok: false, retryable: sessRes.status >= 500 || sessRes.status === 429, error: `会话校验返回 HTTP ${sessRes.status}` };
+      }
+      let sessJson = null;
+      try { sessJson = await sessRes.json(); } catch {}
+      accessToken = typeof sessJson?.accessToken === "string" ? sessJson.accessToken.trim() : "";
+      const actualEmail = String(sessJson?.user?.email || "").trim().toLowerCase();
+      if (!accessToken) {
+        return { ok: false, retryable: false, error: "会话已过期，请先重新登录" };
+      }
+      if (expectedEmail && actualEmail && actualEmail !== String(expectedEmail).trim().toLowerCase()) {
+        return { ok: false, retryable: false, error: "会话邮箱与当前账号不匹配" };
+      }
+    } else {
+      accessToken = oauthCreds.accessToken;
+      accountId = oauthCreds.accountId;
     }
-    if (!sessRes.ok) {
-      return { ok: false, retryable: sessRes.status >= 500 || sessRes.status === 429, error: `会话校验返回 HTTP ${sessRes.status}` };
-    }
-    let sessJson = null;
-    try { sessJson = await sessRes.json(); } catch {}
-    const accessToken = typeof sessJson?.accessToken === "string" ? sessJson.accessToken.trim() : "";
-    const actualEmail = String(sessJson?.user?.email || "").trim().toLowerCase();
-    if (!accessToken) {
-      return { ok: false, retryable: false, error: "会话已过期，请先重新登录" };
-    }
-    if (expectedEmail && actualEmail && actualEmail !== String(expectedEmail).trim().toLowerCase()) {
-      return { ok: false, retryable: false, error: "会话邮箱与当前账号不匹配" };
-    }
+
+    const usageHeaders = {
+      accept: "application/json",
+      "accept-language": identity.acceptLanguage,
+      authorization: `Bearer ${accessToken}`,
+      origin: "https://chatgpt.com",
+      referer: "https://chatgpt.com/codex/settings/usage",
+      "user-agent": identity.userAgent,
+    };
+    if (cookieHeader) usageHeaders.cookie = cookieHeader;
+    if (accountId) usageHeaders["chatgpt-account-id"] = accountId;
+
     const usageRes = await transport.request("GET", WHAM_USAGE_URL, {
       timeoutMs: PROBE_TIMEOUT_MS,
       retryRiskControl: false,
       retryProxyConnection: false,
-      headers: {
-        accept: "application/json",
-        "accept-language": identity.acceptLanguage,
-        authorization: `Bearer ${accessToken}`,
-        cookie: cookieHeader,
-        origin: "https://chatgpt.com",
-        referer: "https://chatgpt.com/codex/settings/usage",
-        "user-agent": identity.userAgent,
-      },
+      headers: usageHeaders,
     });
     const usageText = await usageRes.text();
     if (usageRes.status === 401 || usageRes.status === 403) {
-      return { ok: false, retryable: false, error: `额度接口鉴权失败（HTTP ${usageRes.status}），请重新登录后再查` };
+      return {
+        ok: false,
+        retryable: false,
+        error: oauthCreds
+          ? `OAuth 令牌已失效（HTTP ${usageRes.status}），请先点击「重新授权」刷新令牌后再查`
+          : `额度接口鉴权失败（HTTP ${usageRes.status}），请重新登录后再查`,
+      };
     }
     if (!usageRes.ok) {
       return {
@@ -1074,12 +1110,15 @@ export function createSessionKeepalive({
   }
 
   async function fetchQuota(job) {
-    if (!job || job.deleted || !job.sessionReady) return { ok: false, error: "账号尚未完成网页登录" };
-    const savedMeta = await readSavedProxy(job.sessionPath);
+    if (!job || job.deleted || (!job.sessionReady && !job.resultSaved)) return { ok: false, error: "账号尚未完成网页登录或 OAuth 授权" };
+    const savedMeta = job.sessionReady ? await readSavedProxy(job.sessionPath) : { proxyUrl: null, tlsProfile: null };
     const hasCustomProxy = Boolean(job.proxyUrl);
-    const initialProxy = hasCustomProxy ? job.proxyUrl : (savedMeta.proxyUrl || job.activeProxyUrl || null);
+    const initialProxy = hasCustomProxy
+      ? job.proxyUrl
+      : (savedMeta.proxyUrl || job.activeProxyUrl || (autoProxy?.isEnabled?.() ? autoProxy.resolveProxyUrl?.(job.proxyCountry || autoProxy.getRegion?.() || "US") : null) || null);
     let result = await fetchQuotaFn({
       sessionPath: job.sessionPath,
+      outputPath: job.outputPath,
       expectedEmail: job.email,
       proxyUrl: initialProxy,
       tlsProfile: savedMeta.tlsProfile,
@@ -1091,6 +1130,7 @@ export function createSessionKeepalive({
       if (fallbackProxy && fallbackProxy !== initialProxy) {
         result = await fetchQuotaFn({
           sessionPath: job.sessionPath,
+          outputPath: job.outputPath,
           expectedEmail: job.email,
           proxyUrl: fallbackProxy,
           tlsProfile: savedMeta.tlsProfile,

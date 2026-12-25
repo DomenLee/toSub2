@@ -918,7 +918,7 @@ async function handleApi(req, res, requestUrl) {
   if (req.method === "POST" && quotaMatch) {
     const job = jobs.get(quotaMatch[1]);
     if (!job || job.deleted) throw httpError(404, "未找到该任务");
-    if (!job.sessionReady) throw httpError(409, "账号尚未完成网页登录，无法查询账号额度");
+    if (!job.sessionReady && !job.resultSaved) throw httpError(409, "账号尚未完成网页登录或 OAuth 授权，无法查询账号额度");
     const outcome = await sessionKeepalive.fetchQuota(job);
     if (!outcome.ok) throw httpError(502, outcome.error || "查询账号额度失败");
     sendJson(res, 200, { email: job.email, quota: outcome.quota }, { "cache-control": "no-store" });

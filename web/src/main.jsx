@@ -1699,7 +1699,7 @@ function ConsoleApp() {
           onKeepalive={job.nurture && job.sessionReady ? () => triggerKeepalive([job.id]) : undefined}
           onNurtureAuthorize={job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status) ? () => triggerNurtureAuthorize([job.id]) : undefined}
           onRefreshSubscription={job.sessionReady ? () => triggerSubscriptionRefresh([job.id]) : undefined}
-          onQueryQuota={job.sessionReady ? () => openQuotaDialog(job) : undefined}
+          onQueryQuota={(job.sessionReady || job.canDownload) ? () => openQuotaDialog(job) : undefined}
           onOpenBillingPortal={job.nurture && job.sessionReady && (!job.nurtureSubscription || job.nurtureSubscription.isStripe) ? () => openBillingPortal(job) : undefined}
           onToggleHalfPriceUsed={job.halfPriceMode ? () => toggleHalfPriceUsed(job) : undefined}
           onShareHalfPrice={() => shareHalfPriceJob(job)}
