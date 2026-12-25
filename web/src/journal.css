@@ -273,7 +273,7 @@
 .journal-search input { min-width:0; width:100%; border:0; outline:0; background:transparent; }
 .journal-search:focus-within { outline:2px solid #96b7ed; }
 .journal-filter { position:relative; }
-.journal-filter:nth-last-child(2) { margin-left:auto; }
+.journal-search + .journal-filter { margin-left:auto; }
 .journal-filter > button,.journal-filter [role=option] { cursor:pointer; }
 .journal-filter [role=listbox] { position:absolute; z-index:8; top:calc(100% + 4px); min-width:145px; padding:4px; border:1px solid var(--line); border-radius:11px; background:white; box-shadow:0 6px 22px #2428381b; }
 .journal-filter [role=option] { display:flex; align-items:center; justify-content:space-between; padding:7px 10px; border-radius:7px; font-size:13px; }
@@ -533,7 +533,7 @@
  .journal-search { width:100%; min-height:44px; }
  .journal-filter > button,.journal-filter [role=option],.journal-nav button,.journal-switch button,.pool-types span,.card-detail,.app-shell .sync-entry,.journal-table .actions-toggle,.journal-table .copy-account,.journal-table .row-actions-extra button { min-height:44px; }
  .journal-switch button,.journal-table .copy-account,.journal-table .actions-toggle { min-width:44px; }
- .journal-filter:nth-last-child(2) { margin-left:0; }
+ .journal-search + .journal-filter { margin-left:0; }
  .journal-tools > .journal-switch { margin-left:auto; }
  .journal-table.view-list { overflow:auto; }
  .view-list table { min-width:920px; }
@@ -624,3 +624,482 @@
 .account-session-copy:disabled { color: var(--muted); cursor: default; }
 .account-session-copy svg { flex: none; }
 @media (max-width: 760px) { .account-session-copy { min-height: 44px; } }
+
+
+/* ==========================================================================
+   Menu Optimization & Mobile Account List Refinement (preserves original style)
+   ========================================================================== */
+
+/* Clean sticky header & segmented pill navigation on desktop */
+.app-shell .topbar {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line);
+}
+
+.modal-backdrop {
+  z-index: 40;
+}
+
+.app-shell .journal-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: #f3f5f8;
+  border: 1px solid rgba(15, 23, 42, 0.05);
+}
+
+.app-shell .journal-nav button {
+  flex: none;
+  white-space: nowrap;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #555e6b;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.app-shell .journal-nav button:hover {
+  color: #1f242d;
+  background: rgba(255, 255, 255, 0.65);
+}
+
+.app-shell .journal-nav button[aria-current="page"] {
+  background: #ffffff;
+  color: #181c23;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.app-shell .journal-nav button[aria-current="page"]::after {
+  display: none;
+}
+
+.mobile-nav-toggle,
+.mobile-nav-backdrop {
+  display: none;
+}
+
+/* Fix inline summary spacing (Half-price / Nurture) */
+.nurture-summary-inline {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+}
+
+/* Prevent horizontal clipping on medium/laptop viewports without ugly horizontal scroll */
+@media (min-width: 761px) and (max-width: 1260px) {
+  .app-shell .journal-table.halfprice-table.view-list .time-year {
+    display: none;
+  }
+  .app-shell .journal-table.halfprice-table.view-list th:nth-child(1) { width: 3%; }
+  .app-shell .journal-table.halfprice-table.view-list th:nth-child(2) { width: 18%; }
+  .app-shell .journal-table.halfprice-table.view-list th:nth-child(3) { width: 9%; }
+  .app-shell .journal-table.halfprice-table.view-list th:nth-child(4) { width: 8%; }
+  .app-shell .journal-table.halfprice-table.view-list th:nth-child(5) { width: 15%; }
+  .app-shell .journal-table.halfprice-table.view-list th:nth-child(6) { width: 17%; }
+  .app-shell .journal-table.halfprice-table.view-list th:nth-child(7) { width: 9%; }
+  .app-shell .journal-table.halfprice-table.view-list th:nth-child(8) { width: 21%; }
+  .app-shell .journal-table.halfprice-table.view-list .row-actions-inline {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+  .app-shell .journal-table.halfprice-table.view-list .halfprice-row-btn {
+    padding: 3px 7px;
+    font-size: 11.5px;
+    gap: 3px;
+  }
+}
+
+/* Mobile phone: uncrowded single-row header + dropdown menu + clean account cards */
+@media (max-width: 760px) {
+  .app-shell .topbar,
+  .app-shell .topbar:has(.journal-nav button:nth-child(5)) {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    min-height: 52px;
+  }
+
+  .app-shell .topbar .brand-block {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .app-shell .topbar .brand-block strong {
+    font-size: 15px;
+    white-space: nowrap;
+  }
+
+  .app-shell .topbar .sync-entry {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 30px;
+    min-height: 30px;
+    padding: 0 9px;
+    font-size: 11.5px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+
+  .mobile-nav-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: auto;
+    height: 34px;
+    padding: 0 10px;
+    border: 1px solid #dde1e8;
+    border-radius: 999px;
+    background: #f6f7f9;
+    color: #1f242d;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .mobile-nav-toggle svg:last-child {
+    transition: transform 0.16s ease;
+    color: #64748b;
+  }
+
+  .mobile-nav-toggle svg:last-child.open {
+    transform: rotate(180deg);
+  }
+
+  .app-shell .journal-profile {
+    grid-area: auto;
+    flex-shrink: 0;
+  }
+
+  .app-shell .profile-avatar {
+    width: 34px;
+    height: 34px;
+    font-size: 13px;
+  }
+
+  .mobile-nav-backdrop {
+    display: block;
+    position: fixed;
+    inset: 52px 0 0 0;
+    z-index: 11;
+    background: rgba(15, 23, 42, 0.22);
+  }
+
+  .app-shell .journal-nav,
+  .app-shell .journal-nav:has(button:nth-child(5)) {
+    display: none;
+    position: fixed;
+    top: 52px;
+    left: 0;
+    right: 0;
+    z-index: 12;
+    grid-area: auto;
+    padding: 10px 12px 12px;
+    border-radius: 0 0 14px 14px;
+    background: #ffffff;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.12);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .app-shell .journal-nav.mobile-open,
+  .app-shell .journal-nav.mobile-open:has(button:nth-child(5)) {
+    display: grid;
+  }
+
+  .app-shell .journal-nav button,
+  .app-shell .journal-nav:has(button:nth-child(5)) button,
+  .app-shell .journal-nav button[data-screen="smsPool"] {
+    width: 100%;
+    min-width: 0;
+    height: 42px;
+    min-height: 42px;
+    padding: 0 12px;
+    border-radius: 10px;
+    background: #f6f7f9;
+    color: #363d48;
+    font-size: 13px;
+    font-weight: 500;
+    text-align: left;
+    justify-content: flex-start;
+  }
+
+  .app-shell .journal-nav button[aria-current="page"] {
+    background: #edf3ff;
+    color: #244e99;
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px #c3d7fb;
+  }
+
+  /* Clean mobile selection toolbar without empty blank gap */
+  .app-shell .selection-toolbar.no-selection {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 0 8px;
+    gap: 8px;
+  }
+
+  .app-shell .selection-toolbar.no-selection .bulk-actions:empty {
+    display: none;
+  }
+
+  /* Clean, readable mobile account cards */
+  .app-shell .view-cards tbody {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .app-shell .view-cards .job-row {
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 6px 8px;
+    padding: 12px;
+    border: 1px solid #e6e8ee;
+    border-radius: 12px;
+    background: #ffffff;
+  }
+
+  .app-shell .view-cards .job-row .select-cell {
+    grid-area: 1 / 1;
+    align-self: center;
+  }
+
+  .app-shell .view-cards .job-row .select-cell label {
+    width: 32px;
+    height: 32px;
+  }
+
+  .app-shell .view-cards .job-row td[data-label="账号"] {
+    grid-area: 1 / 2;
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .app-shell .view-cards .job-row .account-cell,
+  .app-shell .view-cards .job-row .account-details {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .app-shell .view-cards .job-row .account-identity {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .app-shell .view-cards .job-row .identity-link {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 32px;
+    text-align: left;
+  }
+
+  .app-shell .view-cards .job-row .identity-link strong {
+    display: block;
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .app-shell .view-cards .job-row .copy-account {
+    flex: none;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 4px;
+  }
+
+  .app-shell .view-cards .job-row td[data-label="状态"] {
+    grid-area: 1 / 3;
+    justify-self: end;
+    align-self: center;
+  }
+
+  .app-shell .view-cards .job-row td[data-label="登录方式"] {
+    grid-area: auto;
+    grid-column: 1 / -1;
+    padding-top: 2px;
+    font-size: 12px;
+  }
+
+  .app-shell .view-cards .job-row td[data-label="保活状态"],
+  .app-shell .view-cards .job-row td[data-label="号池状态"],
+  .app-shell .view-cards .job-row .step-cell {
+    grid-column: 1 / -1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .app-shell .view-cards .job-row .actions-cell {
+    grid-area: auto;
+    grid-column: 1 / -1;
+    justify-self: stretch;
+    padding-top: 8px;
+    margin-top: 2px;
+    border-top: 1px solid #f0f2f6;
+  }
+
+  .app-shell .view-cards .job-row .row-actions-inline {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .app-shell .view-cards .job-row .halfprice-row-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 36px;
+    padding: 5px 10px;
+  }
+
+  .app-shell .view-cards .job-row .actions-toggle {
+    min-width: 36px;
+    min-height: 36px;
+  }
+
+  .app-shell .view-cards .job-row .operation-time-cell {
+    grid-column: 1 / -1;
+  }
+
+  .app-shell .view-cards .job-row .card-foot {
+    min-height: 28px;
+    margin-top: 2px;
+    padding-top: 6px;
+  }
+
+  .app-shell .view-cards .job-row .account-session-copy {
+    min-height: 32px;
+    margin-top: 4px;
+  }
+
+  /* Compact mobile pool cards */
+  .app-shell .pool-page tr {
+    gap: 6px;
+    padding: 10px 12px;
+  }
+}
+
+@media (max-width: 420px) {
+  .app-shell .topbar .sync-entry {
+    padding: 0 8px;
+    font-size: 11px;
+  }
+}
+
+
+/* Inline button & account row/card feedback animations */
+@keyframes actionPop {
+  0% { transform: scale(1); }
+  35% { transform: scale(0.95); }
+  70% { transform: scale(1.04); }
+  100% { transform: scale(1); }
+}
+
+@keyframes rowFlashGlow {
+  0% {
+    background-color: #ecfdf5;
+    box-shadow: inset 0 0 0 1px #6ee7b7;
+  }
+  100% {
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+}
+
+@keyframes pillFadeIn {
+  0% {
+    opacity: 0;
+    transform: translateY(3px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.journal-table .copy-account.is-copied {
+  color: #15803d;
+  background: #dcfce7;
+  border-radius: 6px;
+  animation: actionPop 0.28s ease;
+}
+
+.halfprice-row-btn.feedback-done {
+  background: #ecfdf5 !important;
+  border-color: #34d399 !important;
+  color: #047857 !important;
+  animation: actionPop 0.28s ease;
+}
+
+.journal-table .job-row.row-feedback-flash {
+  animation: rowFlashGlow 0.9s ease-out;
+}
+
+.account-copy-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  margin: 4px 0 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #047857;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  animation: pillFadeIn 0.2s ease-out;
+}
+
+.inline-action-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #047857;
+  font-size: 12px;
+  font-weight: 500;
+  animation: pillFadeIn 0.2s ease-out;
+}

@@ -835,8 +835,8 @@ export function createSessionKeepalive({
   }
 
   async function refreshSubscription(job) {
-    if (!job || job.deleted || (!job.nurture && !job.sessionOnly)) return { ok: false, skipped: true, error: "仅支持已获取 Session 的账号" };
-    if (job.status !== "completed" || !job.sessionReady) return { ok: false, skipped: true, error: "账号尚未完成网页登录" };
+    if (!job || job.deleted) return { ok: false, skipped: true, error: "账号不存在或已删除" };
+    if (!job.sessionReady || !job.sessionPath) return { ok: false, skipped: true, error: "账号尚未完成网页登录" };
     if (inFlight.has(job.id)) return { ok: false, skipped: true, error: "该账号正在同步中" };
     inFlight.add(job.id);
     try {

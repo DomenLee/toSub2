@@ -74,7 +74,7 @@ export function isBlockedJob(job, detail = null) {
   return /account_(?:deactivated|deleted|suspended|disabled)|已确认封禁|永久停用/i.test(err);
 }
 
-export function journalRows(rows, { query, range, status, nurtureStatus = "", tag = "", exportState = "", health = "", category = "all", batchKey = "" }, details = null) {
+export function journalRows(rows, { query, range, status, nurtureStatus = "", tag = "", exportState = "", health = "", category = "all", batchKey = "", sort = "operation_desc" }, details = null) {
   const search = query.trim().toLowerCase();
   const tagFilter = String(tag || "").trim().toLowerCase();
   const day = 86_400_000;
@@ -82,6 +82,7 @@ export function journalRows(rows, { query, range, status, nurtureStatus = "", ta
   const today = Math.floor((Date.now() + offset) / day) * day - offset;
   const since = range === "today" ? today : range === "week" ? today - 6 * day : 0;
   const time = job => Date.parse(job.lastOperationAt || job.createdAt) || 0;
+  const createdTime = job => Date.parse(job.createdAt) || 0;
   return rows.filter(job => {
     if (category === "halfprice") {
       if (!job.halfPriceMode) return false;
@@ -119,7 +120,11 @@ export function journalRows(rows, { query, range, status, nurtureStatus = "", ta
       return false;
     }
     return time(job) >= since;
-  }).sort((a, b) => time(b) - time(a));
+  }).sort((a, b) => {
+    if (sort === "created_desc") return createdTime(b) - createdTime(a) || time(b) - time(a);
+    if (sort === "created_asc") return createdTime(a) - createdTime(b) || time(a) - time(b);
+    return time(b) - time(a);
+  });
 }
 
 export function Profile({ children }) {
@@ -290,19 +295,27 @@ const nurtureStatuses = [
   ["error", "同步异常"],
 ];
 
-export function NurtureTools({ query, nurtureStatus, onQueryChange, onNurtureStatusChange, view, setView }) {
+const sortOptions = [
+  ["operation_desc", "最近操作排序"],
+  ["created_desc", "导入时间 · 最新"],
+  ["created_asc", "导入时间 · 最早"],
+];
+
+export function NurtureTools({ query, nurtureStatus, sort = "operation_desc", onQueryChange, onNurtureStatusChange, onSortChange, view, setView }) {
   return <div className="journal-tools">
     <SearchField name="nurture-filter" label="搜索养号邮箱或任务编号" value={query} onChange={onQueryChange} />
     <Filter label="保活状态" value={nurtureStatus} options={nurtureStatuses} onChange={onNurtureStatusChange} />
+    <Filter label="排序方式" value={sort || "operation_desc"} options={sortOptions} onChange={onSortChange} />
     <div className="journal-switch">{[["list", List, "列表视图"], ["cards", LayoutGrid, "卡片视图"]].map(([key, Icon, title]) => <button key={key} type="button" aria-label={title} title={title} aria-pressed={view === key} onClick={() => setView(key)}><Icon size={16} /></button>)}</div>
   </div>;
 }
 
-export function TaskTools({ query, range, status, change, view, setView }) {
+export function TaskTools({ query, range, status, sort = "operation_desc", change, view, setView }) {
   return <div className="journal-tools">
     <SearchField name="task-filter" label="搜索邮箱或任务编号" value={query} onChange={value => change("query", value)} />
     <Filter label="操作时间" value={range} options={ranges} onChange={v => change("range", v)} />
     <Filter label="任务状态" value={status} options={statuses} onChange={v => change("status", v)} />
+    <Filter label="排序方式" value={sort || "operation_desc"} options={sortOptions} onChange={v => change("sort", v)} />
     <div className="journal-switch">{[["list", List, "列表视图"], ["cards", LayoutGrid, "卡片视图"]].map(([key, Icon, title]) => <button key={key} type="button" aria-label={title} title={title} aria-pressed={view === key} onClick={() => setView(key)}><Icon size={16} /></button>)}</div>
   </div>;
 }

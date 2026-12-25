@@ -635,6 +635,7 @@ async function handleApi(req, res, requestUrl) {
       renamedFilter: requestUrl.searchParams.get("renamedFilter") || "",
       category: requestUrl.searchParams.get("category") || "all",
       batchKey: requestUrl.searchParams.get("batchKey") || "",
+      sort: requestUrl.searchParams.get("sort") || "",
       ids: idsParam ? idsParam.split(",").map((v) => v.trim()).filter(Boolean).slice(0, 200) : null,
     });
     return;
@@ -661,6 +662,7 @@ async function handleApi(req, res, requestUrl) {
       renamedFilter: typeof body.renamedFilter === "string" ? body.renamedFilter : "",
       category: typeof body.category === "string" ? body.category : "all",
       batchKey: typeof body.batchKey === "string" ? body.batchKey : "",
+      sort: typeof body.sort === "string" ? body.sort : "",
       ids: Array.isArray(body.ids) ? body.ids.map((v) => String(v || "").trim()).filter(Boolean).slice(0, 200) : null,
       blockedIds: Array.isArray(body.blockedIds) ? body.blockedIds.map((v) => String(v || "").trim()).filter(Boolean) : null,
     });
@@ -712,14 +714,16 @@ async function handleApi(req, res, requestUrl) {
     if (body.sessionOnly !== undefined && typeof body.sessionOnly !== "boolean") throw httpError(400, "仅获取 Session 选项必须为布尔值");
     if (body.nurture !== undefined && typeof body.nurture !== "boolean") throw httpError(400, "养号模式选项必须为布尔值");
     if (body.halfPriceMode !== undefined && typeof body.halfPriceMode !== "boolean") throw httpError(400, "半价账号模式选项必须为布尔值");
+    if (body.halfPriceCheckOnly !== undefined && typeof body.halfPriceCheckOnly !== "boolean") throw httpError(400, "仅查验半价资格选项必须为布尔值");
     if (body.autoChangeEmail !== undefined && typeof body.autoChangeEmail !== "boolean") throw httpError(400, "自动换绑邮箱选项必须为布尔值");
     if (body.clearOtherSessions !== undefined && typeof body.clearOtherSessions !== "boolean") throw httpError(400, "清空其他会话选项必须为布尔值");
     if (body.nurtureAuthorize !== undefined && typeof body.nurtureAuthorize !== "boolean") throw httpError(400, "养号自动授权选项必须为布尔值");
     const halfPriceMode = body.halfPriceMode === true;
+    const halfPriceCheckOnly = halfPriceMode && body.halfPriceCheckOnly === true;
     const nurture = halfPriceMode || body.nurture === true;
-    const autoChangeEmail = halfPriceMode && body.autoChangeEmail !== false;
+    const autoChangeEmail = halfPriceMode && !halfPriceCheckOnly && body.autoChangeEmail !== false;
     const autoChangeEmailTier = body.autoChangeEmailTier === "long" ? "long" : "temp";
-    const clearOtherSessions = nurture && body.clearOtherSessions === true;
+    const clearOtherSessions = nurture && !halfPriceCheckOnly && body.clearOtherSessions === true;
     const nurtureAuthorize = nurture && !halfPriceMode && body.nurtureAuthorize === true;
     const nurtureTags = nurture ? normalizeNurtureTags(body.nurtureTags) : [];
     const skipPool = nurture ? true : body.skipPool === true;
@@ -747,7 +751,7 @@ async function handleApi(req, res, requestUrl) {
         await updateJobCredentials(existing, entry, { proxyUrl, hasProxyUpdate: true });
         return { job: existing, updated: true };
       }
-      return { job: await startJob(entry.email, entry, proxyUrl, { nurture, halfPriceMode, autoChangeEmail, autoChangeEmailTier, nurtureTags, clearOtherSessions, nurtureAuthorize, skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
+      return { job: await startJob(entry.email, entry, proxyUrl, { nurture, halfPriceMode, halfPriceCheckOnly, autoChangeEmail, autoChangeEmailTier, nurtureTags, clearOtherSessions, nurtureAuthorize, skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
     })));
     sendJson(res, 201, {
       jobs: results.map((item) => publicJob(item.job)),
@@ -866,8 +870,8 @@ async function handleApi(req, res, requestUrl) {
       while (queue.length) {
         const job = queue.shift();
         if (!job) break;
-        if (!job.nurture) {
-          results.push({ id: job.id, email: job.email, ok: false, error: "仅养号列表账号支持刷新订阅" });
+        if (!job.sessionReady) {
+          results.push({ id: job.id, email: job.email, ok: false, error: "账号尚未完成网页登录，无法刷新订阅" });
           continue;
         }
         const outcome = await sessionKeepalive.refreshSubscription(job);
@@ -1407,9 +1411,15 @@ async function sendJobsPage(res, requestedPage, options = {}) {
   const renamedFilter = String(normalizedOptions.renamedFilter || "");
   const category = String(normalizedOptions.category || "all");
   const batchKey = String(normalizedOptions.batchKey || "");
+  const sortMode = String(normalizedOptions.sort || "operation_desc");
   const idSet = normalizedOptions.ids?.length ? new Set(normalizedOptions.ids) : null;
 
-  const allJobs = listUniqueJobs().sort((a, b) => jobSortTimestamp(b) - jobSortTimestamp(a));
+  const createdTimestamp = (job) => Date.parse(job.createdAt) || 0;
+  const allJobs = listUniqueJobs().sort((a, b) => {
+    if (sortMode === "created_desc") return createdTimestamp(b) - createdTimestamp(a) || jobSortTimestamp(b) - jobSortTimestamp(a);
+    if (sortMode === "created_asc") return createdTimestamp(a) - createdTimestamp(b) || jobSortTimestamp(a) - jobSortTimestamp(b);
+    return jobSortTimestamp(b) - jobSortTimestamp(a);
+  });
   const halfPriceJobs = allJobs.filter((job) => job.halfPriceMode === true);
   const nurtureJobs = allJobs.filter((job) => job.nurture === true && !job.halfPriceMode);
   const taskJobs = allJobs.filter((job) => !job.nurture);
@@ -1621,7 +1631,8 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     lastOperationType: options.nurture ? "nurture" : options.sessionOnly ? "session_only" : "initial_authorization",
     nurture: options.nurture === true,
     halfPriceMode: options.halfPriceMode === true,
-    autoChangeEmail: options.halfPriceMode === true && options.autoChangeEmail !== false,
+    halfPriceCheckOnly: options.halfPriceMode === true && options.halfPriceCheckOnly === true,
+    autoChangeEmail: options.halfPriceMode === true && options.halfPriceCheckOnly !== true && options.autoChangeEmail !== false,
     autoChangeEmailTier: options.autoChangeEmailTier === "long" ? "long" : "temp",
     halfPriceUsed: false,
     halfPriceUsedAt: null,
@@ -1972,13 +1983,21 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
       const completedAt = new Date().toISOString();
       job.completedAt = completedAt;
       if (job.nurture) {
-        job.nurtureStatus = "alive";
-        job.nurtureLastKeepaliveAt = completedAt;
-        job.nurtureNextKeepaliveAt = sessionKeepalive.nextKeepaliveAt();
-        job.nurtureLastError = null;
-        job.prompt = isJobExported(job)
-          ? "已导出账号会话已就绪，每 1 小时保活（失效后自动停止）"
-          : "养号会话已就绪，每 1 小时自动同步保活";
+        if (job.halfPriceCheckOnly) {
+          job.nurtureStatus = "stopped";
+          job.nurtureLastKeepaliveAt = completedAt;
+          job.nurtureNextKeepaliveAt = null;
+          job.nurtureLastError = null;
+          job.prompt = "登录完成，正在查验半价资格（不开启保活）";
+        } else {
+          job.nurtureStatus = "alive";
+          job.nurtureLastKeepaliveAt = completedAt;
+          job.nurtureNextKeepaliveAt = sessionKeepalive.nextKeepaliveAt();
+          job.nurtureLastError = null;
+          job.prompt = isJobExported(job)
+            ? "已导出账号会话已就绪，每 1 小时保活（失效后自动停止）"
+            : "养号会话已就绪，每 1 小时自动同步保活";
+        }
       } else {
         job.prompt = "Session 获取完成，可以复制 Session JSON";
       }
@@ -2149,7 +2168,13 @@ async function runPostSessionLoginChecks(job) {
       ...(job.nurtureTags || []).filter((tag) => tag !== "半价资格"),
       "无半价",
     ]);
-    job.prompt = "已查验：当前账号无半价资格，未执行换绑";
+    if (job.halfPriceCheckOnly) {
+      job.nurtureStatus = "stopped";
+      job.nurtureNextKeepaliveAt = null;
+      job.prompt = "已查验：当前账号无半价资格（未开启保活）";
+    } else {
+      job.prompt = "已查验：当前账号无半价资格，未执行换绑";
+    }
     touch(job);
     await saveJobMetadata(job);
     return;
@@ -2157,6 +2182,14 @@ async function runPostSessionLoginChecks(job) {
 
   if (job.halfPriceMode && sub?.isHalfPrice) {
     const promoLabel = sub.eligiblePromo?.label || "50% off";
+    if (job.halfPriceCheckOnly) {
+      job.nurtureStatus = "stopped";
+      job.nurtureNextKeepaliveAt = null;
+      job.prompt = `已查验：具备半价资格（${promoLabel}），未开启保活`;
+      touch(job);
+      await saveJobMetadata(job);
+      return;
+    }
     if (job.autoChangeEmail && !job.emailRenamedFrom) {
       try {
         await withEmailJobLock(job.email, () => runDirectHalfPriceEmailChange(job, promoLabel));
@@ -5145,7 +5178,7 @@ async function finishSub2ApiAutoRepairFailure(job) {
 }
 
 async function exportSourceAccounts(res, ids, format, { markExported = true } = {}) {
-  if (format !== undefined && format !== "credentials" && format !== "sms") throw httpError(400, "不支持的导出格式");
+  if (format !== undefined && format !== "credentials" && format !== "account" && format !== "sms") throw httpError(400, "不支持的导出格式");
   const selected = resolveSelectedJobs(ids);
   const lines = [];
   for (const job of selected) {
@@ -5166,6 +5199,13 @@ async function exportSourceAccounts(res, ids, format, { markExported = true } = 
     }
     if (format === "credentials") {
       lines.push(`${job.email}----${password}----${totpSecret}`);
+      continue;
+    }
+    if (format === "account") {
+      const mailUrl = job.mailApiUrl || job.mailRequestBody || "";
+      const parts = [job.email, password, totpSecret];
+      if (mailUrl) parts.push(mailUrl);
+      lines.push(parts.join("----"));
       continue;
     }
     if (format === "sms") {
@@ -5678,6 +5718,7 @@ async function syncCompletedOutputs(force = false) {
             resultSaved: Boolean(metadata.result_saved && (await fileExists(outputPath))),
             nurture: metadata.nurture === true,
             halfPriceMode: metadata.half_price_mode === true,
+            halfPriceCheckOnly: metadata.half_price_check_only === true,
             autoChangeEmail: metadata.auto_change_email === true,
             autoChangeEmailTier: metadata.auto_change_email_tier === "long" ? "long" : "temp",
             halfPriceUsed: metadata.half_price_used === true,
@@ -5740,7 +5781,100 @@ async function syncCompletedOutputs(force = false) {
             ...newSmsState(),
           });
           return;
-        } catch {}
+        } catch {
+          if (metadata.deleted !== true && (metadata.nurture === true || metadata.half_price_mode === true)) {
+            const email = String(metadata.email || "").trim().toLowerCase();
+            if (isEmail(email) && !jobs.has(entry.name) && !deletedJobIds.has(entry.name)) {
+              const storedCredentials = await loadStoredLoginCredentials(email);
+              const metaStat = await fs.stat(path.join(outputDir, JOB_META_FILENAME)).catch(() => null);
+              const restoredAt = metadata.updated_at || metadata.created_at || metaStat?.mtime?.toISOString() || new Date().toISOString();
+              const restoredStatus = metadata.status === "failed" ? "failed" : "canceled";
+              const restoredNurtureStatus = metadata.nurture_status === "stopped" ? "stopped" : (restoredStatus === "failed" ? "stopped" : (metadata.nurture_status || "stopped"));
+              jobs.set(entry.name, {
+                id: entry.name,
+                email,
+                status: restoredStatus,
+                prompt: metadata.prompt || (restoredStatus === "failed" ? "登录未完成" : "已手动停止"),
+                createdAt: metadata.created_at || restoredAt,
+                updatedAt: metadata.updated_at || restoredAt,
+                lastOperationAt: metadata.last_operation_at || restoredAt,
+                lastOperationType: metadata.last_operation_type || (metadata.nurture === true ? "nurture" : "session_only"),
+                completedAt: metadata.completed_at || null,
+                outputPath,
+                sessionPath,
+                checkpointPath,
+                totpResultPath,
+                passwordAddResultPath,
+                emailChangeResultPath,
+                logs: "[restore] 已恢复未完成登录的养号/半价任务。\n",
+                lastError: metadata.last_error || null,
+                child: null,
+                parserTail: "",
+                resultSaved: false,
+                nurture: metadata.nurture === true,
+                halfPriceMode: metadata.half_price_mode === true,
+                halfPriceCheckOnly: metadata.half_price_check_only === true,
+                autoChangeEmail: metadata.auto_change_email === true,
+                autoChangeEmailTier: metadata.auto_change_email_tier === "long" ? "long" : "temp",
+                halfPriceUsed: metadata.half_price_used === true,
+                halfPriceUsedAt: metadata.half_price_used_at || null,
+                shareToken: typeof metadata.share_token === "string" && /^[A-Za-z0-9_-]{32,64}$/.test(metadata.share_token) ? metadata.share_token : null,
+                shareCreatedAt: metadata.share_created_at || null,
+                nurtureTags: metadata.nurture === true ? normalizeNurtureTags(metadata.nurture_tags) : [],
+                nurtureStatus: metadata.nurture === true ? restoredNurtureStatus : null,
+                nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || null,
+                nurtureNextKeepaliveAt: null,
+                nurtureKeepaliveCount: Number(metadata.nurture_keepalive_count || 0),
+                nurtureLastError: restoredNurtureStatus === "stopped" ? null : (metadata.nurture_last_error || null),
+                nurtureLastAutoReloginAt: metadata.nurture_last_auto_relogin_at || null,
+                nurtureSubscription: metadata.nurture_subscription && typeof metadata.nurture_subscription === "object" ? metadata.nurture_subscription : null,
+                clearOtherSessions: metadata.clear_other_sessions === true,
+                otherSessionsCleared: metadata.other_sessions_cleared === true,
+                exportedAt: metadata.exported_at || null,
+                sessionOnly: true,
+                sessionReady: false,
+                skipPool: true,
+                localBatchColor: normalizeLocalBatchColor(metadata.local_batch_color),
+                localBatchId: normalizeLocalBatchId(metadata.local_batch_id),
+                loginMode: metadata.login_mode === "password" || storedCredentials.password ? "password" : (metadata.login_mode || "manual"),
+                password: storedCredentials.password,
+                totpSecret: storedCredentials.totpSecret,
+                ...restoredCredentialFlags(metadata, storedCredentials),
+                mailApiUrl: validateMailApiUrl(metadata.mail_api_url) ? metadata.mail_api_url : null,
+                mailRequestBody: typeof metadata.mail_request_body === "string" ? metadata.mail_request_body : "",
+                proxyUrl: storedCredentials.proxyUrl,
+                proxyProtected: Boolean(storedCredentials.proxyUrl || metadata.proxy_protected || metadata.proxy_ip),
+                proxyIp: normalizeProxyIp(metadata.proxy_ip),
+                proxyCountry: normalizeProxyCountry(metadata.proxy_country) || extractProxyRegionFromUrl(storedCredentials.proxyUrl),
+                mailSeenCandidateKeys: new Set(),
+                mailCandidateCounts: new Map(),
+                mailStatus: "manual",
+                mailApiError: null,
+                mailPollRunning: false,
+                mailPollToken: null,
+                mailOtpRequestedAt: null,
+                currentPhone: null,
+                phoneError: null,
+                restartRequired: false,
+                attempt: Math.max(1, Number(metadata.attempt || 1)),
+                runId: null,
+                runMode: null,
+                queuedMode: "session_only",
+                queuedAt: null,
+                queuedStartPrompt: "正在建立网页登录会话",
+                fallbackInProgress: false,
+                ...restoredTotpSetupState(metadata, storedCredentials),
+                ...restoredProxyRiskState(metadata),
+                ...restoredAutoRepairState(metadata),
+                ...restoredEmailChangeState(metadata),
+                loginCheckpointAvailable: false,
+                securityCheckRequired: false,
+                ...newSmsState(),
+              });
+              return;
+            }
+          }
+        }
       }
 
       try {
@@ -6912,6 +7046,7 @@ async function saveJobMetadata(job) {
         result_saved: Boolean(job.resultSaved),
         nurture: Boolean(job.nurture),
         half_price_mode: Boolean(job.halfPriceMode),
+        half_price_check_only: Boolean(job.halfPriceCheckOnly),
         auto_change_email: Boolean(job.autoChangeEmail),
         auto_change_email_tier: job.autoChangeEmailTier === "long" ? "long" : "temp",
         half_price_used: Boolean(job.halfPriceUsed),

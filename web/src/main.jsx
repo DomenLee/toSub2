@@ -23,6 +23,7 @@ import {
   LogIn,
   Mail,
   MailCheck,
+  Menu,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -156,11 +157,41 @@ function App() {
   return <ConsoleApp />;
 }
 
+const VALID_CONSOLE_SCREENS = new Set(["tasks", "nurture", "halfprice", "pool", "smsPool", "overview", "usage"]);
+
+function readScreenFromHash() {
+  if (typeof window === "undefined") return "tasks";
+  const hash = window.location.hash.replace(/^#\/?/, "").trim();
+  return VALID_CONSOLE_SCREENS.has(hash) ? hash : "tasks";
+}
+
 function ConsoleApp() {
-  const [screen, setScreen] = useState("tasks");
+  const [screen, setScreenState] = useState(readScreenFromHash);
+  const setScreen = useCallback((next) => {
+    const resolved = VALID_CONSOLE_SCREENS.has(next) ? next : "tasks";
+    setScreenState(resolved);
+    if (typeof window !== "undefined") {
+      const targetHash = resolved === "tasks" ? "" : `#${resolved}`;
+      if (window.location.hash !== targetHash) {
+        const nextUrl = `${window.location.pathname}${window.location.search}${targetHash}`;
+        try {
+          window.history.replaceState(null, "", nextUrl);
+        } catch {
+          window.location.hash = targetHash;
+        }
+      }
+    }
+  }, []);
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const onHashChange = () => setScreenState(readScreenFromHash());
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [showAllIssues, setShowAllIssues] = useState(false);
   const syncSection = useRef(null);
-  const [filters, setFilters] = useState({ query: "", range: "all", status: "", category: "all", batchKey: "" });
+  const [filters, setFilters] = useState({ query: "", range: "all", status: "", category: "all", batchKey: "", sort: "operation_desc" });
   const [preferredView, setPreferredView] = useState(null);
   const [compact, setCompact] = useState(() => window.matchMedia?.("(max-width:760px)").matches || false);
   useEffect(() => {
@@ -195,6 +226,7 @@ function ConsoleApp() {
   const [batchSessionOnly, setBatchSessionOnly] = useState(false);
   const [batchNurture, setBatchNurture] = useState(false);
   const [batchHalfPrice, setBatchHalfPrice] = useState(false);
+  const [batchHalfPriceCheckOnly, setBatchHalfPriceCheckOnly] = useState(true);
   const [batchAutoChangeEmail, setBatchAutoChangeEmail] = useState(true);
   const [batchAutoChangeEmailTier, setBatchAutoChangeEmailTier] = useState("temp");
   const [batchClearOtherSessions, setBatchClearOtherSessions] = useState(true);
@@ -297,6 +329,13 @@ function ConsoleApp() {
     intervalMinutes: 5,
   });
   const [uploadNotice, setUploadNotice] = useState("");
+  const [toolbarFeedback, setToolbarFeedback] = useState("");
+  const toolbarFeedbackTimer = useRef(null);
+  function showToolbarFeedback(message) {
+    setToolbarFeedback(message);
+    if (toolbarFeedbackTimer.current) window.clearTimeout(toolbarFeedbackTimer.current);
+    toolbarFeedbackTimer.current = window.setTimeout(() => setToolbarFeedback(""), 2600);
+  }
   const [emailPool, setEmailPool] = useState({ available: null, reserved: 0, used: 0, blocked: 0, items: [] });
   const [emailPoolOpen, setEmailPoolOpen] = useState(false);
   const [emailPoolText, setEmailPoolText] = useState("");
@@ -593,6 +632,7 @@ function ConsoleApp() {
     if (requestRenamed) params.set("renamedFilter", requestRenamed);
     if (requestCategory && requestCategory !== "all") params.set("category", requestCategory);
     if (filters.batchKey) params.set("batchKey", filters.batchKey);
+    if (filters.sort && filters.sort !== "operation_desc") params.set("sort", filters.sort);
     const readCurrentPage = () => emailFilter.length
       ? apiFetch(token, "/api/jobs/query", {
           method: "POST",
@@ -611,6 +651,7 @@ function ConsoleApp() {
             renamedFilter: requestRenamed,
             category: requestCategory,
             batchKey: filters.batchKey,
+            sort: filters.sort || "operation_desc",
           }),
           signal: controller.signal,
         })
@@ -649,7 +690,7 @@ function ConsoleApp() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [token, emailFilter, page, screen, filters.query, filters.range, filters.status, filters.category, filters.batchKey, nurtureStatusFilter, nurtureTagFilter, exportStateFilter, healthFilter, promoFilter, usedFilter, renamedFilter]);
+  }, [token, emailFilter, page, screen, filters.query, filters.range, filters.status, filters.category, filters.batchKey, filters.sort, nurtureStatusFilter, nurtureTagFilter, exportStateFilter, healthFilter, promoFilter, usedFilter, renamedFilter]);
 
   useEffect(() => {
     if (!token || !features.sub2apiMonitor) return undefined;
@@ -752,7 +793,7 @@ function ConsoleApp() {
     || (job.skipPool && !job.sessionOnly)
   ));
   const keepaliveEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady);
-  const subscriptionEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady);
+  const subscriptionEligibleSelected = selectedJobs.filter((job) => job.sessionReady);
   const nurtureAuthorizeEligibleSelected = selectedJobs.filter((job) => job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status));
 
   useEffect(() => {
@@ -1092,8 +1133,16 @@ function ConsoleApp() {
           text: batchText,
           proxyUrl: accountProxyUrl.trim(),
           nurture: batchNurture || batchHalfPrice,
-          ...(batchHalfPrice ? { halfPriceMode: true, autoChangeEmail: batchAutoChangeEmail, autoChangeEmailTier: batchAutoChangeEmailTier } : {}),
-          ...((batchNurture || batchHalfPrice) ? { clearOtherSessions: batchClearOtherSessions, nurtureAuthorize: batchHalfPrice ? false : batchNurtureAuthorize } : {}),
+          ...(batchHalfPrice ? {
+            halfPriceMode: true,
+            halfPriceCheckOnly: batchHalfPriceCheckOnly,
+            autoChangeEmail: batchHalfPriceCheckOnly ? false : batchAutoChangeEmail,
+            autoChangeEmailTier: batchAutoChangeEmailTier,
+          } : {}),
+          ...((batchNurture || batchHalfPrice) ? {
+            clearOtherSessions: (batchHalfPrice && batchHalfPriceCheckOnly) ? false : batchClearOtherSessions,
+            nurtureAuthorize: batchHalfPrice ? false : batchNurtureAuthorize,
+          } : {}),
           ...((batchNurture || batchHalfPrice) && batchNurtureTags.length ? { nurtureTags: batchNurtureTags } : {}),
           skipPool: (batchNurture || batchHalfPrice) ? true : batchSkipPool,
           sessionOnly: (batchNurture || batchHalfPrice) ? true : batchSessionOnly,
@@ -1313,7 +1362,7 @@ function ConsoleApp() {
           : job
       )));
       setSelectedJobIds(new Set());
-      setUploadNotice(`已批量复制 ${ids.length} 个账号（账密----2FA 格式），已标记“已导出”（当前会话继续保活，失效后自动停止）`);
+      showToolbarFeedback(`已复制 ${ids.length} 个账号（已标记已导出）`);
       setError("");
     } catch (requestError) {
       setError(requestError.message);
@@ -1336,7 +1385,7 @@ function ConsoleApp() {
       const text = (await response.text()).replace(/^\uFEFF/, "").trimEnd();
       await copyTextToClipboard(text);
       setSelectedJobIds(new Set());
-      setUploadNotice(`已复制 ${ids.length} 个账号（邮箱----密码----2FA----邮箱URL 格式，未标记“已导出”）`);
+      showToolbarFeedback(`已复制 ${ids.length} 个账号（接码格式）`);
       setError("");
     } catch (requestError) {
       setError(requestError.message);
@@ -1353,7 +1402,7 @@ function ConsoleApp() {
       const response = await fetch("/api/jobs/export-source", {
         method: "POST",
         headers: { "content-type": "application/json", "x-console-token": token },
-        body: JSON.stringify({ ids, ...(format === "credentials" ? { format } : {}) }),
+        body: JSON.stringify({ ids, ...(format === "credentials" || format === "account" ? { format } : {}) }),
       });
       if (!response.ok) throw new Error((await response.json()).error || "原始信息导出失败");
       await saveDownloadResponse(response, `chatgpt-account-source-${ids.length}-accounts-${localTimestamp()}.txt`);
@@ -1559,7 +1608,7 @@ function ConsoleApp() {
   }
 
   async function toggleHalfPriceUsed(job) {
-    if (!token || !job?.id) return;
+    if (!token || !job?.id) return null;
     const nextUsed = !job.halfPriceUsed;
     setError("");
     try {
@@ -1572,14 +1621,15 @@ function ConsoleApp() {
           ? { ...row, halfPriceUsed: data.halfPriceUsed, halfPriceUsedAt: data.halfPriceUsedAt }
           : row
       )));
-      setUploadNotice(`${job.email} 已标记为${nextUsed ? "已使用" : "未使用"}`);
+      return { ok: true, used: nextUsed };
     } catch (requestError) {
       setError(requestError.message);
+      return { ok: false };
     }
   }
 
   async function shareHalfPriceJob(job) {
-    if (!token || !job?.id) return;
+    if (!token || !job?.id) return null;
     setError("");
     try {
       const data = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/share`, {
@@ -1595,9 +1645,10 @@ function ConsoleApp() {
         copied = false;
       }
       setShareBanner({ email: job.email, url, copied });
-      setUploadNotice(copied ? `已生成并复制 ${job.email} 的礼品卡分享链接` : `已生成 ${job.email} 的礼品卡分享链接`);
+      return { ok: true, url, copied };
     } catch (requestError) {
       setError(requestError.message);
+      return { ok: false };
     }
   }
 
@@ -1628,7 +1679,7 @@ function ConsoleApp() {
           onUpload={() => uploadSelected([job.id])}
           onKeepalive={job.nurture && job.sessionReady ? () => triggerKeepalive([job.id]) : undefined}
           onNurtureAuthorize={job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status) ? () => triggerNurtureAuthorize([job.id]) : undefined}
-          onRefreshSubscription={job.nurture && job.sessionReady ? () => triggerSubscriptionRefresh([job.id]) : undefined}
+          onRefreshSubscription={job.sessionReady ? () => triggerSubscriptionRefresh([job.id]) : undefined}
           onOpenBillingPortal={job.nurture && job.sessionReady && (!job.nurtureSubscription || job.nurtureSubscription.isStripe) ? () => openBillingPortal(job) : undefined}
           onToggleHalfPriceUsed={job.halfPriceMode ? () => toggleHalfPriceUsed(job) : undefined}
           onShareHalfPrice={() => shareHalfPriceJob(job)}
@@ -1724,7 +1775,19 @@ function ConsoleApp() {
             {autoProxy.enabled && autoProxy.configured ? `自动代理 · ${autoProxyRegionLabel(autoProxy.region)}` : "自动代理"}
           </button>}
         </div>
-        <nav className="journal-nav" aria-label="工作台">{Object.entries(pages).filter(([key]) => {
+        <button
+          type="button"
+          className="mobile-nav-toggle"
+          aria-expanded={mobileNavOpen}
+          aria-controls="workspace-nav"
+          onClick={() => setMobileNavOpen((open) => !open)}
+        >
+          <Menu size={16} />
+          <span>{pages[screen]}</span>
+          <ChevronDown size={14} className={mobileNavOpen ? "open" : ""} />
+        </button>
+        {mobileNavOpen && <div className="mobile-nav-backdrop" onClick={() => setMobileNavOpen(false)} aria-hidden="true" />}
+        <nav id="workspace-nav" className={`journal-nav${mobileNavOpen ? " mobile-open" : ""}`} aria-label="工作台">{Object.entries(pages).filter(([key]) => {
           if (key === "smsPool") return features.smsCdkPool;
           if (key === "nurture" || key === "halfprice") return Boolean(features.nurture);
           return key === "tasks" || (key === "pool" ? features.emailChange : features.linkedAccounts);
@@ -1738,6 +1801,7 @@ function ConsoleApp() {
               setFilters((current) => ({ ...current, query: "", batchKey: "" }));
             }
             setScreen(key);
+            setMobileNavOpen(false);
             if (key === "pool") refreshEmailPool();
           }}>{title}</button>)}</nav>
         <Profile />
@@ -1752,7 +1816,7 @@ function ConsoleApp() {
             : screen === "halfprice" ? <span className="nurture-summary-inline"><span>半价账号 {serverNurtureStats?.total ?? 0}</span><span>已确认半价 {serverNurtureStats?.halfPriceEligible ?? 0}</span><span>保活正常 {serverNurtureStats?.alive ?? 0}</span><span>自动登录 → 查半价 → 换绑 → 清空会话保活</span></span>
             : screen === "overview" ? "账号调度状态与待处理事项" : screen === "usage" ? "当前托管账号的已有额度快照" : `可用邮箱 ${emailPool.available ?? "—"} 个`}</p></div>
           {screen === "pool" ? <button className="primary-button" onClick={() => { setEmailPoolError(""); setEmailPoolNotice(""); setEmailPoolOpen(true); }}><Plus size={16} />导入邮箱</button>
-            : screen === "halfprice" ? <button className="primary-button batch-add-button" onClick={() => { setBatchError(""); setBatchHalfPrice(true); setBatchNurture(true); setBatchAutoChangeEmail(true); setBatchClearOtherSessions(true); setBatchNurtureAuthorize(false); setBatchSkipPool(true); setBatchSessionOnly(true); setBatchOpen(true); }} disabled={!token}><ListPlus size={16} />批量导入半价号</button>
+            : screen === "halfprice" ? <button className="primary-button batch-add-button" onClick={() => { setBatchError(""); setBatchHalfPrice(true); setBatchHalfPriceCheckOnly(true); setBatchNurture(true); setBatchAutoChangeEmail(false); setBatchClearOtherSessions(false); setBatchNurtureAuthorize(false); setBatchSkipPool(true); setBatchSessionOnly(true); setBatchOpen(true); }} disabled={!token}><ListPlus size={16} />批量导入半价号</button>
             : screen === "nurture" ? <button className="primary-button batch-add-button" onClick={() => { setBatchError(""); setBatchHalfPrice(false); setBatchNurture(true); setBatchSkipPool(true); setBatchSessionOnly(true); setBatchOpen(true); }} disabled={!token}><ListPlus size={16} />批量导入养号</button>
             : <button className="primary-button batch-add-button" onClick={() => { setBatchError(""); setBatchHalfPrice(false); setBatchNurture(false); setBatchOpen(true); }} disabled={!token}><ListPlus size={16} />批量添加任务</button>}
         </div>}
@@ -2149,8 +2213,10 @@ function ConsoleApp() {
             <NurtureTools
               query={filters.query}
               nurtureStatus={nurtureStatusFilter}
+              sort={filters.sort}
               onQueryChange={(value) => changeFilter("query", value)}
               onNurtureStatusChange={(value) => { setNurtureStatusFilter(value); setPage(1); }}
+              onSortChange={(value) => changeFilter("sort", value)}
               view={view}
               setView={setPreferredView}
             />
@@ -2167,6 +2233,7 @@ function ConsoleApp() {
               {!!selectedJobIds.size && <button type="button" className="selection-text-button" onClick={() => setSelectedJobIds(new Set())}>
                 清除选择
               </button>}
+              {toolbarFeedback && <span className="inline-action-pill" role="status"><Check size={12} />{toolbarFeedback}</span>}
             </div>
             <div className="bulk-actions">
               {features.cancelAll && Boolean(stats.active || stats.queued || stats.waiting) && (
@@ -2221,8 +2288,8 @@ function ConsoleApp() {
               </button>
               <div id="bulk-advanced-actions" className={`bulk-advanced-actions${bulkActionsOpen ? " open" : ""}`}>
                 {features.sourceExport && (
-                  <button type="button" className="secondary-button bulk-button" onClick={() => exportSelectedSource("credentials")} disabled={!selectedJobIds.size || Boolean(batchAction)} title="按 账号----密码----2FA密钥 格式导出">
-                    <FileText size={16} />导出账密 / 2FA
+                  <button type="button" className="secondary-button bulk-button" onClick={() => exportSelectedSource("account")} disabled={!selectedJobIds.size || Boolean(batchAction)} title="按 邮箱----密码----2FA密钥----取码地址 格式导出（不含代理）">
+                    <FileText size={16} />导出账号
                   </button>
                 )}
                 {features.sourceExport && (
@@ -2254,7 +2321,7 @@ function ConsoleApp() {
                     授权 / 绑手机（{nurtureAuthorizeEligibleSelected.length}）
                   </button>
                 )}
-                {isNurtureScreen && subscriptionEligibleSelected.length > 0 && (
+                {subscriptionEligibleSelected.length > 0 && (
                   <button
                     type="button"
                     className="secondary-button bulk-button"
@@ -3015,7 +3082,9 @@ function ConsoleApp() {
               <>
                 <p className="batch-mode">
                   {batchHalfPrice
-                    ? `当前模式 · 半价账号流水线（自动登录 → 查验半价资格 → 命中后自动从邮箱池换绑 → 清空其他会话并进入 1 小时保活；邮箱池可用 ${emailPool.available ?? 0} 个）`
+                    ? (batchHalfPriceCheckOnly
+                        ? "当前模式 · 仅查验半价资格（自动登录 → 获取半价资格标签后结束，不换绑、不清空会话、不开启保活）"
+                        : `当前模式 · 半价账号流水线（自动登录 → 查验半价资格 → 命中后自动从邮箱池换绑 → 清空其他会话并进入 1 小时保活；邮箱池可用 ${emailPool.available ?? 0} 个）`)
                     : "当前模式 · 养号保活（自动分批次，登录后保留 Session，每 1 小时保活，会话失效自动密码+2FA重登）"}
                 </p>
                 {batchHalfPrice && (
@@ -3023,30 +3092,57 @@ function ConsoleApp() {
                     <label className="batch-pool-option">
                       <input
                         type="checkbox"
-                        checked={batchAutoChangeEmail}
+                        checked={batchHalfPriceCheckOnly}
                         disabled={batchBusy}
-                        onChange={(event) => setBatchAutoChangeEmail(event.target.checked)}
+                        onChange={(event) => {
+                          const next = event.target.checked;
+                          setBatchHalfPriceCheckOnly(next);
+                          if (next) {
+                            setBatchAutoChangeEmail(false);
+                            setBatchClearOtherSessions(false);
+                          } else {
+                            setBatchAutoChangeEmail(true);
+                            setBatchClearOtherSessions(true);
+                          }
+                        }}
                       />
                       <span>
-                        <strong>命中半价资格后自动从邮箱池换绑邮箱（默认开启）</strong>
-                        <small>仅对确认有半价资格（如 Plus 1 个月 5 折）的账号消耗邮箱池换绑；无半价资格的账号自动标为“无半价”并跳过换绑</small>
+                        <strong>仅导入并查验半价资格（推荐 · 默认开启）</strong>
+                        <small>仅完成登录与半价资格识别并打标，不消耗邮箱池换绑、不清空会话、不开启 1 小时定时保活</small>
                       </span>
                     </label>
-                    {batchAutoChangeEmail && (
-                      <div className="change-email-tier-row" role="radiogroup" aria-label="自动换绑邮箱分类">
-                        <span className="change-email-tier-label">换绑邮箱分类</span>
-                        <label>
-                          <input type="radio" name="batch-halfprice-tier" checked={batchAutoChangeEmailTier === "temp"} disabled={batchBusy} onChange={() => setBatchAutoChangeEmailTier("temp")} />
-                          <span>临时邮箱（默认 · 可用 {emailPool.availableTemp ?? 0}）</span>
+                    {!batchHalfPriceCheckOnly && (
+                      <>
+                        <label className="batch-pool-option">
+                          <input
+                            type="checkbox"
+                            checked={batchAutoChangeEmail}
+                            disabled={batchBusy}
+                            onChange={(event) => setBatchAutoChangeEmail(event.target.checked)}
+                          />
+                          <span>
+                            <strong>命中半价资格后自动从邮箱池换绑邮箱</strong>
+                            <small>仅对确认有半价资格（如 Plus 1 个月 5 折）的账号消耗邮箱池换绑；无半价资格的账号自动标为“无半价”并跳过换绑</small>
+                          </span>
                         </label>
-                        <label>
-                          <input type="radio" name="batch-halfprice-tier" checked={batchAutoChangeEmailTier === "long"} disabled={batchBusy} onChange={() => setBatchAutoChangeEmailTier("long")} />
-                          <span>长效邮箱（可用 {emailPool.availableLong ?? 0}）</span>
-                        </label>
-                      </div>
+                        {batchAutoChangeEmail && (
+                          <div className="change-email-tier-row" role="radiogroup" aria-label="自动换绑邮箱分类">
+                            <span className="change-email-tier-label">换绑邮箱分类</span>
+                            <label>
+                              <input type="radio" name="batch-halfprice-tier" checked={batchAutoChangeEmailTier === "temp"} disabled={batchBusy} onChange={() => setBatchAutoChangeEmailTier("temp")} />
+                              <span>临时邮箱（默认 · 可用 {emailPool.availableTemp ?? 0}）</span>
+                            </label>
+                            <label>
+                              <input type="radio" name="batch-halfprice-tier" checked={batchAutoChangeEmailTier === "long"} disabled={batchBusy} onChange={() => setBatchAutoChangeEmailTier("long")} />
+                              <span>长效邮箱（可用 {emailPool.availableLong ?? 0}）</span>
+                            </label>
+                          </div>
+                        )}
+                      </>
                     )}
                   </>
                 )}
+                {!(batchHalfPrice && batchHalfPriceCheckOnly) && (
                 <label className="batch-pool-option">
                   <input
                     type="checkbox"
@@ -3055,10 +3151,11 @@ function ConsoleApp() {
                     onChange={(event) => setBatchClearOtherSessions(event.target.checked)}
                   />
                   <span>
-                    <strong>{batchHalfPrice ? "换绑完成后清空其他会话并进入保活（默认开启）" : "导入时清空其他会话（踢掉其他设备后自动重登）"}</strong>
+                    <strong>{batchHalfPrice ? "换绑完成后清空其他会话并进入保活" : "导入时清空其他会话（踢掉其他设备后自动重登）"}</strong>
                     <small>{batchHalfPrice ? "换绑成功后自动用新邮箱重登、调用全设备注销踢掉旧会话，再建立干净会话进入 1 小时保活" : "首次登录后自动调用全设备注销并立即同 IP 重登，仅保留本次干净会话；已开启 2FA 时会自动等待下一个 30 秒周期"}</small>
                   </span>
                 </label>
+                )}
                 {!batchHalfPrice && (
                   <label className="batch-pool-option">
                     <input
@@ -3443,7 +3540,27 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
   const [mobileCollapsed, setMobileCollapsed] = useState(terminal);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [copyNotice, setCopyNotice] = useState("");
+  const [emailCopied, setEmailCopied] = useState(false);
+  const [rowFlash, setRowFlash] = useState(false);
+  const [usedFeedback, setUsedFeedback] = useState("");
+  const [shareFeedback, setShareFeedback] = useState("");
   const [proxyIpCopied, setProxyIpCopied] = useState(false);
+  const copyNoticeTimer = useRef(null);
+  const rowFlashTimer = useRef(null);
+  const usedFeedbackTimer = useRef(null);
+  const shareFeedbackTimer = useRef(null);
+
+  function flashRowFeedback(message) {
+    if (message) {
+      setCopyNotice(message);
+      if (copyNoticeTimer.current) window.clearTimeout(copyNoticeTimer.current);
+      copyNoticeTimer.current = window.setTimeout(() => setCopyNotice(""), 2200);
+    }
+    setRowFlash(false);
+    requestAnimationFrame(() => setRowFlash(true));
+    if (rowFlashTimer.current) window.clearTimeout(rowFlashTimer.current);
+    rowFlashTimer.current = window.setTimeout(() => setRowFlash(false), 950);
+  }
   const [changeEmailOpen, setChangeEmailOpen] = useState(false);
   const [changeEmail, setChangeEmail] = useState({ newEmail: "", mailApiUrl: "", mailRequestBody: "" });
   const [changeEmailError, setChangeEmailError] = useState("");
@@ -3475,10 +3592,55 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
 
   async function copyEmail() {
     try {
-      await navigator.clipboard.writeText(job.email);
-      setCopyNotice("账号已复制");
+      await copyTextToClipboard(job.email);
+      setEmailCopied(true);
+      window.setTimeout(() => setEmailCopied(false), 1800);
+      flashRowFeedback("账号已复制");
     } catch {
-      setCopyNotice(`复制失败，请手动选择账号：${job.email}`);
+      flashRowFeedback(`复制失败，请手动选择账号：${job.email}`);
+    }
+  }
+
+  async function copyAccountInfo() {
+    setSubmitting(true);
+    try {
+      const creds = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/credentials`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      const mailTarget = creds.mailApiUrl || creds.mailRequestBody || "";
+      const parts = [creds.email || job.email, creds.password || "", creds.totpSecret || ""];
+      if (mailTarget) parts.push(mailTarget);
+      await copyTextToClipboard(parts.join("----"));
+      flashRowFeedback("账号信息已复制");
+    } catch (requestError) {
+      onError(requestError.message || "复制账号信息失败");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleToggleHalfPriceUsed() {
+    if (!onToggleHalfPriceUsed) return;
+    const outcome = await onToggleHalfPriceUsed();
+    if (outcome?.ok) {
+      const label = outcome.used ? "已标记已用" : "已改为未使用";
+      setUsedFeedback(label);
+      if (usedFeedbackTimer.current) window.clearTimeout(usedFeedbackTimer.current);
+      usedFeedbackTimer.current = window.setTimeout(() => setUsedFeedback(""), 1800);
+      flashRowFeedback(label);
+    }
+  }
+
+  async function handleShareHalfPrice() {
+    if (!onShareHalfPrice) return;
+    const outcome = await onShareHalfPrice();
+    if (outcome?.ok) {
+      const label = outcome.copied ? "已复制链接" : "已生成链接";
+      setShareFeedback(label);
+      if (shareFeedbackTimer.current) window.clearTimeout(shareFeedbackTimer.current);
+      shareFeedbackTimer.current = window.setTimeout(() => setShareFeedback(""), 2200);
+      flashRowFeedback(outcome.copied ? "礼品卡链接已复制" : "礼品卡链接已生成");
     }
   }
 
@@ -3743,7 +3905,7 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
   const activeTaskKind = isRunning ? "running" : isWaitingInput ? "waiting" : isQueued ? "queued" : "";
 
   return (
-    <tr className={`job-row status-${job.status}${isActiveTask ? " is-active-task" : ""}${job.skipPool || (linkedAccountEnabled && linkedAccount && !linkedAccount.accountID) ? " pool-unlinked" : ""}${(job.skipPool || job.sessionOnly) && Number.isInteger(job.localBatchColor) && job.localBatchColor >= 0 && job.localBatchColor < 7 ? ` local-batch-color-${job.localBatchColor}` : ""}${mobileCollapsed ? " mobile-collapsed" : ""}`}>
+    <tr className={`job-row status-${job.status}${isActiveTask ? " is-active-task" : ""}${rowFlash ? " row-feedback-flash" : ""}${job.skipPool || (linkedAccountEnabled && linkedAccount && !linkedAccount.accountID) ? " pool-unlinked" : ""}${(job.skipPool || job.sessionOnly) && Number.isInteger(job.localBatchColor) && job.localBatchColor >= 0 && job.localBatchColor < 7 ? ` local-batch-color-${job.localBatchColor}` : ""}${mobileCollapsed ? " mobile-collapsed" : ""}`}>
       <td className="select-cell" data-label="选择">
         <label><input
           type="checkbox"
@@ -3756,7 +3918,7 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
       <td data-label="账号">
         <div className="account-cell">
           <div className="account-details">
-            <div className="account-identity"><button className="identity-link" type="button" disabled={!accountActions} onClick={accountActions?.detail}><strong title={job.email}>{job.email}</strong></button><button type="button" className="copy-account" aria-label={`复制账号 ${job.email}`} onClick={copyEmail}><Copy size={13} /></button></div>
+            <div className="account-identity"><button className="identity-link" type="button" disabled={!accountActions} onClick={accountActions?.detail}><strong title={job.email}>{job.email}</strong></button><button type="button" className={`copy-account${emailCopied ? " is-copied" : ""}`} aria-label={`复制账号 ${job.email}`} onClick={copyEmail}>{emailCopied ? <Check size={13} /> : <Copy size={13} />}</button></div>
             {job.sessionOnly && accountActions && <button type="button" className="account-session-copy" disabled={accountActions.busy} onClick={accountActions.copy}>
               {accountActions.busy ? <LoaderCircle className="spin" size={13} /> : <Copy size={13} />}
               {accountActions.busy ? "正在获取 Session…" : "复制 Session"}
@@ -3810,7 +3972,12 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
         )}
       </td>
       <td data-label="状态"><StatusBadge status={job.status} /></td>
-      <td data-label={job.nurture ? "保活状态" : "号池状态"}>{job.nurture ? <NurtureHealth job={job} /> : linkedAccountEnabled ? <AccountHealth job={job} item={linkedAccount} loading={linkedAccountLoading} /> : "—"}</td>
+      <td data-label={job.nurture ? "保活状态" : "号池状态"}>{job.nurture ? <NurtureHealth job={job} /> : (
+        <>
+          {linkedAccountEnabled ? <AccountHealth job={job} item={linkedAccount} loading={linkedAccountLoading} /> : (!job.nurtureSubscription ? "—" : null)}
+          {job.nurtureSubscription && <NurtureSubscriptionBadge sub={job.nurtureSubscription} />}
+        </>
+      )}</td>
       <td className="step-cell" data-label="当前操作">
         <div className="step-header">
           <span className="operation-kind">{operationLabel(job.lastOperationType)}</span>
@@ -4127,23 +4294,23 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
           {onToggleHalfPriceUsed && (
             <button
               type="button"
-              className={`halfprice-row-btn used-toggle${job.halfPriceUsed ? " is-used" : ""}`}
-              onClick={onToggleHalfPriceUsed}
+              className={`halfprice-row-btn used-toggle${job.halfPriceUsed ? " is-used" : ""}${usedFeedback ? " feedback-done" : ""}`}
+              onClick={handleToggleHalfPriceUsed}
               title={job.halfPriceUsed ? (job.halfPriceUsedAt ? `已于 ${journalTime(job.halfPriceUsedAt)} 标记已使用，点击改为未使用` : "点击改为未使用") : "标记为已使用"}
             >
               <Check size={13} />
-              {job.halfPriceUsed ? "已使用" : "标记已用"}
+              {usedFeedback || (job.halfPriceUsed ? "已使用" : "标记已用")}
             </button>
           )}
           {onShareHalfPrice && job.halfPriceMode && (
             <button
               type="button"
-              className="halfprice-row-btn share-btn"
-              onClick={onShareHalfPrice}
+              className={`halfprice-row-btn share-btn${shareFeedback ? " feedback-done" : ""}`}
+              onClick={handleShareHalfPrice}
               title="生成并复制专属礼品卡分享链接"
             >
-              <Gift size={13} />
-              分享
+              {shareFeedback ? <Check size={13} /> : <Gift size={13} />}
+              {shareFeedback || "分享"}
             </button>
           )}
           <button ref={menu.trigger} type="button" className="actions-toggle" aria-label={`更多操作 ${job.email}`} aria-expanded={actionsOpen} aria-controls={actionsId} onClick={() => setActionsOpen(v => !v)}><span aria-hidden="true">···</span><span className="sr-only">{actionsOpen ? "收起" : "更多"}</span></button>
@@ -4155,8 +4322,11 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
         }}>
           {onLocate && <button type="button" onClick={onLocate}>定位授权任务</button>}
           {accountActions && <button type="button" className="account-detail-button" onClick={accountActions.detail}>账号详情</button>}
+          <button type="button" onClick={copyAccountInfo} disabled={submitting} title="按 邮箱----密码----2FA密钥----取码地址 格式复制账号信息">
+            <Copy size={16} />复制账号信息
+          </button>
           {onShareHalfPrice && !job.halfPriceMode && (
-            <button type="button" className="keepalive-button" onClick={onShareHalfPrice} disabled={submitting} title="生成并复制专属礼品卡分享链接">
+            <button type="button" className="keepalive-button" onClick={handleShareHalfPrice} disabled={submitting} title="生成并复制专属礼品卡分享链接">
               <Gift size={16} />分享礼品卡
             </button>
           )}

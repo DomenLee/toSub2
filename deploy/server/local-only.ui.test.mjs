@@ -125,11 +125,11 @@ export async function testLocalOnlyUI(directory) {
     assert.equal(submissions[3].forcePriority, true);
     console.log("PASS: compiled pool groups, retry, reset, opt-out, empty selection and force priority");
     document.querySelector('.select-cell input').click();
-    await until(() => [...document.querySelectorAll("button")].some(button => button.textContent.includes("导出账密")));
+    await until(() => [...document.querySelectorAll("button")].some(button => button.textContent.includes("导出账号")));
     const button = text => [...document.querySelectorAll("button")].find(item => item.textContent.includes(text));
-    button("导出账密").click();
+    button("导出账号").click();
     await until(() => exports.length === 1);
-    assert.equal(exports[0].format, "credentials");
+    assert.equal(exports[0].format, "account");
     await until(() => !button("导出原始信息").disabled);
     button("导出原始信息").click();
     await until(() => exports.length === 2);
@@ -218,10 +218,10 @@ export async function testLocalOnlyUI(directory) {
     const selectGroupBtn = doc2.querySelector(".batch-select-group");
     assert.ok(selectGroupBtn && selectGroupBtn.textContent.includes("全选该组（2）"));
     selectGroupBtn.click();
-    await until2(() => [...doc2.querySelectorAll("button")].some(b => b.textContent.includes("导出账密")));
-    [...doc2.querySelectorAll("button")].find(b => b.textContent.includes("导出账密")).click();
+    await until2(() => [...doc2.querySelectorAll("button")].some(b => b.textContent.includes("导出账号")));
+    [...doc2.querySelectorAll("button")].find(b => b.textContent.includes("导出账号")).click();
     await until2(() => batchExportCalls.length === 1);
-    assert.deepEqual(batchExportCalls[0], { ids: ["22222222-1111-4111-8111-222222222222", "22222222-1111-4111-8111-333333333333"], format: "credentials" });
+    assert.deepEqual(batchExportCalls[0], { ids: ["22222222-1111-4111-8111-222222222222", "22222222-1111-4111-8111-333333333333"], format: "account" });
     // Clear batch filter to continue testing enable-pool
     sandChip.click();
     await until2(() => doc2.querySelectorAll(".job-row").length === 3);
