@@ -349,6 +349,7 @@ export function journalTime(value, fallback = "—") {
 
 export function PoolList({ pool, selected, setSelected, busy, remove, pickup, useEmail, error, notice, refresh }) {
   const [query, setQuery] = useState("");
+  const [tierFilter, setTierFilter] = useState("all");
   const [opening, setOpening] = useState("");
   const [pickupError, setPickupError] = useState("");
   const [actionNotice, setActionNotice] = useState("");
@@ -429,9 +430,21 @@ export function PoolList({ pool, selected, setSelected, busy, remove, pickup, us
       }
     }
   }
-  const filtered = (pool.items || []).filter(item => [item.email, item.reservedFor, item.usedFor].some(v => v?.toLowerCase().includes(query.toLowerCase().trim())));
+  const allItems = pool.items || [];
+  const longTotal = allItems.filter(item => (item.tier || "long") === "long").length;
+  const tempTotal = allItems.filter(item => item.tier === "temp").length;
+  const filtered = allItems.filter(item => {
+    const itemTier = item.tier === "temp" ? "temp" : "long";
+    if (tierFilter !== "all" && itemTier !== tierFilter) return false;
+    return [item.email, item.reservedFor, item.usedFor].some(v => v?.toLowerCase().includes(query.toLowerCase().trim()));
+  });
   const states = { available:"可用", reserved:"换绑中", used:"已使用", blocked:"已停用" };
   return <section className="pool-page" aria-label="邮箱池列表">
+    <div className="pool-tier-filter" role="group" aria-label="邮箱分类筛选">
+      <button type="button" className={`quick-state-chip${tierFilter === "all" ? " active" : ""}`} aria-pressed={tierFilter === "all"} onClick={() => setTierFilter("all")}><span>全部</span><span className="tab-count">{allItems.length}</span></button>
+      <button type="button" className={`quick-state-chip${tierFilter === "temp" ? " active" : ""}`} aria-pressed={tierFilter === "temp"} onClick={() => setTierFilter("temp")}><span>临时邮箱</span><span className="tab-count">{tempTotal}</span></button>
+      <button type="button" className={`quick-state-chip${tierFilter === "long" ? " active" : ""}`} aria-pressed={tierFilter === "long"} onClick={() => setTierFilter("long")}><span>长效邮箱</span><span className="tab-count">{longTotal}</span></button>
+    </div>
     <div className="journal-tools"><SearchField name="pool-filter" label="搜索邮箱或换绑账号" value={query} onChange={setQuery} />
       <button className="secondary-button" type="button" onClick={refresh} disabled={busy}>刷新邮箱池</button>
       {!!selected.size && <button className="delete-button" type="button" disabled={busy} onClick={remove}>删除所选（{selected.size}）</button>}</div>
@@ -441,7 +454,7 @@ export function PoolList({ pool, selected, setSelected, busy, remove, pickup, us
     {actionNotice && <p role="status">{actionNotice}</p>}
     <table><thead><tr>{["选择","邮箱","状态","导入时间","使用时间","换绑账号"].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{filtered.map(item => <tr key={item.email}>
       <td><label><input type="checkbox" aria-label={"选择邮箱 "+item.email} checked={selected.has(item.email)} disabled={busy || item.status==="reserved"} onChange={e=>{const next=new Set(selected); if(e.target.checked) next.add(item.email); else next.delete(item.email); setSelected(next);}} /></label></td>
-      <td><div className="pool-email"><strong>{item.email}</strong><span className="pool-email-actions"><button type="button" className="pool-pickup" disabled={busy || !!opening || item.status !== "available"} aria-label={`使用 ${item.email}`} title="标记为已使用，不再自动分配" onClick={() => actOnEmail(item.email, "use")}>{item.manualUsed ? "已使用" : "使用"}</button><button type="button" className="pool-pickup" disabled={busy || !!opening} aria-label={`取件 ${item.email}`} onClick={() => openMailbox(item.email)}>{opening === item.email ? "打开中…" : "取件"}</button><button type="button" className="pool-pickup" disabled={busy || !!opening} aria-label={`复制取件地址 ${item.email}`} onClick={() => actOnEmail(item.email, "copy")}>复制取件地址</button></span></div><small>{item.provider==="assurivo" ? "assurivo" : "邮件 API"}{item.mailbox && " · "+item.mailbox}</small></td>
+      <td><div className="pool-email"><strong>{item.email}</strong><span className={`pool-tier-badge ${item.tier === "temp" ? "temp" : "long"}`}>{item.tier === "temp" ? "临时" : "长效"}</span><span className="pool-email-actions"><button type="button" className="pool-pickup" disabled={busy || !!opening || item.status !== "available"} aria-label={`使用 ${item.email}`} title="标记为已使用，不再自动分配" onClick={() => actOnEmail(item.email, "use")}>{item.manualUsed ? "已使用" : "使用"}</button><button type="button" className="pool-pickup" disabled={busy || !!opening} aria-label={`取件 ${item.email}`} onClick={() => openMailbox(item.email)}>{opening === item.email ? "打开中…" : "取件"}</button><button type="button" className="pool-pickup" disabled={busy || !!opening} aria-label={`复制取件地址 ${item.email}`} onClick={() => actOnEmail(item.email, "copy")}>复制取件地址</button></span></div><small>{item.provider==="assurivo" ? "assurivo" : "邮件 API"}{item.mailbox && " · "+item.mailbox}</small></td>
       <td data-label="状态"><span className={"pool-status "+item.status}>{states[item.status] || item.status}</span></td>
       <td data-label="导入时间">{journalTime(item.createdAt, "未记录")}</td><td data-label="使用时间">{journalTime(item.usedAt, item.status==="used"?"未记录":"—")}</td>
       <td data-label="换绑账号">{item.manualUsed ? "手动使用" : item.usedFor || item.reservedFor || "—"}</td></tr>)}</tbody></table>

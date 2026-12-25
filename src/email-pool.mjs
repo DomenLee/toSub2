@@ -22,6 +22,13 @@ export function normalizeEmailPoolProvider(value) {
   throw new Error("导入类型只支持取码地址或 assurivo");
 }
 
+export function normalizeEmailPoolTier(value, fallback = "long") {
+  if (value === undefined || value === null || value === "") return fallback;
+  const tier = String(value).trim().toLowerCase();
+  if (tier === "long" || tier === "temp") return tier;
+  throw new Error("邮箱分类只支持长效（long）或临时（temp）");
+}
+
 export function redactMailboxUrl(value) {
   try {
     const parsed = new URL(String(value || ""));
@@ -101,10 +108,15 @@ export function parseEmailPoolText(text, provider = "url") {
   return { entries, errors };
 }
 
+function itemTierOf(item) {
+  return item?.tier === "temp" ? "temp" : "long";
+}
+
 function publicItem(item) {
   return {
     email: item.email,
     status: item.status,
+    tier: itemTierOf(item),
     provider: item.provider === "assurivo" ? "assurivo" : "url",
     mailbox: redactMailboxUrl(item.mailApiUrl),
     hasRequestBody: Boolean(item.mailRequestBody),
@@ -112,15 +124,21 @@ function publicItem(item) {
     usedFor: item.usedFor || null,
     manualUsed: item.manualUsed === true,
     usedAt: item.usedAt || null,
+    createdAt: item.createdAt || null,
     updatedAt: item.updatedAt || item.createdAt || null,
   };
 }
 
 function summaryOf(items) {
   const count = (status) => items.filter((item) => item.status === status).length;
+  const countTier = (tier, status = null) => items.filter((item) => itemTierOf(item) === tier && (status === null || item.status === status)).length;
   const order = { available: 0, reserved: 1, blocked: 2, used: 3 };
   return {
     available: count("available"),
+    availableLong: countTier("long", "available"),
+    availableTemp: countTier("temp", "available"),
+    totalLong: countTier("long"),
+    totalTemp: countTier("temp"),
     reserved: count("reserved"),
     blocked: count("blocked"),
     used: count("used"),
@@ -191,8 +209,9 @@ export function createEmailPool({ filePath }) {
         };
       });
     },
-    importText(text, provider = "url") {
+    importText(text, provider = "url", tier = "long") {
       return run(async () => {
+        const resolvedTier = normalizeEmailPoolTier(tier, "long");
         const parsed = parseEmailPoolText(text, provider);
         if (!parsed.entries.length && parsed.errors.length) {
           const error = new Error(parsed.errors[0].error);
@@ -213,12 +232,14 @@ export function createEmailPool({ filePath }) {
             existing.mailApiUrl = entry.mailApiUrl;
             existing.mailRequestBody = entry.mailRequestBody;
             existing.provider = entry.provider;
+            existing.tier = resolvedTier;
             existing.updatedAt = new Date().toISOString();
             updated += 1;
           } else {
             state.items.push({
               email: entry.email,
               provider: entry.provider,
+              tier: resolvedTier,
               mailApiUrl: entry.mailApiUrl,
               mailRequestBody: entry.mailRequestBody,
               status: "available",
@@ -266,13 +287,15 @@ export function createEmailPool({ filePath }) {
         return summaryOf(state.items);
       });
     },
-    claim({ jobId, currentEmail, blockedEmails = [] }) {
+    claim({ jobId, currentEmail, blockedEmails = [], tier = null }) {
       return run(async () => {
+        const desiredTier = tier ? normalizeEmailPoolTier(tier, null) : null;
         const state = await load();
         const current = String(currentEmail || "").trim().toLowerCase();
         const blocked = new Set(blockedEmails.map((email) => String(email || "").trim().toLowerCase()));
         const item = state.items.find((entry) => (
           entry.status === "available"
+          && (!desiredTier || itemTierOf(entry) === desiredTier)
           && entry.email.toLowerCase() !== current
           && !blocked.has(entry.email.toLowerCase())
         ));
@@ -284,6 +307,7 @@ export function createEmailPool({ filePath }) {
         await save(state);
         return {
           email: item.email,
+          tier: itemTierOf(item),
           mailApiUrl: item.mailApiUrl,
           mailRequestBody: item.mailRequestBody || "",
         };

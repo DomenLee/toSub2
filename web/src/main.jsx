@@ -196,6 +196,7 @@ function ConsoleApp() {
   const [batchNurture, setBatchNurture] = useState(false);
   const [batchHalfPrice, setBatchHalfPrice] = useState(false);
   const [batchAutoChangeEmail, setBatchAutoChangeEmail] = useState(true);
+  const [batchAutoChangeEmailTier, setBatchAutoChangeEmailTier] = useState("temp");
   const [batchClearOtherSessions, setBatchClearOtherSessions] = useState(true);
   const [batchNurtureAuthorize, setBatchNurtureAuthorize] = useState(false);
   const [batchNurtureTags, setBatchNurtureTags] = useState([]);
@@ -300,6 +301,7 @@ function ConsoleApp() {
   const [emailPoolOpen, setEmailPoolOpen] = useState(false);
   const [emailPoolText, setEmailPoolText] = useState("");
   const [emailPoolProvider, setEmailPoolProvider] = useState("url");
+  const [emailPoolTier, setEmailPoolTier] = useState("temp");
   const [emailPoolBusy, setEmailPoolBusy] = useState(false);
   const poolRead = useRef(null);
   const [emailPoolError, setEmailPoolError] = useState("");
@@ -1090,7 +1092,7 @@ function ConsoleApp() {
           text: batchText,
           proxyUrl: accountProxyUrl.trim(),
           nurture: batchNurture || batchHalfPrice,
-          ...(batchHalfPrice ? { halfPriceMode: true, autoChangeEmail: batchAutoChangeEmail } : {}),
+          ...(batchHalfPrice ? { halfPriceMode: true, autoChangeEmail: batchAutoChangeEmail, autoChangeEmailTier: batchAutoChangeEmailTier } : {}),
           ...((batchNurture || batchHalfPrice) ? { clearOtherSessions: batchClearOtherSessions, nurtureAuthorize: batchHalfPrice ? false : batchNurtureAuthorize } : {}),
           ...((batchNurture || batchHalfPrice) && batchNurtureTags.length ? { nurtureTags: batchNurtureTags } : {}),
           skipPool: (batchNurture || batchHalfPrice) ? true : batchSkipPool,
@@ -2942,7 +2944,7 @@ function ConsoleApp() {
             try {
               const data = await apiFetch(token, "/api/email-pool/import", {
                 method: "POST",
-                body: JSON.stringify({ text: emailPoolText, provider: emailPoolProvider }),
+                body: JSON.stringify({ text: emailPoolText, provider: emailPoolProvider, tier: emailPoolTier }),
               });
               setEmailPool(data);
               setEmailPoolSelected(new Set());
@@ -2964,6 +2966,7 @@ function ConsoleApp() {
           }}
         >
           <div className="dialog-body">
+            <fieldset className="pool-types"><legend>邮箱分类</legend><div className="journal-switch">{[["temp","临时邮箱"],["long","长效邮箱"]].map(([key,title]) => <label key={key}><input type="radio" name="pool-tier" checked={emailPoolTier === key} value={key} disabled={emailPoolBusy} onChange={() => setEmailPoolTier(key)} /><span>{title}</span></label>)}</div></fieldset>
             <fieldset className="pool-types"><legend>取件方式</legend><div className="journal-switch">{[["url","邮件 API"],["assurivo","assurivo"]].map(([key,title]) => <label key={key}><input type="radio" name="pool-provider" checked={emailPoolProvider === key} value={key} disabled={emailPoolBusy} onChange={() => setEmailPoolProvider(key)} /><span>{title}</span></label>)}</div></fieldset>
             <label className="batch-label" htmlFor="email-pool-import">邮箱列表 · 每行一个邮箱和取件信息</label>
             <textarea id="email-pool-import" className="change-mail-body email-pool-import" rows="6" spellCheck="false" disabled={emailPoolBusy} value={emailPoolText} onChange={(event) => setEmailPoolText(event.target.value)} placeholder={emailPoolProvider === "assurivo" ? "name@icloud.com----查询码" : "new@example.com----https://mail.example/api/latest?email=new@example.com\n另一行可以在地址后加 ----POST内容"} />
@@ -3016,18 +3019,33 @@ function ConsoleApp() {
                     : "当前模式 · 养号保活（自动分批次，登录后保留 Session，每 1 小时保活，会话失效自动密码+2FA重登）"}
                 </p>
                 {batchHalfPrice && (
-                  <label className="batch-pool-option">
-                    <input
-                      type="checkbox"
-                      checked={batchAutoChangeEmail}
-                      disabled={batchBusy}
-                      onChange={(event) => setBatchAutoChangeEmail(event.target.checked)}
-                    />
-                    <span>
-                      <strong>命中半价资格后自动从邮箱池换绑邮箱（默认开启）</strong>
-                      <small>仅对确认有半价资格（如 Plus 1 个月 5 折）的账号消耗邮箱池换绑；无半价资格的账号自动标为“无半价”并跳过换绑</small>
-                    </span>
-                  </label>
+                  <>
+                    <label className="batch-pool-option">
+                      <input
+                        type="checkbox"
+                        checked={batchAutoChangeEmail}
+                        disabled={batchBusy}
+                        onChange={(event) => setBatchAutoChangeEmail(event.target.checked)}
+                      />
+                      <span>
+                        <strong>命中半价资格后自动从邮箱池换绑邮箱（默认开启）</strong>
+                        <small>仅对确认有半价资格（如 Plus 1 个月 5 折）的账号消耗邮箱池换绑；无半价资格的账号自动标为“无半价”并跳过换绑</small>
+                      </span>
+                    </label>
+                    {batchAutoChangeEmail && (
+                      <div className="change-email-tier-row" role="radiogroup" aria-label="自动换绑邮箱分类">
+                        <span className="change-email-tier-label">换绑邮箱分类</span>
+                        <label>
+                          <input type="radio" name="batch-halfprice-tier" checked={batchAutoChangeEmailTier === "temp"} disabled={batchBusy} onChange={() => setBatchAutoChangeEmailTier("temp")} />
+                          <span>临时邮箱（默认 · 可用 {emailPool.availableTemp ?? 0}）</span>
+                        </label>
+                        <label>
+                          <input type="radio" name="batch-halfprice-tier" checked={batchAutoChangeEmailTier === "long"} disabled={batchBusy} onChange={() => setBatchAutoChangeEmailTier("long")} />
+                          <span>长效邮箱（可用 {emailPool.availableLong ?? 0}）</span>
+                        </label>
+                      </div>
+                    )}
+                  </>
                 )}
                 <label className="batch-pool-option">
                   <input
@@ -3431,9 +3449,14 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
   const [changeEmailError, setChangeEmailError] = useState("");
   const [emailChangeMode, setEmailChangeMode] = useState(null);
   const [poolAvailable, setPoolAvailable] = useState(emailPoolAvailable || 0);
+  const [poolTierCounts, setPoolTierCounts] = useState(null);
+  const [changeEmailPoolTier, setChangeEmailPoolTier] = useState("temp");
   const changeMode = emailChangeMode || (poolAvailable > 0 ? "pool" : "api");
   const useEmailPool = changeMode === "pool";
   const useMailboxApi = changeMode === "api";
+  const selectedPoolTierAvailable = poolTierCounts
+    ? (changeEmailPoolTier === "long" ? poolTierCounts.long : poolTierCounts.temp)
+    : poolAvailable;
   const actionsId = `job-actions-${job.id}`;
   const menu = useRowMenu(actionsOpen, setActionsOpen);
 
@@ -3579,11 +3602,16 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
     setChangeEmail({ newEmail: "", mailApiUrl: "", mailRequestBody: "" });
     setChangeEmailError("");
     setPoolAvailable(emailPoolAvailable || 0);
+    setPoolTierCounts(null);
+    setChangeEmailPoolTier("temp");
     setEmailChangeMode(null);
     setChangeEmailOpen(true);
     try {
       const data = await apiFetch(token, "/api/email-pool");
       setPoolAvailable(data.available || 0);
+      if (typeof data.availableTemp === "number" || typeof data.availableLong === "number") {
+        setPoolTierCounts({ temp: Number(data.availableTemp || 0), long: Number(data.availableLong || 0) });
+      }
     } catch {
       setPoolAvailable(emailPoolAvailable || 0);
     }
@@ -3598,6 +3626,7 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
         method: "POST",
         body: JSON.stringify({
           usePool: useEmailPool,
+          ...(useEmailPool ? { poolTier: changeEmailPoolTier } : {}),
           newEmail: useEmailPool ? "" : changeEmail.newEmail.trim(),
           mailApiUrl: useMailboxApi ? changeEmail.mailApiUrl.trim() : "",
           mailRequestBody: useMailboxApi ? changeEmail.mailRequestBody : "",
@@ -4238,6 +4267,19 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
               <label><input type="radio" name={`change-email-mode-${job.id}`} checked={changeMode === "manual"} disabled={submitting} onChange={() => setEmailChangeMode("manual")} />自定义邮箱，手动输入验证码</label>
               <label><input type="radio" name={`change-email-mode-${job.id}`} checked={useMailboxApi} disabled={submitting} onChange={() => setEmailChangeMode("api")} />自定义邮箱，使用取码地址</label>
             </div>
+            {useEmailPool && (
+              <div className="change-email-tier-row" role="radiogroup" aria-label="邮箱池分类">
+                <span className="change-email-tier-label">邮箱分类</span>
+                <label>
+                  <input type="radio" name={`change-email-tier-${job.id}`} checked={changeEmailPoolTier === "temp"} disabled={submitting} onChange={() => setChangeEmailPoolTier("temp")} />
+                  <span>临时邮箱（默认{poolTierCounts ? ` · 可用 ${poolTierCounts.temp}` : ""}）</span>
+                </label>
+                <label>
+                  <input type="radio" name={`change-email-tier-${job.id}`} checked={changeEmailPoolTier === "long"} disabled={submitting} onChange={() => setChangeEmailPoolTier("long")} />
+                  <span>长效邮箱{poolTierCounts ? `（可用 ${poolTierCounts.long}）` : ""}</span>
+                </label>
+              </div>
+            )}
             <label className="batch-label" htmlFor="change-email-input">新邮箱</label>
             <input id="change-email-input" className="change-email-input" value={changeEmail.newEmail} autoComplete="off" spellCheck="false" disabled={submitting || useEmailPool} onChange={(event) => setChangeEmail((current) => ({ ...current, newEmail: event.target.value }))} placeholder="new@example.com" />
             {changeMode !== "manual" && (
@@ -4255,7 +4297,7 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
             {changeEmailError && <div className="dialog-error" role="alert"><CircleAlert size={15} />{changeEmailError}</div>}
             <div className="dialog-actions">
               <button type="button" className="cancel-button" disabled={submitting} onClick={() => setChangeEmailOpen(false)}>取消</button>
-              <button type="submit" className="primary-button" disabled={submitting || (useEmailPool ? poolAvailable < 1 : !changeEmail.newEmail.trim() || (useMailboxApi && !changeEmail.mailApiUrl.trim()))}>
+              <button type="submit" className="primary-button" disabled={submitting || (useEmailPool ? selectedPoolTierAvailable < 1 : !changeEmail.newEmail.trim() || (useMailboxApi && !changeEmail.mailApiUrl.trim()))}>
                 {submitting ? <LoaderCircle className="spin" size={16} /> : <MailCheck size={16} />}开始换绑
               </button>
             </div>

@@ -63,6 +63,23 @@ await assert.rejects(pool.pickupUrl("post@example.com"), /POST.*服务商/);
 assert.equal(JSON.stringify(await pool.summary()).includes("query-code-secret"), false);
 const removed = await pool.remove(["a@example.com", "b@example.com"]);
 assert.equal(removed.deleted, 2);
+
+// Verify long/temp tiers (legacy entries default to long, claim respects tier)
+const tierImport = await pool.importText("long1@example.com----https://mail.example/long1", "url", "long");
+assert.equal(tierImport.availableLong, 1);
+assert.equal(tierImport.availableTemp, 0);
+const tempImport = await pool.importText("temp1@example.com----https://mail.example/temp1", "url", "temp");
+assert.equal(tempImport.availableLong, 1);
+assert.equal(tempImport.availableTemp, 1);
+assert.equal(tempImport.items.find((i) => i.email === "temp1@example.com")?.tier, "temp");
+assert.equal(tempImport.items.find((i) => i.email === "long1@example.com")?.tier, "long");
+assert.equal(tempImport.items.find((i) => i.email === "Name@icloud.com")?.tier, "long", "legacy entries default to long");
+const claimedTemp = await pool.claim({ jobId: "job-temp", currentEmail: "old@example.com", tier: "temp" });
+assert.equal(claimedTemp?.email, "temp1@example.com");
+assert.equal(await pool.claim({ jobId: "job-temp-2", currentEmail: "old@example.com", tier: "temp" }), null);
+const claimedLong = await pool.claim({ jobId: "job-long", currentEmail: "old@example.com", tier: "long" });
+assert.equal(claimedLong?.email, "long1@example.com");
+
 const mode = (await fs.stat(path.join(root, "email-pool.json"))).mode & 0o777;
 assert.equal(mode, 0o600);
 console.log("PASS: email pool");

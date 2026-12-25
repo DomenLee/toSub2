@@ -603,7 +603,7 @@ async function handleApi(req, res, requestUrl) {
   if (req.method === "POST" && requestUrl.pathname === "/api/email-pool/import") {
     const body = await readJson(req);
     try {
-      sendJson(res, 200, await emailPool.importText(body.text, body.provider));
+      sendJson(res, 200, await emailPool.importText(body.text, body.provider, body.tier));
     } catch (error) {
       throw httpError(400, error.message || "邮箱池导入失败");
     }
@@ -718,6 +718,7 @@ async function handleApi(req, res, requestUrl) {
     const halfPriceMode = body.halfPriceMode === true;
     const nurture = halfPriceMode || body.nurture === true;
     const autoChangeEmail = halfPriceMode && body.autoChangeEmail !== false;
+    const autoChangeEmailTier = body.autoChangeEmailTier === "long" ? "long" : "temp";
     const clearOtherSessions = nurture && body.clearOtherSessions === true;
     const nurtureAuthorize = nurture && !halfPriceMode && body.nurtureAuthorize === true;
     const nurtureTags = nurture ? normalizeNurtureTags(body.nurtureTags) : [];
@@ -746,7 +747,7 @@ async function handleApi(req, res, requestUrl) {
         await updateJobCredentials(existing, entry, { proxyUrl, hasProxyUpdate: true });
         return { job: existing, updated: true };
       }
-      return { job: await startJob(entry.email, entry, proxyUrl, { nurture, halfPriceMode, autoChangeEmail, nurtureTags, clearOtherSessions, nurtureAuthorize, skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
+      return { job: await startJob(entry.email, entry, proxyUrl, { nurture, halfPriceMode, autoChangeEmail, autoChangeEmailTier, nurtureTags, clearOtherSessions, nurtureAuthorize, skipPool, sessionOnly, localBatchColor, localBatchId, ...poolOptions }), updated: false };
     })));
     sendJson(res, 201, {
       jobs: results.map((item) => publicJob(item.job)),
@@ -1621,6 +1622,7 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     nurture: options.nurture === true,
     halfPriceMode: options.halfPriceMode === true,
     autoChangeEmail: options.halfPriceMode === true && options.autoChangeEmail !== false,
+    autoChangeEmailTier: options.autoChangeEmailTier === "long" ? "long" : "temp",
     halfPriceUsed: false,
     halfPriceUsedAt: null,
     shareToken: null,
@@ -2049,13 +2051,15 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
 }
 
 async function runDirectHalfPriceEmailChange(job, promoLabel) {
+  const poolTier = job.autoChangeEmailTier === "long" ? "long" : "temp";
   const claimed = await emailPool.claim({
     jobId: job.id,
     currentEmail: job.email,
     blockedEmails: [...jobs.values()].map((item) => item.email),
+    tier: poolTier,
   });
   if (!claimed) {
-    throw new Error("邮箱池没有可分配的邮箱");
+    throw new Error(poolTier === "long" ? "邮箱池没有可分配的长效邮箱" : "邮箱池没有可分配的临时邮箱");
   }
   const previousEmail = job.email;
   job.pendingNewEmail = claimed.email;
@@ -2107,7 +2111,7 @@ async function runDirectHalfPriceEmailChange(job, promoLabel) {
     appendJobLog(job, `[halfprice] 当前会话需重新认证（${outcome.status}），自动回退到标准换绑流程。\n`);
     touch(job);
     await saveJobMetadata(job);
-    await withEmailJobLock(job.email, () => startEmailChange(job, { usePool: true }));
+    await withEmailJobLock(job.email, () => startEmailChange(job, { usePool: true, poolTier }));
     return;
   }
 
@@ -2619,12 +2623,16 @@ async function startEmailChange(job, body = {}) {
   let mailRequestBody = typeof body.mailRequestBody === "string" ? body.mailRequestBody : "";
   let mailApiUrl = String(body.mailApiUrl || "").trim();
   if (usePool) {
+    const requestedTier = body.poolTier === "long" || body.poolTier === "temp" ? body.poolTier : null;
     claimed = await emailPool.claim({
       jobId: job.id,
       currentEmail: job.email,
       blockedEmails: [...jobs.values()].map((item) => item.email),
+      tier: requestedTier,
     });
-    if (!claimed) throw httpError(409, "邮箱池没有可分配的邮箱");
+    if (!claimed) {
+      throw httpError(409, requestedTier === "long" ? "邮箱池没有可分配的长效邮箱" : requestedTier === "temp" ? "邮箱池没有可分配的临时邮箱" : "邮箱池没有可分配的邮箱");
+    }
     newEmail = claimed.email;
     mailApiUrl = claimed.mailApiUrl;
     mailRequestBody = claimed.mailRequestBody;
@@ -5671,6 +5679,7 @@ async function syncCompletedOutputs(force = false) {
             nurture: metadata.nurture === true,
             halfPriceMode: metadata.half_price_mode === true,
             autoChangeEmail: metadata.auto_change_email === true,
+            autoChangeEmailTier: metadata.auto_change_email_tier === "long" ? "long" : "temp",
             halfPriceUsed: metadata.half_price_used === true,
             halfPriceUsedAt: metadata.half_price_used_at || null,
             shareToken: typeof metadata.share_token === "string" && /^[A-Za-z0-9_-]{32,64}$/.test(metadata.share_token) ? metadata.share_token : null,
@@ -6904,6 +6913,7 @@ async function saveJobMetadata(job) {
         nurture: Boolean(job.nurture),
         half_price_mode: Boolean(job.halfPriceMode),
         auto_change_email: Boolean(job.autoChangeEmail),
+        auto_change_email_tier: job.autoChangeEmailTier === "long" ? "long" : "temp",
         half_price_used: Boolean(job.halfPriceUsed),
         half_price_used_at: job.halfPriceUsedAt || null,
         share_token: job.shareToken || null,

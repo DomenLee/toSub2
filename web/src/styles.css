@@ -1986,3 +1986,63 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/* Email pool long/temp tier badges & selectors */
+.pool-tier-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.pool-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  border: 1px solid transparent;
+  margin-left: 6px;
+}
+
+.pool-tier-badge.long {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+}
+
+.pool-tier-badge.temp {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #b45309;
+}
+
+.change-email-tier-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 9px 12px;
+  margin: 8px 0 4px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 13px;
+}
+
+.change-email-tier-label {
+  font-weight: 600;
+  color: #475569;
+  font-size: 12px;
+}
+
+.change-email-tier-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: #1e293b;
+}
