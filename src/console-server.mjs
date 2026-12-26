@@ -2728,17 +2728,29 @@ function blankEmailChangeState() {
 
 function restoredEmailChangeState(metadata = {}) {
   const pendingEmail = isEmail(metadata.pending_new_email) ? metadata.pending_new_email : null;
+  const emailRenamedFrom = isEmail(metadata.email_renamed_from) ? metadata.email_renamed_from : null;
+  const emailChangeRemotePending = Boolean(metadata.email_change_remote_pending);
+  const rawError = typeof metadata.email_change_error === "string" ? metadata.email_change_error.trim() : "";
+  const isStalePostRenameError = Boolean(
+    rawError
+    && emailRenamedFrom
+    && !emailChangeRemotePending
+    && !/凭据|Session|远程|重复/i.test(rawError),
+  );
+  const normalizedError = !rawError || rawError === "用户取消了本次换绑" || isStalePostRenameError
+    ? null
+    : rawError;
   return {
     pendingNewEmail: pendingEmail,
     pendingNewMailApiUrl: validateMailApiUrl(metadata.pending_new_mail_api_url) ? metadata.pending_new_mail_api_url : null,
     pendingNewMailRequestBody: typeof metadata.pending_new_mail_request_body === "string" ? metadata.pending_new_mail_request_body : "",
     emailChangeReviewAt: Number.isSafeInteger(metadata.email_change_review_at) ? metadata.email_change_review_at : null,
-    emailChangeError: metadata.email_change_error
+    emailChangeError: normalizedError
       || (String(metadata.status || "").startsWith("change_email") || metadata.queued_mode === "change_email"
         ? "服务重启时换绑未完成，请重新发起"
         : null),
-    emailChangeRemotePending: Boolean(metadata.email_change_remote_pending),
-    emailRenamedFrom: isEmail(metadata.email_renamed_from) ? metadata.email_renamed_from : null,
+    emailChangeRemotePending,
+    emailRenamedFrom,
     emailChangeResumesAuthorization: false,
     emailChangeFromPool: Boolean(metadata.email_change_from_pool),
     emailChangeSourceMailApiUrl: validateMailApiUrl(metadata.email_change_source_mail_api_url) ? metadata.email_change_source_mail_api_url : null,
@@ -4604,7 +4616,7 @@ async function cancelJob(job) {
       job.prompt = job.resultSaved
         ? "授权文件仍然可用，2FA 设置已取消"
         : "2FA 设置已取消，原登录检查点仍可继续";
-      job.totpSetupError = "用户取消了本次 2FA 设置";
+      job.totpSetupError = null;
       touch(job);
       await saveJobMetadata(job);
     }
@@ -4619,7 +4631,7 @@ async function cancelJob(job) {
     await finishPasswordAdd(job, 1, "SIGTERM");
     if (job.passwordAddError) {
       job.prompt = "原授权文件仍可使用，添加密码已取消";
-      job.passwordAddError = "用户取消了本次添加密码";
+      job.passwordAddError = null;
       touch(job);
       await saveJobMetadata(job);
     }
@@ -4634,7 +4646,7 @@ async function cancelJob(job) {
     await finishEmailChange(job, 1, "SIGTERM");
     if (!job.emailRenamedFrom) {
       job.prompt = job.resultSaved ? "原授权文件仍可使用，换绑已取消" : "换绑已取消，原登录检查点仍可继续";
-      job.emailChangeError = "用户取消了本次换绑";
+      job.emailChangeError = null;
       touch(job);
       await saveJobMetadata(job);
     }
