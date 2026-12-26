@@ -1431,3 +1431,65 @@
 .journal-table .row-actions-extra button.danger svg {
   color: var(--danger);
 }
+
+
+/* Right column compact execution result, timestamp & mini log */
+.step-compact-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.step-result-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-weight: 500;
+}
+
+.step-result-tag.status-completed {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.step-result-tag.status-failed {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.step-meta-time {
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.step-mini-log {
+  display: block;
+  width: 100%;
+  margin-top: 3px;
+  padding: 3px 6px;
+  border: 1px solid #eef1f6;
+  border-radius: 6px;
+  background: #f8fafc;
+  color: #525c6b;
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.step-mini-log:hover {
+  background: #f1f5f9;
+  border-color: #dbe2ee;
+  color: #1e293b;
+}

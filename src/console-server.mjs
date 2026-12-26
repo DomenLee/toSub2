@@ -737,7 +737,7 @@ async function handleApi(req, res, requestUrl) {
     const nurture = halfPriceMode || body.nurture === true;
     const autoChangeEmail = halfPriceMode && !halfPriceCheckOnly && body.autoChangeEmail !== false;
     const autoChangeEmailTier = body.autoChangeEmailTier === "long" ? "long" : "temp";
-    const clearOtherSessions = nurture && !halfPriceCheckOnly && body.clearOtherSessions === true;
+    const clearOtherSessions = nurture && !halfPriceMode && body.clearOtherSessions === true;
     const nurtureAuthorize = nurture && !halfPriceMode && body.nurtureAuthorize === true;
     const nurtureTags = nurture ? normalizeNurtureTags(body.nurtureTags) : [];
     const skipPool = nurture ? true : body.skipPool === true;
@@ -1290,7 +1290,7 @@ async function handleApi(req, res, requestUrl) {
     return;
   }
 
-  const match = /^\/api\/jobs\/([a-f0-9-]+)(?:\/(input|cancel|retry|regenerate|relogin|setup-2fa|rotate-2fa|add-password|change-email|logs|download|sms-number|sms-switch|luban-number))?$/.exec(requestUrl.pathname);
+  const match = /^\/api\/jobs\/([a-f0-9-]+)(?:\/(input|cancel|retry|regenerate|relogin|setup-2fa|rotate-2fa|clear-sessions|add-password|change-email|logs|download|sms-number|sms-switch|luban-number))?$/.exec(requestUrl.pathname);
   if (!match) {
     sendJson(res, 404, { error: "Not found" });
     return;
@@ -1388,6 +1388,12 @@ async function handleApi(req, res, requestUrl) {
   if (req.method === "POST" && action === "rotate-2fa") {
     const body = await readJson(req);
     await withEmailJobLock(job.email, () => startTotpRotate(job, body));
+    sendJson(res, 200, { job: publicJob(job) });
+    return;
+  }
+  if (req.method === "POST" && action === "clear-sessions") {
+    const body = await readJson(req);
+    await withEmailJobLock(job.email, () => startClearOtherSessions(job, body));
     sendJson(res, 200, { job: publicJob(job) });
     return;
   }
@@ -1915,7 +1921,7 @@ function launchJob(job, options = {}) {
         job.sessionPath,
         "--checkpoint",
         job.checkpointPath,
-        ...(job.clearOtherSessions && !job.otherSessionsCleared && !(job.halfPriceMode && job.autoChangeEmail && !job.emailRenamedFrom) ? ["--clear-other-sessions"] : []),
+        ...(job.manualClearOtherSessions || (job.nurture && !job.halfPriceMode && job.clearOtherSessions && !job.otherSessionsCleared) ? ["--clear-other-sessions"] : []),
         "--verbose",
       ]
       : [
@@ -2014,6 +2020,8 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
     return;
   }
   if (mode === "session_only") {
+    const wasManualClear = Boolean(job.manualClearOtherSessions);
+    job.manualClearOtherSessions = false;
     if (code === 0 && job.sessionReady && (await fileExists(job.sessionPath))) {
       job.loginCheckpointAvailable = false;
       job.status = "completed";
@@ -2025,18 +2033,22 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
           job.nurtureLastKeepaliveAt = completedAt;
           job.nurtureNextKeepaliveAt = null;
           job.nurtureLastError = null;
-          job.prompt = job.halfPriceMode
-            ? "登录完成，正在查验半价资格（半价池不保活）"
-            : "已导出/已使用账号会话已就绪（已关闭保活）";
+          job.prompt = wasManualClear
+            ? "已清空其他设备会话并重新建立干净会话"
+            : job.halfPriceMode
+              ? "登录完成，正在查验半价资格（半价池不保活）"
+              : "已导出/已使用账号会话已就绪（已关闭保活）";
         } else {
           job.nurtureStatus = "alive";
           job.nurtureLastKeepaliveAt = completedAt;
           job.nurtureNextKeepaliveAt = sessionKeepalive.nextKeepaliveAt();
           job.nurtureLastError = null;
-          job.prompt = "养号会话已就绪，每 1 小时自动同步保活";
+          job.prompt = wasManualClear
+            ? "已清空其他设备会话并进入 1 小时保活"
+            : "养号会话已就绪，每 1 小时自动同步保活";
         }
       } else {
-        job.prompt = "Session 获取完成，可以复制 Session JSON";
+        job.prompt = wasManualClear ? "已清空其他设备会话并重新获取 Session" : "Session 获取完成，可以复制 Session JSON";
       }
       touch(job);
       await saveJobMetadata(job);
@@ -2238,17 +2250,7 @@ async function runPostSessionLoginChecks(job) {
       }
       return;
     }
-    if (!job.autoChangeEmail && job.clearOtherSessions && !job.otherSessionsCleared) {
-      appendJobLog(job, `[halfprice] 已确认半价资格（${promoLabel}），正在清空其他会话并进入保活模式。\n`);
-      job.attempt += 1;
-      job.parserTail = "";
-      recordJobOperation(job, "session_only");
-      enqueueJob(job, "session_only", "已确认半价资格，正在清空其他会话并建立干净会话");
-      return;
-    }
-    if (job.otherSessionsCleared) {
-      job.prompt = `半价资格已确认（${promoLabel}），已清空其他会话并进入 1 小时保活`;
-    }
+    job.prompt = `半价资格已确认（${promoLabel}）`;
   }
   touch(job);
   await saveJobMetadata(job);
@@ -2542,6 +2544,34 @@ async function startTotpRotate(job, options = {}) {
   recordJobOperation(job, "rotate_2fa");
   appendJobLog(job, `\n[2fa-rotate] 开始第 ${job.totpSetupAttempt} 次在线更换 2FA（自动关闭旧 2FA 并绑定新密钥）。\n`);
   enqueueJob(job, "totp_setup", "正在重新验证账号并准备更换 2FA");
+}
+
+async function startClearOtherSessions(job, options = {}) {
+  if (!canForceRelogin(job)) {
+    throw httpError(409, "当前任务正在执行中，无法清空其他会话");
+  }
+  await reloadMissingJobCredentials(job);
+  if (Object.hasOwn(options, "proxyUrl")) {
+    job.proxyUrl = normalizeProxyUrl(options.proxyUrl);
+    await saveStoredLoginCredentials(job.email, job);
+  }
+  stopMailPolling(job);
+  releaseSmsNumber(job, "idle");
+  job.queueRunId = null;
+  job.runId = crypto.randomUUID();
+  job.child?.kill("SIGTERM");
+  job.child = null;
+  job.currentPhone = null;
+  job.phoneError = null;
+  job.attempt += 1;
+  job.lastError = null;
+  job.mailApiError = null;
+  job.smsError = null;
+  job.parserTail = "";
+  job.manualClearOtherSessions = true;
+  recordJobOperation(job, "clear_sessions");
+  appendJobLog(job, "\n[session] 用户手动触发清空其他会话：将执行全设备注销并用账密/2FA重新登录。\n");
+  enqueueJob(job, "session_only", "正在清空其他设备会话并重新登录");
 }
 
 async function startPasswordAdd(job, options = {}) {
@@ -2886,11 +2916,9 @@ async function finishEmailChange(job, code, signal, options = {}) {
   }
 
   const manualOtp = result.manual_otp === true;
-  if (manualOtp) {
-    // A verified result supersedes any stale wait/rejection state restored from job metadata.
-    job.emailChangeError = null;
-    job.emailChangeReviewAt = null;
-  }
+  // A verified email-change result supersedes any intermediate fallback/wait error (e.g. saved session reauth_required before fresh login succeeded).
+  job.emailChangeError = null;
+  job.emailChangeReviewAt = null;
   const previousEmail = job.email;
   const persisted = await moveAccountCredentials(previousEmail, expectedNewEmail, job);
   job.email = expectedNewEmail;
@@ -3582,11 +3610,19 @@ function consumeOutput(job, rawText) {
   const emailChangeFailures = [...scan.matchAll(/\[email-change-failed\] status=([a-z0-9_]+)/g)];
   if (job.runMode === "change_email" && emailChangeFailures.length) {
     const status = emailChangeFailures.at(-1)[1];
+    job.emailChangeErrorStatus = status;
     if (status === "begin_forbidden") job.emailChangeReviewAt ??= Date.now() + 25 * 60 * 60 * 1000;
-    job.emailChangeError = emailChangeStatusText(status);
-    setStage(job, "working", job.emailChangeError);
+    if (status === "reauth_required") {
+      // Saved web session expired; protocol-login will automatically fall back to fresh login.
+      setStage(job, "working", "旧会话已失效，正在自动重新登录并继续换绑");
+    } else {
+      job.emailChangeError = emailChangeStatusText(status);
+      setStage(job, "working", job.emailChangeError);
+    }
   }
   if (job.runMode === "change_email" && scan.includes("[email-change-changed]")) {
+    job.emailChangeError = null;
+    job.emailChangeReviewAt = null;
     setStage(job, "finalizing", "邮箱已更换，正在更新本地账号");
   }
   const errorMatches = [...scan.matchAll(/\[error\]\s*([^\r\n]+)/g)];
@@ -5351,11 +5387,22 @@ async function exportSourceAccounts(res, ids, format, { markExported = true } = 
   res.end(payload);
 }
 
+function latestJobLogPreview(logs) {
+  const lines = String(logs || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^\[proxy-exit\]|^\[proxy-session-attempt\]/i.test(line));
+  if (!lines.length) return null;
+  const last = lines[lines.length - 1].replace(/^\[[^\]]+\]\s*/, "").trim();
+  return last ? last.slice(0, 110) : null;
+}
+
 function publicJob(job) {
   const autoRepair = getAutoRepairEligibility(job);
   return {
     id: job.id,
     email: job.email,
+    lastLogLine: latestJobLogPreview(job.logs),
     skipPool: Boolean(job.skipPool),
     localBatchColor: (job.skipPool || job.sessionOnly) ? normalizeLocalBatchColor(job.localBatchColor) : null,
     localBatchId: (job.skipPool || job.sessionOnly) ? normalizeLocalBatchId(job.localBatchId) : null,

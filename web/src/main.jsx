@@ -1141,7 +1141,7 @@ function ConsoleApp() {
             autoChangeEmailTier: batchAutoChangeEmailTier,
           } : {}),
           ...((batchNurture || batchHalfPrice) ? {
-            clearOtherSessions: (batchHalfPrice && batchHalfPriceCheckOnly) ? false : batchClearOtherSessions,
+            clearOtherSessions: batchHalfPrice ? false : batchClearOtherSessions,
             nurtureAuthorize: batchHalfPrice ? false : batchNurtureAuthorize,
           } : {}),
           ...((batchNurture || batchHalfPrice) && batchNurtureTags.length ? { nurtureTags: batchNurtureTags } : {}),
@@ -3167,7 +3167,7 @@ function ConsoleApp() {
                     )}
                   </>
                 )}
-                {!(batchHalfPrice && batchHalfPriceCheckOnly) && (
+                {!batchHalfPrice && (
                 <label className="batch-pool-option">
                   <input
                     type="checkbox"
@@ -3176,8 +3176,8 @@ function ConsoleApp() {
                     onChange={(event) => setBatchClearOtherSessions(event.target.checked)}
                   />
                   <span>
-                    <strong>{batchHalfPrice ? "换绑完成后清空其他会话并进入保活" : "导入时清空其他会话（踢掉其他设备后自动重登）"}</strong>
-                    <small>{batchHalfPrice ? "换绑成功后自动用新邮箱重登、调用全设备注销踢掉旧会话，再建立干净会话进入 1 小时保活" : "首次登录后自动调用全设备注销并立即同 IP 重登，仅保留本次干净会话；已开启 2FA 时会自动等待下一个 30 秒周期"}</small>
+                    <strong>导入时清空其他会话（踢掉其他设备后自动重登）</strong>
+                    <small>首次登录后自动调用全设备注销并立即同 IP 重登，仅保留本次干净会话；已开启 2FA 时会自动等待下一个 30 秒周期</small>
                   </span>
                 </label>
                 )}
@@ -3903,6 +3903,22 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
     }
   }
 
+  async function clearOtherSessions() {
+    if (!window.confirm(`确定清空 ${job.email} 的其他设备会话吗？将触发 ChatGPT 全设备注销并使用已保存凭据重新登录建立干净会话。`)) return;
+    setSubmitting(true);
+    try {
+      await apiFetch(token, `/api/jobs/${job.id}/clear-sessions`, {
+        method: "POST",
+        body: JSON.stringify({ proxyUrl: accountProxyUrl.trim() }),
+      });
+      onError("");
+    } catch (requestError) {
+      onError(requestError.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function addPassword() {
     if (!window.confirm("确定为该账号生成并添加随机强密码吗？成功后会自动更新账号原始信息。")) return;
     setSubmitting(true);
@@ -4205,7 +4221,29 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
             </button>
           )}
         </div>
-        <div className={`prompt-line${isActiveTask && job.prompt ? ` active ${activeTaskKind}` : ""}`}>{job.prompt}</div>
+        {!rowProgress?.active && job.prompt && (
+          <div className="prompt-line">{job.prompt}</div>
+        )}
+        <div className="step-compact-meta">
+          <span className={`step-result-tag status-${job.status}`}>
+            {isRunning ? "执行中" : isWaitingInput ? "待处理" : isQueued ? "排队中" : job.status === "completed" ? "执行成功" : job.status === "failed" ? "执行失败" : job.status === "canceled" ? "已取消" : "已暂停"}
+          </span>
+          {(job.updatedAt || job.lastOperationAt) && (
+            <span className="step-meta-time" title={`最近执行：${journalTime(job.updatedAt || job.lastOperationAt)}`}>
+              更新 {journalTime(job.updatedAt || job.lastOperationAt).slice(5)}
+            </span>
+          )}
+        </div>
+        {job.lastLogLine && (
+          <button
+            type="button"
+            className="step-mini-log"
+            onClick={onToggleLogs}
+            title={`最新日志（点击展开完整日志）：${job.lastLogLine}`}
+          >
+            {job.lastLogLine}
+          </button>
+        )}
         {(job.proxyIp || job.proxyCountry || (job.proxyProtected && isRunning)) && (
           <div className="proxy-protected-line">
             {job.proxyIp ? (
@@ -4587,6 +4625,12 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
                   改 2FA
                 </button>
               )}
+              {terminal && (
+                <button type="button" className="icon-button" onClick={() => runTrackedAction("正在启动清空其他会话…", clearOtherSessions)} disabled={submitting} title="调用全设备注销踢掉其他设备并重新建立干净会话" aria-label="清空其他会话">
+                  {submitting ? <LoaderCircle className="spin" size={15} /> : <RotateCcw size={15} />}
+                  清空其他会话
+                </button>
+              )}
               {passwordAddAvailable && job.canAddPassword && (
                 <button type="button" className="icon-button" onClick={() => runTrackedAction("正在启动添加密码…", addPassword)} disabled={submitting} title="添加密码" aria-label="添加密码">
                   {submitting ? <LoaderCircle className="spin" size={15} /> : <KeyRound size={15} />}
@@ -4926,6 +4970,7 @@ function operationLabel(type) {
     resume: "继续中断流程",
     setup_2fa: "设置 2FA",
     rotate_2fa: "更换 2FA",
+    clear_sessions: "清空其他会话",
     add_password: "添加密码",
     change_email: "换绑邮箱",
     enable_pool: "转入号池",
