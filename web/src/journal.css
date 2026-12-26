@@ -1247,3 +1247,187 @@
   color: var(--muted);
   font-size: 13px;
 }
+
+
+/* Per-account live execution progress bar */
+@keyframes rowProgressSlide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
+}
+
+@keyframes menuPopIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.journal-table .job-row.is-busy-action {
+  box-shadow: inset 3px 0 0 #2563eb;
+}
+
+.row-progress-wrap {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.row-progress-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.row-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #3b82f6, #2563eb);
+  transition: width 0.3s ease;
+}
+
+.row-progress-fill.indeterminate {
+  width: 42%;
+  animation: rowProgressSlide 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.row-progress-wrap.tone-waiting .row-progress-fill {
+  background: linear-gradient(90deg, #f59e0b, #d97706);
+}
+
+.row-progress-wrap.tone-queued .row-progress-fill {
+  background: linear-gradient(90deg, #94a3b8, #64748b);
+}
+
+.row-progress-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #1d4ed8;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.row-progress-wrap.tone-waiting .row-progress-label {
+  color: #b45309;
+}
+
+.row-progress-wrap.tone-queued .row-progress-label {
+  color: #475569;
+}
+
+/* Upgraded interactive More Actions (···) menu */
+.journal-table .actions-toggle {
+  border-radius: 8px;
+  border: 1px solid transparent;
+  color: #475569;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+
+.journal-table .actions-toggle:hover {
+  background: #f1f5f9;
+  border-color: #e2e8f0;
+  color: #0f172a;
+}
+
+.journal-table .actions-toggle[aria-expanded="true"] {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+}
+
+.journal-table .actions-toggle:active {
+  transform: scale(0.94);
+}
+
+.journal-table .row-actions-extra.open {
+  width: 218px;
+  max-height: min(460px, 72dvh);
+  padding: 6px;
+  gap: 2px;
+  border-radius: 14px;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  animation: menuPopIn 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+.journal-table .row-actions-extra.open::-webkit-scrollbar {
+  width: 5px;
+}
+
+.journal-table .row-actions-extra.open::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+
+.row-actions-menu-head {
+  padding: 5px 9px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid #f1f5f9;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #334155;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-actions-group-label {
+  padding: 5px 9px 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #94a3b8;
+  user-select: none;
+}
+
+.row-actions-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: #f1f5f9;
+}
+
+.journal-table .row-actions-extra button {
+  min-height: 34px;
+  padding: 6px 10px;
+  gap: 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: #334155;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.08s ease;
+}
+
+.journal-table .row-actions-extra button svg {
+  flex: none;
+  color: #64748b;
+  transition: color 0.12s ease;
+}
+
+.journal-table .row-actions-extra button:is(:hover, :focus-visible):not(:disabled) {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.journal-table .row-actions-extra button:is(:hover, :focus-visible):not(:disabled) svg {
+  color: #2563eb;
+}
+
+.journal-table .row-actions-extra button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.journal-table .row-actions-extra button.danger svg {
+  color: var(--danger);
+}

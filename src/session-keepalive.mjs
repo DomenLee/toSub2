@@ -857,6 +857,7 @@ export function createSessionKeepalive({
 
   function isEligibleForAutoKeepalive(job) {
     if (!job || job.deleted || !job.nurture) return false;
+    if (job.halfPriceMode === true || job.halfPriceUsed === true || isExportedJob(job)) return false;
     if (job.status !== "completed" || !job.sessionReady) return false;
     if (job.nurtureStatus === "expired" || job.nurtureStatus === "relogin" || job.nurtureStatus === "stopped") return false;
     const dueAt = Date.parse(job.nurtureNextKeepaliveAt || "");

@@ -1354,9 +1354,9 @@ function ConsoleApp() {
               ...(job.nurture
                 ? {
                     nurtureTags: [...new Set([...(job.nurtureTags || []), "已导出"])],
-                    ...(job.nurtureStatus === "expired"
-                      ? { nurtureStatus: "stopped", nurtureNextKeepaliveAt: null, nurtureLastError: null }
-                      : {}),
+                    nurtureStatus: "stopped",
+                    nurtureNextKeepaliveAt: null,
+                    nurtureLastError: null,
                   }
                 : {}),
             }
@@ -1418,9 +1418,9 @@ function ConsoleApp() {
               ...(job.nurture
                 ? {
                     nurtureTags: [...new Set([...(job.nurtureTags || []), "已导出"])],
-                    ...(job.nurtureStatus === "expired"
-                      ? { nurtureStatus: "stopped", nurtureNextKeepaliveAt: null, nurtureLastError: null }
-                      : {}),
+                    nurtureStatus: "stopped",
+                    nurtureNextKeepaliveAt: null,
+                    nurtureLastError: null,
                   }
                 : {}),
             }
@@ -1637,7 +1637,12 @@ function ConsoleApp() {
       });
       setJobs((current) => current.map((row) => (
         row.id === job.id
-          ? { ...row, halfPriceUsed: data.halfPriceUsed, halfPriceUsedAt: data.halfPriceUsedAt }
+          ? {
+              ...row,
+              halfPriceUsed: data.halfPriceUsed,
+              halfPriceUsedAt: data.halfPriceUsedAt,
+              ...(nextUsed && row.nurture ? { nurtureStatus: "stopped", nurtureNextKeepaliveAt: null, nurtureLastError: null } : {}),
+            }
           : row
       )));
       return { ok: true, used: nextUsed };
@@ -3663,6 +3668,7 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
   const [replaceCdkValue, setReplaceCdkValue] = useState("");
   const [inputError, setInputError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [actionBusyLabel, setActionBusyLabel] = useState("");
   const [mobileCollapsed, setMobileCollapsed] = useState(terminal);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [copyNotice, setCopyNotice] = useState("");
@@ -3716,6 +3722,18 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
   }, [terminal]);
   useLayoutEffect(() => setActionsOpen(false), [job.status]);
 
+  async function runTrackedAction(label, fn) {
+    if (typeof fn !== "function") return null;
+    setActionBusyLabel(label);
+    setSubmitting(true);
+    try {
+      return await fn();
+    } finally {
+      setSubmitting(false);
+      setActionBusyLabel("");
+    }
+  }
+
   async function copyEmail() {
     try {
       await copyTextToClipboard(job.email);
@@ -3728,22 +3746,21 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
   }
 
   async function copyAccountInfo() {
-    setSubmitting(true);
-    try {
-      const creds = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/credentials`, {
-        method: "POST",
-        body: JSON.stringify({}),
-      });
-      const mailTarget = creds.mailApiUrl || creds.mailRequestBody || "";
-      const parts = [creds.email || job.email, creds.password || "", creds.totpSecret || ""];
-      if (mailTarget) parts.push(mailTarget);
-      await copyTextToClipboard(parts.join("----"));
-      flashRowFeedback("账号信息已复制");
-    } catch (requestError) {
-      onError(requestError.message || "复制账号信息失败");
-    } finally {
-      setSubmitting(false);
-    }
+    await runTrackedAction("正在读取账号信息…", async () => {
+      try {
+        const creds = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/credentials`, {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        const mailTarget = creds.mailApiUrl || creds.mailRequestBody || "";
+        const parts = [creds.email || job.email, creds.password || "", creds.totpSecret || ""];
+        if (mailTarget) parts.push(mailTarget);
+        await copyTextToClipboard(parts.join("----"));
+        flashRowFeedback("账号信息已复制");
+      } catch (requestError) {
+        onError(requestError.message || "复制账号信息失败");
+      }
+    });
   }
 
   async function handleToggleHalfPriceUsed() {
@@ -4041,13 +4058,36 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
   const automaticPhone = (sms688Automatic || gptpluschSmsAutomatic) && (["phone", "phone_otp"].includes(job.status) || job.smsStatus === "switching");
   const inputConfig = automaticPhone ? null : getInputConfig(job.status, job.currentPhone);
   const isQueued = job.status === "queued";
-  const isRunning = ["starting", "working", "finalizing", "refreshing", "totp_starting", "password_add_starting"].includes(job.status);
+  const isRunning = ["starting", "working", "finalizing", "refreshing", "totp_starting", "password_add_starting", "change_email_starting"].includes(job.status);
   const isWaitingInput = ["email_otp", "phone", "phone_otp", "change_email_otp", "totp_setup_otp"].includes(job.status);
   const isActiveTask = isQueued || isRunning || isWaitingInput;
   const activeTaskKind = isRunning ? "running" : isWaitingInput ? "waiting" : isQueued ? "queued" : "";
+  const rowProgress = actionBusyLabel
+    ? { active: true, indeterminate: true, percent: 60, tone: "running", label: actionBusyLabel }
+    : job.nurtureKeepaliveBusy
+      ? { active: true, indeterminate: true, percent: 65, tone: "running", label: "正在同步保活…" }
+      : isRunning
+        ? {
+            active: true,
+            indeterminate: true,
+            percent: job.status === "finalizing" ? 88 : job.status === "working" ? 58 : 30,
+            tone: "running",
+            label: job.prompt || `${operationLabel(job.lastOperationType)}执行中…`,
+          }
+        : isWaitingInput
+          ? { active: true, indeterminate: false, percent: 72, tone: "waiting", label: job.prompt || "等待验证处理…" }
+          : isQueued
+            ? {
+                active: true,
+                indeterminate: true,
+                percent: 18,
+                tone: "queued",
+                label: job.queuePosition > 0 ? `排队中 · 前方 ${Math.max(0, job.queuePosition - 1)} 条` : "排队等待执行…",
+              }
+            : null;
 
   return (
-    <tr className={`job-row status-${job.status}${isActiveTask ? " is-active-task" : ""}${rowFlash ? " row-feedback-flash" : ""}${job.skipPool || (linkedAccountEnabled && linkedAccount && !linkedAccount.accountID) ? " pool-unlinked" : ""}${(job.skipPool || job.sessionOnly) && Number.isInteger(job.localBatchColor) && job.localBatchColor >= 0 && job.localBatchColor < 7 ? ` local-batch-color-${job.localBatchColor}` : ""}${mobileCollapsed ? " mobile-collapsed" : ""}`}>
+    <tr className={`job-row status-${job.status}${isActiveTask ? " is-active-task" : ""}${rowProgress?.active ? " is-busy-action" : ""}${rowFlash ? " row-feedback-flash" : ""}${job.skipPool || (linkedAccountEnabled && linkedAccount && !linkedAccount.accountID) ? " pool-unlinked" : ""}${(job.skipPool || job.sessionOnly) && Number.isInteger(job.localBatchColor) && job.localBatchColor >= 0 && job.localBatchColor < 7 ? ` local-batch-color-${job.localBatchColor}` : ""}${mobileCollapsed ? " mobile-collapsed" : ""}`}>
       <td className="select-cell" data-label="选择">
         <label><input
           type="checkbox"
@@ -4067,6 +4107,20 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
             </button>}
             <div className="account-meta"><span>{shortId(job.id)}</span></div>
             {job.emailRenamedFrom && <div className="account-renamed-from" title={`原邮箱：${job.emailRenamedFrom}`}>原 {job.emailRenamedFrom}</div>}
+            {rowProgress?.active && (
+              <div className={`row-progress-wrap tone-${rowProgress.tone}`} role="status" aria-live="polite">
+                <div className="row-progress-track" aria-hidden="true">
+                  <div
+                    className={`row-progress-fill${rowProgress.indeterminate ? " indeterminate" : ""}`}
+                    style={rowProgress.indeterminate ? undefined : { width: `${rowProgress.percent}%` }}
+                  />
+                </div>
+                <span className="row-progress-label">
+                  {rowProgress.tone === "running" && <LoaderCircle size={11} className="spin" />}
+                  {rowProgress.label}
+                </span>
+              </div>
+            )}
             {copyNotice && <p className="account-copy-notice" role="status">{copyNotice}</p>}
             {accountActions?.notice}
           </div>
@@ -4462,114 +4516,124 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
           menu.trigger.current?.focus();
           setActionsOpen(false);
         }}>
-          {onLocate && <button type="button" onClick={onLocate}>定位授权任务</button>}
-          {accountActions && <button type="button" className="account-detail-button" onClick={accountActions.detail}>账号详情</button>}
+          <div className="row-actions-menu-head" title={job.email}>{job.email}</div>
+          <div className="row-actions-group-label">信息与查询</div>
+          {onLocate && <button type="button" onClick={onLocate}><ExternalLink size={15} />定位授权任务</button>}
+          {accountActions && <button type="button" className="account-detail-button" onClick={accountActions.detail}><FileText size={15} />账号详情</button>}
           <button type="button" onClick={copyAccountInfo} disabled={submitting} title="按 邮箱----密码----2FA密钥----取码地址 格式复制账号信息">
-            <Copy size={16} />复制账号信息
+            <Copy size={15} />复制账号信息
           </button>
-          {onShareHalfPrice && !job.halfPriceMode && (
-            <button type="button" className="keepalive-button" onClick={handleShareHalfPrice} disabled={submitting} title="生成并复制专属礼品卡分享链接">
-              <Gift size={16} />分享礼品卡
-            </button>
-          )}
-          {onKeepalive && (
-            <button type="button" className="keepalive-button" onClick={onKeepalive} disabled={submitting || job.nurtureKeepaliveBusy} title="立即使用当前 Session 与同地区 IP 同步保活">
-              <RefreshCw size={16} className={job.nurtureKeepaliveBusy ? "spin" : ""} />立即保活
-            </button>
-          )}
-          {onNurtureAuthorize && (
-            <button type="button" className="keepalive-button" onClick={onNurtureAuthorize} disabled={submitting} title="执行 Codex OAuth 授权并自动绑定手机号，完成后仍保留在养号池">
-              <Smartphone size={16} />授权并绑手机
+          {onQueryQuota && (
+            <button type="button" className="keepalive-button" onClick={() => runTrackedAction("正在查询账号额度…", onQueryQuota)} disabled={submitting} title="实时查询当前账号 5 小时 / 7 天可用额度">
+              <RefreshCw size={15} />查询账号额度
             </button>
           )}
           {onRefreshSubscription && (
-            <button type="button" className="keepalive-button" onClick={onRefreshSubscription} disabled={submitting || job.nurtureKeepaliveBusy} title="使用当前 Session 刷新套餐、渠道与到期时间">
-              <FileText size={16} />刷新订阅
-            </button>
-          )}
-          {onQueryQuota && (
-            <button type="button" className="keepalive-button" onClick={onQueryQuota} disabled={submitting} title="实时查询当前账号 5 小时 / 7 天可用额度">
-              <RefreshCw size={16} />查询账号额度
+            <button type="button" className="keepalive-button" onClick={() => runTrackedAction("正在刷新订阅信息…", onRefreshSubscription)} disabled={submitting || job.nurtureKeepaliveBusy} title="使用当前 Session 刷新套餐、渠道与到期时间">
+              <FileText size={15} />刷新订阅
             </button>
           )}
           {onOpenBillingPortal && (
-            <button type="button" className="keepalive-button" onClick={onOpenBillingPortal} disabled={submitting} title="在新窗口打开该账号的 Stripe 账单门户（查看发票与支付方式）">
-              <ExternalLink size={16} />查看账单
+            <button type="button" className="keepalive-button" onClick={() => runTrackedAction("正在获取账单门户…", onOpenBillingPortal)} disabled={submitting} title="在新窗口打开该账号的 Stripe 账单门户（查看发票与支付方式）">
+              <ExternalLink size={15} />查看账单
             </button>
           )}
-          {onEnablePool && (
-            <button type="button" className="enable-pool-button" onClick={onEnablePool} disabled={submitting} title="转为号池账号并触发同步">
-              <Send size={16} />转入号池
+          {onShareHalfPrice && !job.halfPriceMode && (
+            <button type="button" className="keepalive-button" onClick={() => runTrackedAction("正在生成分享链接…", handleShareHalfPrice)} disabled={submitting} title="生成并复制专属礼品卡分享链接">
+              <Gift size={15} />分享礼品卡
             </button>
           )}
-          {emailChangeAvailable && job.canChangeEmail && (
-            <button type="button" className="icon-button change-email-button" onClick={openChangeEmail} disabled={submitting} title="换绑邮箱" aria-label={`换绑邮箱 ${job.email}`}>
-              {submitting ? <LoaderCircle className="spin" size={16} /> : <MailCheck size={16} />}
-              换绑邮箱
-            </button>
-          )}
-          {emailChangeAvailable && (job.emailChangeRemotePending || job.pendingNewEmail) && terminal && (
-            <button type="button" className="icon-button" onClick={retryRemoteEmail} disabled={submitting} title="重试完成换绑或更新远程邮箱">
-              {submitting ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
-              重试换绑收尾
-            </button>
-          )}
+          {!job.sessionOnly && accountActions && <button type="button" disabled={accountActions.busy} onClick={accountActions.copy}><Copy size={15} />{accountActions.busy ? "正在获取 Session…" : "复制 Session"}</button>}
           {job.canDownload && (
             <button type="button" className="download-button" onClick={download}>
-              <Download size={16} />下载
+              <Download size={15} />下载授权文件
             </button>
           )}
-          {!job.sessionOnly && accountActions && <button type="button" disabled={accountActions.busy} onClick={accountActions.copy}>{accountActions.busy ? "正在获取 Session…" : "复制 Session"}</button>}
-          <button type="button" className="account-collapse-toggle" onClick={() => setMobileCollapsed(v => !v)} aria-expanded={!mobileCollapsed}>{mobileCollapsed ? "展开任务进度" : "收起任务进度"}</button>
-          {job.canDownload && sub2apiUploadAvailable && (
-            <button type="button" className="secondary-button" onClick={onUpload} disabled={submitting} title="上传到已配置的 Sub2API 号池">
-              <Send size={16} />上传
-            </button>
+          {(onKeepalive || onNurtureAuthorize || onEnablePool || (emailChangeAvailable && job.canChangeEmail) || (emailChangeAvailable && (job.emailChangeRemotePending || job.pendingNewEmail) && terminal) || (totpSetupAvailable && (job.canSetupTotp || job.canRotateTotp)) || (passwordAddAvailable && job.canAddPassword) || (job.canDownload && sub2apiUploadAvailable)) && (
+            <>
+              <div className="row-actions-divider" role="separator" />
+              <div className="row-actions-group-label">安全与维护</div>
+              {onKeepalive && (
+                <button type="button" className="keepalive-button" onClick={() => runTrackedAction("正在执行保活同步…", onKeepalive)} disabled={submitting || job.nurtureKeepaliveBusy} title="立即使用当前 Session 与同地区 IP 同步保活">
+                  <RefreshCw size={15} className={job.nurtureKeepaliveBusy ? "spin" : ""} />立即保活
+                </button>
+              )}
+              {onNurtureAuthorize && (
+                <button type="button" className="keepalive-button" onClick={() => runTrackedAction("正在提交授权并绑手机…", onNurtureAuthorize)} disabled={submitting} title="执行 Codex OAuth 授权并自动绑定手机号，完成后仍保留在养号池">
+                  <Smartphone size={15} />授权并绑手机
+                </button>
+              )}
+              {emailChangeAvailable && job.canChangeEmail && (
+                <button type="button" className="icon-button change-email-button" onClick={openChangeEmail} disabled={submitting} title="换绑邮箱" aria-label={`换绑邮箱 ${job.email}`}>
+                  {submitting ? <LoaderCircle className="spin" size={15} /> : <MailCheck size={15} />}
+                  换绑邮箱
+                </button>
+              )}
+              {emailChangeAvailable && (job.emailChangeRemotePending || job.pendingNewEmail) && terminal && (
+                <button type="button" className="icon-button" onClick={() => runTrackedAction("正在重试换绑收尾…", retryRemoteEmail)} disabled={submitting} title="重试完成换绑或更新远程邮箱">
+                  {submitting ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}
+                  重试换绑收尾
+                </button>
+              )}
+              {totpSetupAvailable && job.canSetupTotp && (
+                <button type="button" className="icon-button" onClick={() => runTrackedAction("正在启动设置 2FA…", setupTotp)} disabled={submitting} title="设置 2FA" aria-label="设置 2FA">
+                  {submitting ? <LoaderCircle className="spin" size={15} /> : <ShieldCheck size={15} />}
+                  设置 2FA
+                </button>
+              )}
+              {totpSetupAvailable && job.canRotateTotp && (
+                <button type="button" className="icon-button" onClick={() => runTrackedAction("正在启动更换 2FA…", rotateTotp)} disabled={submitting} title="在线关闭原 2FA 并重新生成绑定新的 2FA 密钥" aria-label="改 2FA">
+                  {submitting ? <LoaderCircle className="spin" size={15} /> : <ShieldCheck size={15} />}
+                  改 2FA
+                </button>
+              )}
+              {passwordAddAvailable && job.canAddPassword && (
+                <button type="button" className="icon-button" onClick={() => runTrackedAction("正在启动添加密码…", addPassword)} disabled={submitting} title="添加密码" aria-label="添加密码">
+                  {submitting ? <LoaderCircle className="spin" size={15} /> : <KeyRound size={15} />}
+                  添加密码
+                </button>
+              )}
+              {onEnablePool && (
+                <button type="button" className="enable-pool-button" onClick={onEnablePool} disabled={submitting} title="转为号池账号并触发同步">
+                  <Send size={15} />转入号池
+                </button>
+              )}
+              {job.canDownload && sub2apiUploadAvailable && (
+                <button type="button" className="secondary-button" onClick={() => runTrackedAction("正在上传到号池…", onUpload)} disabled={submitting} title="上传到已配置的 Sub2API 号池">
+                  <Send size={15} />上传
+                </button>
+              )}
+            </>
           )}
+          <div className="row-actions-divider" role="separator" />
+          <div className="row-actions-group-label">任务控制</div>
           {job.canRegenerate && (
-            <button type="button" className="regenerate-button" onClick={regenerate} disabled={submitting} title="重新授权：优先使用刷新令牌，失效后自动重新登录">
-              {submitting ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
+            <button type="button" className="regenerate-button" onClick={() => runTrackedAction("正在发起重新授权…", regenerate)} disabled={submitting} title="重新授权：优先使用刷新令牌，失效后自动重新登录">
+              {submitting ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}
               重新授权
             </button>
           )}
           {forceReloginAvailable && job.canForceRelogin && (
-            <button type="button" className="relogin-button" onClick={forceRelogin} disabled={submitting} title={job.sessionOnly ? "重新执行网页登录并获取最新 Session" : "跳过刷新令牌和旧检查点，完整重新登录后自动授权"}>
-              {submitting ? <LoaderCircle className="spin" size={16} /> : <LogIn size={16} />}
+            <button type="button" className="relogin-button" onClick={() => runTrackedAction("正在发起重新登录…", forceRelogin)} disabled={submitting} title={job.sessionOnly ? "重新执行网页登录并获取最新 Session" : "跳过刷新令牌和旧检查点，完整重新登录后自动授权"}>
+              {submitting ? <LoaderCircle className="spin" size={15} /> : <LogIn size={15} />}
               {job.sessionOnly ? "重新获取 Session" : "重新登录并授权"}
             </button>
           )}
-          {totpSetupAvailable && job.canSetupTotp && (
-            <button type="button" className="icon-button" onClick={setupTotp} disabled={submitting} title="设置 2FA" aria-label="设置 2FA">
-              {submitting ? <LoaderCircle className="spin" size={16} /> : <ShieldCheck size={16} />}
-              设置 2FA
-            </button>
-          )}
-          {totpSetupAvailable && job.canRotateTotp && (
-            <button type="button" className="icon-button" onClick={rotateTotp} disabled={submitting} title="在线关闭原 2FA 并重新生成绑定新的 2FA 密钥" aria-label="改 2FA">
-              {submitting ? <LoaderCircle className="spin" size={16} /> : <ShieldCheck size={16} />}
-              改 2FA
-            </button>
-          )}
-          {passwordAddAvailable && job.canAddPassword && (
-            <button type="button" className="icon-button" onClick={addPassword} disabled={submitting} title="添加密码" aria-label="添加密码">
-              {submitting ? <LoaderCircle className="spin" size={16} /> : <KeyRound size={16} />}
-              添加密码
-            </button>
-          )}
           {job.canRetry && (
-            <button type="button" className="retry-button" onClick={retry} disabled={submitting}>
-              {submitting ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
+            <button type="button" className="retry-button" onClick={() => runTrackedAction("正在重新执行任务…", retry)} disabled={submitting}>
+              {submitting ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}
               {job.sessionOnly ? "重新获取 Session" : job.securityCheckRequired ? "手动重试" : job.canResume ? "继续流程" : "重新授权"}
             </button>
           )}
+          <button type="button" className="account-collapse-toggle" onClick={() => setMobileCollapsed(v => !v)} aria-expanded={!mobileCollapsed}>{mobileCollapsed ? "展开任务进度" : "收起任务进度"}</button>
           <button type="button" className="icon-button" onClick={onToggleLogs} title={expanded ? "收起日志" : "查看日志"} aria-label={expanded ? "收起日志" : "查看日志"}>
-            <FileText size={17} />
+            <FileText size={15} />
             {expanded ? "收起日志" : "查看日志"}
             {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </button>
           {!terminal && (
-            <button type="button" className="icon-button danger" onClick={cancel} disabled={submitting} title="取消任务">
-              <Ban size={17} />
+            <button type="button" className="icon-button danger" onClick={() => runTrackedAction("正在取消任务…", cancel)} disabled={submitting} title="取消任务">
+              <Ban size={15} />
               取消任务
             </button>
           )}

@@ -89,7 +89,8 @@ try {
 
   let trendCalls = 0;
   let trendFailure = false;
-  const trendService = createUsage({ inspect, now: () => now, request: async endpoint => {
+  let trendNow = Math.floor(Date.now() / 86400000) * 86400000 + 4 * 3600000;
+  const trendService = createUsage({ inspect, now: () => trendNow, request: async endpoint => {
     trendCalls++;
     const query = new URL(endpoint, "http://example.invalid");
     assert.equal(query.pathname, "/api/v1/admin/dashboard/trend");
@@ -107,7 +108,7 @@ try {
   assert.equal(JSON.stringify(trend).includes("SECRET"), false);
   await trendService.trend(entry(2), 7);
   assert.equal(trendCalls, 1, "group cache shared across accounts and browsers");
-  now += 5 * 60000 + 1;
+  trendNow += 5 * 60000 + 1;
   trendFailure = true;
   const stale = await trendService.trend(entry(1), 7);
   assert.equal(stale.stale, true);

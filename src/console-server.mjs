@@ -959,6 +959,11 @@ async function handleApi(req, res, requestUrl) {
     if (typeof body.used !== "boolean") throw httpError(400, "使用状态必须为布尔值");
     job.halfPriceUsed = body.used;
     job.halfPriceUsedAt = body.used ? new Date().toISOString() : null;
+    if (body.used && job.nurture) {
+      job.nurtureStatus = "stopped";
+      job.nurtureNextKeepaliveAt = null;
+      job.nurtureLastError = null;
+    }
     job.updatedAt = new Date().toISOString();
     await saveJobMetadata(job);
     sendJson(res, 200, {
@@ -966,6 +971,7 @@ async function handleApi(req, res, requestUrl) {
       id: job.id,
       halfPriceUsed: job.halfPriceUsed,
       halfPriceUsedAt: job.halfPriceUsedAt,
+      nurtureStatus: job.nurtureStatus || null,
     }, { "cache-control": "no-store" });
     return;
   }
@@ -2014,20 +2020,20 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
       const completedAt = new Date().toISOString();
       job.completedAt = completedAt;
       if (job.nurture) {
-        if (job.halfPriceCheckOnly) {
+        if (job.halfPriceMode || job.halfPriceCheckOnly || job.halfPriceUsed || isJobExported(job)) {
           job.nurtureStatus = "stopped";
           job.nurtureLastKeepaliveAt = completedAt;
           job.nurtureNextKeepaliveAt = null;
           job.nurtureLastError = null;
-          job.prompt = "登录完成，正在查验半价资格（不开启保活）";
+          job.prompt = job.halfPriceMode
+            ? "登录完成，正在查验半价资格（半价池不保活）"
+            : "已导出/已使用账号会话已就绪（已关闭保活）";
         } else {
           job.nurtureStatus = "alive";
           job.nurtureLastKeepaliveAt = completedAt;
           job.nurtureNextKeepaliveAt = sessionKeepalive.nextKeepaliveAt();
           job.nurtureLastError = null;
-          job.prompt = isJobExported(job)
-            ? "已导出账号会话已就绪，每 1 小时保活（失效后自动停止）"
-            : "养号会话已就绪，每 1 小时自动同步保活";
+          job.prompt = "养号会话已就绪，每 1 小时自动同步保活";
         }
       } else {
         job.prompt = "Session 获取完成，可以复制 Session JSON";
@@ -5325,14 +5331,10 @@ async function exportSourceAccounts(res, ids, format, { markExported = true } = 
       job.exportedAt = exportedAt;
       if (job.nurture) {
         job.nurtureTags = normalizeNurtureTags([...(job.nurtureTags || []), "已导出"]);
-        if (job.nurtureStatus === "expired") {
-          job.nurtureStatus = "stopped";
-          job.nurtureNextKeepaliveAt = null;
-          job.nurtureLastError = null;
-          appendJobLog(job, "[keepalive] 账号已导出且当前会话已失效，已停止保活。\n");
-        } else {
-          appendJobLog(job, "[keepalive] 账号已导出，当前会话继续保活，失效后将自动停止保活且不再重登。\n");
-        }
+        job.nurtureStatus = "stopped";
+        job.nurtureNextKeepaliveAt = null;
+        job.nurtureLastError = null;
+        appendJobLog(job, "[keepalive] 账号已导出，已立即关闭保活。\n");
       }
       touch(job);
       await saveJobMetadata(job);
@@ -5813,10 +5815,14 @@ async function syncCompletedOutputs(force = false) {
             shareToken: typeof metadata.share_token === "string" && /^[A-Za-z0-9_-]{32,64}$/.test(metadata.share_token) ? metadata.share_token : null,
             shareCreatedAt: metadata.share_created_at || null,
             nurtureTags: metadata.nurture === true ? normalizeNurtureTags(metadata.nurture_tags) : [],
-            nurtureStatus: metadata.nurture === true ? (metadata.nurture_status || "alive") : null,
+            nurtureStatus: metadata.nurture === true
+              ? ((metadata.half_price_mode === true || metadata.half_price_used === true || metadata.exported_at || (Array.isArray(metadata.nurture_tags) && metadata.nurture_tags.includes("已导出")))
+                ? "stopped"
+                : (metadata.nurture_status || "alive"))
+              : null,
             nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || restoredAt,
             nurtureNextKeepaliveAt: metadata.nurture === true
-              ? (metadata.nurture_status === "stopped"
+              ? ((metadata.nurture_status === "stopped" || metadata.half_price_mode === true || metadata.half_price_used === true || metadata.exported_at || (Array.isArray(metadata.nurture_tags) && metadata.nurture_tags.includes("已导出")))
                 ? null
                 : sessionKeepalive.clampKeepaliveAt(metadata.nurture_next_keepalive_at, metadata.nurture_last_keepalive_at || metadata.completed_at))
               : (metadata.nurture_next_keepalive_at || null),
