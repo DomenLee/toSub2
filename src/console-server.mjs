@@ -821,10 +821,6 @@ async function handleApi(req, res, requestUrl) {
     const selected = resolveSelectedJobs(body.ids);
     const results = [];
     for (const job of selected) {
-      if (!job.nurture) {
-        results.push({ id: job.id, email: job.email, ok: false, error: "仅养号列表账号支持此操作" });
-        continue;
-      }
       if (isActive(job.status)) {
         results.push({ id: job.id, email: job.email, ok: false, error: "当前任务正在执行或排队中" });
         continue;
@@ -861,7 +857,12 @@ async function handleApi(req, res, requestUrl) {
         job.mailCandidateCounts.clear();
         clearAutoRepairBlock(job);
         recordJobOperation(job, "reauthorize");
-        appendJobLog(job, `\n[nurture] 第 ${job.attempt} 次执行授权与自动绑手机号（完成后仍保留在养号池并继续保活）。\n`);
+        appendJobLog(
+          job,
+          job.nurture
+            ? `\n[nurture] 第 ${job.attempt} 次执行授权与自动绑手机号（完成后仍保留在原列表）。\n`
+            : `\n[authorize] 第 ${job.attempt} 次执行授权与自动绑手机号。\n`,
+        );
         enqueueJob(job, "full", "正在执行授权并自动绑定手机号");
       });
       results.push({ id: job.id, email: job.email, ok: true });
@@ -1141,6 +1142,45 @@ async function handleApi(req, res, requestUrl) {
       jobs: eligible.map(publicJob),
       started: eligible.length,
       skipped: selected.length - eligible.length,
+    });
+    return;
+  }
+
+  if (req.method === "POST" && requestUrl.pathname === "/api/jobs/change-email-batch") {
+    const body = await readJson(req);
+    const selected = resolveSelectedJobs(body.ids);
+    const poolTier = body.poolTier === "long" || body.poolTier === "temp" ? body.poolTier : "temp";
+    const skipRenamed = body.skipRenamed !== false;
+    const results = [];
+    for (const job of selected) {
+      if (!canChangeEmail(job)) {
+        results.push({ id: job.id, email: job.email, ok: false, skipped: true, error: "当前任务正在执行或排队中" });
+        continue;
+      }
+      if (skipRenamed && job.emailRenamedFrom) {
+        results.push({ id: job.id, email: job.email, ok: false, skipped: true, error: "已换绑邮箱" });
+        continue;
+      }
+      try {
+        await withEmailJobLock(job.email, () => startEmailChange(job, { usePool: true, poolTier }));
+        results.push({ id: job.id, email: job.email, ok: true });
+      } catch (error) {
+        results.push({ id: job.id, email: job.email, ok: false, error: error?.message || "发起换绑失败" });
+      }
+    }
+    const started = results.filter((item) => item.ok).length;
+    const skipped = results.filter((item) => item.skipped).length;
+    const failed = results.filter((item) => !item.ok && !item.skipped);
+    if (!started) {
+      const firstReason = failed[0]?.error || results[0]?.error || "选中的账号当前都不能换绑邮箱";
+      throw httpError(409, firstReason);
+    }
+    sendJson(res, 200, {
+      jobs: selected.map(publicJob),
+      results,
+      started,
+      skipped,
+      failed,
     });
     return;
   }

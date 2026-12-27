@@ -261,6 +261,10 @@ function ConsoleApp() {
   const [hasJobSnapshot, setHasJobSnapshot] = useState(false);
   const [jobReadError, setJobReadError] = useState("");
   const [batchAction, setBatchAction] = useState("");
+  const [batchChangeEmailOpen, setBatchChangeEmailOpen] = useState(false);
+  const [batchChangeEmailTier, setBatchChangeEmailTier] = useState("temp");
+  const [batchChangeEmailSkipRenamed, setBatchChangeEmailSkipRenamed] = useState(true);
+  const [batchChangeEmailError, setBatchChangeEmailError] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [serverFiltered, setServerFiltered] = useState(false);
@@ -795,7 +799,12 @@ function ConsoleApp() {
   ));
   const keepaliveEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady);
   const subscriptionEligibleSelected = selectedJobs.filter((job) => job.sessionReady);
-  const nurtureAuthorizeEligibleSelected = selectedJobs.filter((job) => job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status));
+  const authorizePhoneEligibleSelected = selectedJobs.filter((job) => ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status));
+  const changeEmailEligibleSelected = selectedJobs.filter((job) => job.canChangeEmail);
+  const changeEmailRenamedSelectedCount = changeEmailEligibleSelected.filter((job) => Boolean(job.emailRenamedFrom)).length;
+  const changeEmailTargetSelected = batchChangeEmailSkipRenamed
+    ? changeEmailEligibleSelected.filter((job) => !job.emailRenamedFrom)
+    : changeEmailEligibleSelected;
 
   useEffect(() => {
     if (!token || !features.linkedAccounts) return undefined;
@@ -1535,8 +1544,13 @@ function ConsoleApp() {
     }
   }
 
-  async function triggerNurtureAuthorize(ids) {
+  async function triggerNurtureAuthorize(ids, { confirmBatch = false } = {}) {
     if (!ids.length || batchAction) return;
+    if (confirmBatch) {
+      const skipped = selectedJobIds.size - ids.length;
+      const msg = `确定对选中的 ${ids.length} 个账号批量执行授权并自动绑定手机号吗？${skipped > 0 ? `另有 ${skipped} 个进行中账号将自动跳过。` : ""}`;
+      if (!window.confirm(msg)) return;
+    }
     setBatchAction("nurture-authorize");
     setError("");
     try {
@@ -1549,9 +1563,55 @@ function ConsoleApp() {
       const parts = [];
       if (data.started) parts.push(`已开始授权/绑手机 ${data.started} 个`);
       if (data.failed?.length) parts.push(`跳过 ${data.failed.length} 个`);
-      setUploadNotice(parts.length ? `养号授权任务已提交：${parts.join("，")}（完成后保留在养号池并继续保活）` : "已提交养号授权任务");
+      const summary = parts.length ? parts.join("，") : "已提交授权/绑手机任务";
+      if (confirmBatch) {
+        setSelectedJobIds(new Set());
+        flashToolbarFeedback(summary);
+      }
+      setUploadNotice(parts.length ? `授权/绑手机任务已提交：${parts.join("，")}` : "已提交授权/绑手机任务");
     } catch (requestError) {
       setError(requestError.message);
+    } finally {
+      setBatchAction("");
+    }
+  }
+
+  function openBatchChangeEmail() {
+    if (!changeEmailEligibleSelected.length || batchAction) return;
+    setBatchChangeEmailError("");
+    setBatchChangeEmailOpen(true);
+    refreshEmailPool();
+  }
+
+  async function submitBatchChangeEmail(event) {
+    event.preventDefault();
+    if (!changeEmailTargetSelected.length || batchAction) return;
+    setBatchAction("change-email");
+    setBatchChangeEmailError("");
+    setError("");
+    try {
+      const data = await apiFetch(token, "/api/jobs/change-email-batch", {
+        method: "POST",
+        body: JSON.stringify({
+          ids: changeEmailEligibleSelected.map((job) => job.id),
+          poolTier: batchChangeEmailTier,
+          skipRenamed: batchChangeEmailSkipRenamed,
+        }),
+      });
+      const updatedMap = new Map((data.jobs || []).map((job) => [job.id, job]));
+      setJobs((current) => current.map((job) => updatedMap.get(job.id) || job));
+      refreshEmailPool();
+      setBatchChangeEmailOpen(false);
+      setSelectedJobIds(new Set());
+      const parts = [];
+      if (data.started) parts.push(`已排队换绑 ${data.started} 个`);
+      if (data.skipped) parts.push(`跳过 ${data.skipped} 个`);
+      if (data.failed?.length) parts.push(`未启动 ${data.failed.length} 个（${data.failed[0]?.error || "请检查邮箱池"}）`);
+      const summary = parts.join("，") || "已提交批量换绑任务";
+      flashToolbarFeedback(`已开始换绑 ${data.started || 0} 个`);
+      setUploadNotice(`批量换绑邮箱已提交：${summary}`);
+    } catch (requestError) {
+      setBatchChangeEmailError(requestError.message);
     } finally {
       setBatchAction("");
     }
@@ -2249,160 +2309,213 @@ function ConsoleApp() {
             <TaskTools {...filters} change={changeFilter} view={view} setView={setPreferredView} />
           )}
         {features.bulkActions && jobs.length > 0 && (
-          <div className={`selection-toolbar${selectedJobIds.size ? "" : " no-selection"}`}>
-            <div className="selection-summary">
-              <span>{selectedJobIds.size ? `已选 ${selectedJobIds.size} 条 · 可下载 ${downloadableSelectedCount} 条` : `当前页 ${jobs.length} 条`}</span>
-              <button type="button" className="selection-text-button" onClick={toggleAllOnPage} disabled={allPageSelected || !pageJobIds.length}>
-                本页全选
-              </button>
-              {!!selectedJobIds.size && <button type="button" className="selection-text-button" onClick={() => setSelectedJobIds(new Set())}>
-                清除选择
-              </button>}
-              {toolbarFeedback && <span className="inline-action-pill" role="status"><Check size={12} />{toolbarFeedback}</span>}
-            </div>
-            <div className="bulk-actions">
-              {features.cancelAll && Boolean(stats.active || stats.queued || stats.waiting) && (
-                <button
-                  type="button"
-                  className="stop-all-button"
-                  onClick={cancelAllRunningJobs}
-                  disabled={!(stats.active || stats.queued || stats.waiting) || Boolean(batchAction)}
-                >
-                  {batchAction === "cancel-all" ? <LoaderCircle className="spin" size={16} /> : <Ban size={16} />}
-                  停止全部
+          <div className={`selection-toolbar${selectedJobIds.size ? " has-selection" : " no-selection"}`}>
+            <div className="selection-toolbar-main">
+              <div className="selection-summary">
+                {selectedJobIds.size ? (
+                  <>
+                    <span className="selection-count-badge">已选 <strong>{selectedJobIds.size}</strong> 项</span>
+                    {downloadableSelectedCount > 0 && (
+                      <span className="selection-meta-count">可下载 {downloadableSelectedCount}</span>
+                    )}
+                  </>
+                ) : (
+                  <span className="selection-page-count">当前页 {jobs.length} 条</span>
+                )}
+                <button type="button" className="selection-text-button" onClick={toggleAllOnPage} disabled={allPageSelected || !pageJobIds.length}>
+                  本页全选
                 </button>
-              )}
-              {!!selectedJobIds.size && <>
-              {features.sourceExport && (
-                <>
+                {!!selectedJobIds.size && (
+                  <button type="button" className="selection-text-button selection-clear-button" onClick={() => setSelectedJobIds(new Set())}>
+                    清除选择
+                  </button>
+                )}
+                {toolbarFeedback && <span className="inline-action-pill" role="status"><Check size={12} />{toolbarFeedback}</span>}
+              </div>
+              <div className="bulk-actions">
+                {features.cancelAll && Boolean(stats.active || stats.queued || stats.waiting) && (
                   <button
                     type="button"
-                    className="secondary-button bulk-copy-button"
-                    onClick={copySelectedCredentials}
-                    disabled={!selectedJobIds.size || Boolean(batchAction)}
-                    title="一行一个 账号----密码----2FA密钥 复制到剪贴板，并自动打上“已导出”标签"
+                    className="stop-all-button"
+                    onClick={cancelAllRunningJobs}
+                    disabled={!(stats.active || stats.queued || stats.waiting) || Boolean(batchAction)}
                   >
-                    {batchAction === "copy-credentials" ? <LoaderCircle className="spin" size={16} /> : <Copy size={16} />}
-                    批量复制账密 / 2FA
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary-button bulk-copy-button"
-                    onClick={copySelectedRawForSms}
-                    disabled={!selectedJobIds.size || Boolean(batchAction)}
-                    title="一行一个按 邮箱----密码----2FA密钥----邮箱URL（含手动代理时追加）复制到剪贴板，不标记“已导出”"
-                  >
-                    {batchAction === "copy-sms" ? <LoaderCircle className="spin" size={16} /> : <Smartphone size={16} />}
-                    复制去接码
-                  </button>
-                </>
-              )}
-              <button type="button" className="download-button" onClick={downloadSelected} disabled={!canDownloadSelected || Boolean(batchAction)}>
-                {batchAction === "download" ? <LoaderCircle className="spin" size={16} /> : <Download size={16} />}
-                批量下载
-              </button>
-              <button
-                type="button"
-                className="bulk-more-toggle"
-                aria-expanded={bulkActionsOpen}
-                aria-controls="bulk-advanced-actions"
-                onClick={() => setBulkActionsOpen((current) => !current)}
-              >
-                {bulkActionsOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                {bulkActionsOpen ? "收起更多操作" : "更多批量操作"}
-              </button>
-              <div id="bulk-advanced-actions" className={`bulk-advanced-actions${bulkActionsOpen ? " open" : ""}`}>
-                {features.sourceExport && (
-                  <button type="button" className="secondary-button bulk-button" onClick={() => exportSelectedSource("account")} disabled={!selectedJobIds.size || Boolean(batchAction)} title="按 邮箱----密码----2FA密钥----取码地址 格式导出（不含代理）">
-                    <FileText size={16} />导出账号
+                    {batchAction === "cancel-all" ? <LoaderCircle className="spin" size={15} /> : <Ban size={15} />}
+                    停止全部
                   </button>
                 )}
-                {features.sourceExport && (
-                  <button type="button" className="secondary-button bulk-button" onClick={() => exportSelectedSource()} disabled={!selectedJobIds.size || Boolean(batchAction)}>
-                    {batchAction === "source" ? <LoaderCircle className="spin" size={16} /> : <FileText size={16} />}
-                    导出原始信息
-                  </button>
-                )}
-                {isNurtureScreen && keepaliveEligibleSelected.length > 0 && (
-                  <button
-                    type="button"
-                    className="secondary-button bulk-button"
-                    onClick={() => triggerKeepalive(keepaliveEligibleSelected.map((job) => job.id))}
-                    disabled={Boolean(batchAction)}
-                  >
-                    {batchAction === "keepalive" ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
-                    立即保活（{keepaliveEligibleSelected.length}）
-                  </button>
-                )}
-                {isNurtureScreen && nurtureAuthorizeEligibleSelected.length > 0 && (
-                  <button
-                    type="button"
-                    className="secondary-button bulk-button"
-                    onClick={() => triggerNurtureAuthorize(nurtureAuthorizeEligibleSelected.map((job) => job.id))}
-                    disabled={Boolean(batchAction)}
-                    title="执行 Codex OAuth 授权并自动绑定手机号，完成后仍留在养号池并继续保活"
-                  >
-                    {batchAction === "nurture-authorize" ? <LoaderCircle className="spin" size={16} /> : <Smartphone size={16} />}
-                    授权 / 绑手机（{nurtureAuthorizeEligibleSelected.length}）
-                  </button>
-                )}
-                {subscriptionEligibleSelected.length > 0 && (
-                  <button
-                    type="button"
-                    className="secondary-button bulk-button"
-                    onClick={() => triggerSubscriptionRefresh(subscriptionEligibleSelected.map((job) => job.id))}
-                    disabled={Boolean(batchAction)}
-                  >
-                    {batchAction === "subscription" ? <LoaderCircle className="spin" size={16} /> : <FileText size={16} />}
-                    刷新订阅（{subscriptionEligibleSelected.length}）
-                  </button>
-                )}
-                {enablePoolEligibleSelected.length > 0 && (
-                  <button
-                    type="button"
-                    className="secondary-button bulk-button bulk-primary-action"
-                    onClick={() => openEnablePool(enablePoolEligibleSelected, selectedJobs.length - enablePoolEligibleSelected.length)}
-                    disabled={Boolean(batchAction)}
-                  >
-                    <Send size={16} />
-                    批量转入号池（{enablePoolEligibleSelected.length}）
-                  </button>
-                )}
-                {features.sub2apiUpload && (
-                  <button type="button" className="secondary-button bulk-button" onClick={() => uploadSelected([...selectedJobIds])} disabled={!canUploadSelected || Boolean(batchAction)}>
-                    {batchAction === "upload" ? <LoaderCircle className="spin" size={16} /> : <Send size={16} />}
-                    上传到 Sub2API
-                  </button>
-                )}
-                <button type="button" className="secondary-button bulk-button" onClick={reauthorizeSelected} disabled={!canReauthorizeSelected || Boolean(batchAction)}>
-                  {batchAction === "reauthorize" ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}
-                  批量重新授权
-                </button>
-                {features.forceRelogin && (
-                  <button type="button" className="secondary-button bulk-button" onClick={forceReloginSelected} disabled={!canForceReloginSelected || Boolean(batchAction)}>
-                    {batchAction === "relogin" ? <LoaderCircle className="spin" size={16} /> : <LogIn size={16} />}
-                    批量重新登录并授权
-                  </button>
-                )}
-                {features.totpSetup && (
-                  <button type="button" className="secondary-button bulk-button" onClick={setupTotpSelected} disabled={!canSetupTotpSelected || Boolean(batchAction)}>
-                    {batchAction === "setup-2fa" ? <LoaderCircle className="spin" size={16} /> : <ShieldCheck size={16} />}
-                    批量设置 2FA
-                  </button>
-                )}
-                {features.passwordAdd && (
-                  <button type="button" className="secondary-button bulk-button" onClick={addPasswordSelected} disabled={!canAddPasswordSelected || Boolean(batchAction)}>
-                    {batchAction === "add-password" ? <LoaderCircle className="spin" size={16} /> : <KeyRound size={16} />}
-                    批量添加密码
-                  </button>
+                {!!selectedJobIds.size && (
+                  <>
+                    {features.emailChange && changeEmailEligibleSelected.length > 0 && (
+                      <button
+                        type="button"
+                        className="secondary-button bulk-button bulk-accent-blue"
+                        onClick={openBatchChangeEmail}
+                        disabled={Boolean(batchAction)}
+                        title="从邮箱池按顺序分配新邮箱并排队批量换绑"
+                      >
+                        {batchAction === "change-email" ? <LoaderCircle className="spin" size={15} /> : <Mail size={15} />}
+                        <span>换绑邮箱</span>
+                        <em className="bulk-count-chip">{changeEmailEligibleSelected.length}</em>
+                      </button>
+                    )}
+                    {authorizePhoneEligibleSelected.length > 0 && (
+                      <button
+                        type="button"
+                        className="secondary-button bulk-button bulk-accent-emerald"
+                        onClick={() => triggerNurtureAuthorize(authorizePhoneEligibleSelected.map((job) => job.id), { confirmBatch: true })}
+                        disabled={Boolean(batchAction)}
+                        title="批量执行 Codex OAuth 授权并自动绑定手机号"
+                      >
+                        {batchAction === "nurture-authorize" ? <LoaderCircle className="spin" size={15} /> : <Smartphone size={15} />}
+                        <span>授权 / 绑手机</span>
+                        <em className="bulk-count-chip">{authorizePhoneEligibleSelected.length}</em>
+                      </button>
+                    )}
+                    {features.sourceExport && (
+                      <>
+                        <span className="bulk-divider" aria-hidden="true" />
+                        <button
+                          type="button"
+                          className="secondary-button bulk-button bulk-copy-button"
+                          onClick={copySelectedCredentials}
+                          disabled={!selectedJobIds.size || Boolean(batchAction)}
+                          title="一行一个 账号----密码----2FA密钥 复制到剪贴板，并自动打上“已导出”标签"
+                        >
+                          {batchAction === "copy-credentials" ? <LoaderCircle className="spin" size={15} /> : <Copy size={15} />}
+                          <span>复制账密</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-button bulk-button bulk-copy-button"
+                          onClick={copySelectedRawForSms}
+                          disabled={!selectedJobIds.size || Boolean(batchAction)}
+                          title="一行一个按 邮箱----密码----2FA密钥----邮箱URL（含手动代理时追加）复制到剪贴板，不标记“已导出”"
+                        >
+                          {batchAction === "copy-sms" ? <LoaderCircle className="spin" size={15} /> : <Smartphone size={15} />}
+                          <span>复制去接码</span>
+                        </button>
+                      </>
+                    )}
+                    <button type="button" className="download-button bulk-button" onClick={downloadSelected} disabled={!canDownloadSelected || Boolean(batchAction)}>
+                      {batchAction === "download" ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}
+                      <span>批量下载</span>
+                      {downloadableSelectedCount > 0 && <em className="bulk-count-chip on-primary">{downloadableSelectedCount}</em>}
+                    </button>
+                    <span className="bulk-divider" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className={`bulk-more-toggle${bulkActionsOpen ? " active" : ""}`}
+                      aria-expanded={bulkActionsOpen}
+                      aria-controls="bulk-advanced-actions"
+                      onClick={() => setBulkActionsOpen((current) => !current)}
+                    >
+                      {bulkActionsOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                      <span>{bulkActionsOpen ? "收起更多操作" : "更多批量操作"}</span>
+                    </button>
+                    <button type="button" className="delete-button bulk-button" onClick={deleteSelected} disabled={!selectedJobIds.size || Boolean(batchAction)}>
+                      {batchAction === "delete" ? <LoaderCircle className="spin" size={15} /> : <Trash2 size={15} />}
+                      <span>批量删除</span>
+                    </button>
+                  </>
                 )}
               </div>
-              <button type="button" className="delete-button" onClick={deleteSelected} disabled={!selectedJobIds.size || Boolean(batchAction)}>
-                {batchAction === "delete" ? <LoaderCircle className="spin" size={16} /> : <Trash2 size={16} />}
-                批量删除
-              </button>
-              </>}
             </div>
+            {!!selectedJobIds.size && (
+              <div id="bulk-advanced-actions" className={`bulk-advanced-actions${bulkActionsOpen ? " open" : ""}`}>
+                {(features.sourceExport || enablePoolEligibleSelected.length > 0 || features.sub2apiUpload) && (
+                  <div className="bulk-drawer-group">
+                    <span className="bulk-drawer-label">导出与号池</span>
+                    <div className="bulk-drawer-buttons">
+                      {features.sourceExport && (
+                        <button type="button" className="secondary-button bulk-button" onClick={() => exportSelectedSource("account")} disabled={!selectedJobIds.size || Boolean(batchAction)} title="按 邮箱----密码----2FA密钥----取码地址 格式导出（不含代理）">
+                          <FileText size={14} />导出账号
+                        </button>
+                      )}
+                      {features.sourceExport && (
+                        <button type="button" className="secondary-button bulk-button" onClick={() => exportSelectedSource()} disabled={!selectedJobIds.size || Boolean(batchAction)}>
+                          {batchAction === "source" ? <LoaderCircle className="spin" size={14} /> : <FileText size={14} />}
+                          导出原始信息
+                        </button>
+                      )}
+                      {enablePoolEligibleSelected.length > 0 && (
+                        <button
+                          type="button"
+                          className="secondary-button bulk-button bulk-primary-action"
+                          onClick={() => openEnablePool(enablePoolEligibleSelected, selectedJobs.length - enablePoolEligibleSelected.length)}
+                          disabled={Boolean(batchAction)}
+                        >
+                          <Send size={14} />
+                          批量转入号池（{enablePoolEligibleSelected.length}）
+                        </button>
+                      )}
+                      {features.sub2apiUpload && (
+                        <button type="button" className="secondary-button bulk-button" onClick={() => uploadSelected([...selectedJobIds])} disabled={!canUploadSelected || Boolean(batchAction)}>
+                          {batchAction === "upload" ? <LoaderCircle className="spin" size={14} /> : <Send size={14} />}
+                          上传到 Sub2API
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+                {((isNurtureScreen && keepaliveEligibleSelected.length > 0) || subscriptionEligibleSelected.length > 0) && (
+                  <div className="bulk-drawer-group">
+                    <span className="bulk-drawer-label">状态维护</span>
+                    <div className="bulk-drawer-buttons">
+                      {isNurtureScreen && keepaliveEligibleSelected.length > 0 && (
+                        <button
+                          type="button"
+                          className="secondary-button bulk-button"
+                          onClick={() => triggerKeepalive(keepaliveEligibleSelected.map((job) => job.id))}
+                          disabled={Boolean(batchAction)}
+                        >
+                          {batchAction === "keepalive" ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />}
+                          立即保活（{keepaliveEligibleSelected.length}）
+                        </button>
+                      )}
+                      {subscriptionEligibleSelected.length > 0 && (
+                        <button
+                          type="button"
+                          className="secondary-button bulk-button"
+                          onClick={() => triggerSubscriptionRefresh(subscriptionEligibleSelected.map((job) => job.id))}
+                          disabled={Boolean(batchAction)}
+                        >
+                          {batchAction === "subscription" ? <LoaderCircle className="spin" size={14} /> : <FileText size={14} />}
+                          刷新订阅（{subscriptionEligibleSelected.length}）
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+                <div className="bulk-drawer-group">
+                  <span className="bulk-drawer-label">登录与安全</span>
+                  <div className="bulk-drawer-buttons">
+                    <button type="button" className="secondary-button bulk-button" onClick={reauthorizeSelected} disabled={!canReauthorizeSelected || Boolean(batchAction)}>
+                      {batchAction === "reauthorize" ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />}
+                      批量重新授权
+                    </button>
+                    {features.forceRelogin && (
+                      <button type="button" className="secondary-button bulk-button" onClick={forceReloginSelected} disabled={!canForceReloginSelected || Boolean(batchAction)}>
+                        {batchAction === "relogin" ? <LoaderCircle className="spin" size={14} /> : <LogIn size={14} />}
+                        批量重新登录并授权
+                      </button>
+                    )}
+                    {features.totpSetup && (
+                      <button type="button" className="secondary-button bulk-button" onClick={setupTotpSelected} disabled={!canSetupTotpSelected || Boolean(batchAction)}>
+                        {batchAction === "setup-2fa" ? <LoaderCircle className="spin" size={14} /> : <ShieldCheck size={14} />}
+                        批量设置 2FA
+                      </button>
+                    )}
+                    {features.passwordAdd && (
+                      <button type="button" className="secondary-button bulk-button" onClick={addPasswordSelected} disabled={!canAddPasswordSelected || Boolean(batchAction)}>
+                        {batchAction === "add-password" ? <LoaderCircle className="spin" size={14} /> : <KeyRound size={14} />}
+                        批量添加密码
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -3020,6 +3133,89 @@ function ConsoleApp() {
           </form>
         </div>
       )}
+      {batchChangeEmailOpen && (() => {
+        const tierAvailable = batchChangeEmailTier === "long"
+          ? (emailPool.availableLong ?? 0)
+          : (emailPool.availableTemp ?? 0);
+        const busySkipped = selectedJobIds.size - changeEmailEligibleSelected.length;
+        return (
+          <Dialog
+            title="批量换绑邮箱"
+            subtitle={`已选 ${selectedJobIds.size} 个账号 · 本次待换绑 ${changeEmailTargetSelected.length} 个`}
+            busy={batchAction === "change-email"}
+            onClose={() => { if (batchAction !== "change-email") setBatchChangeEmailOpen(false); }}
+            onSubmit={submitBatchChangeEmail}
+          >
+            <div className="dialog-body">
+              <fieldset className="pool-types">
+                <legend>从邮箱池分配分类</legend>
+                <div className="journal-switch">
+                  <label>
+                    <input
+                      type="radio"
+                      name="batch-change-email-tier"
+                      value="temp"
+                      checked={batchChangeEmailTier === "temp"}
+                      disabled={batchAction === "change-email"}
+                      onChange={() => setBatchChangeEmailTier("temp")}
+                    />
+                    <span>临时邮箱（默认 · 可用 {emailPool.availableTemp ?? 0}）</span>
+                  </label>
+                  <label>
+                    <input
+                      type="radio"
+                      name="batch-change-email-tier"
+                      value="long"
+                      checked={batchChangeEmailTier === "long"}
+                      disabled={batchAction === "change-email"}
+                      onChange={() => setBatchChangeEmailTier("long")}
+                    />
+                    <span>长效邮箱（可用 {emailPool.availableLong ?? 0}）</span>
+                  </label>
+                </div>
+              </fieldset>
+              {changeEmailRenamedSelectedCount > 0 && (
+                <label className="batch-option-check">
+                  <input
+                    type="checkbox"
+                    checked={batchChangeEmailSkipRenamed}
+                    disabled={batchAction === "change-email"}
+                    onChange={(event) => setBatchChangeEmailSkipRenamed(event.target.checked)}
+                  />
+                  <span>
+                    <strong>跳过已换绑邮箱的账号（{changeEmailRenamedSelectedCount} 个）</strong>
+                    <small>避免重复消耗邮箱池；取消勾选将对已换绑账号再次换绑</small>
+                  </span>
+                </label>
+              )}
+              <p className="dialog-hint">
+                将按顺序从所选分类邮箱池分配新邮箱并自动排队执行，超出并发上限的任务会自动排队。
+                {busySkipped > 0 ? ` 另有 ${busySkipped} 个进行中账号将自动跳过。` : ""}
+              </p>
+              {tierAvailable < changeEmailTargetSelected.length && (
+                <div className="dialog-error" role="status">
+                  <CircleAlert size={15} />
+                  当前分类仅剩 {tierAvailable} 个可用邮箱，少于待换绑数（{changeEmailTargetSelected.length}），提交后将按顺序尽量分配并跳过剩余账号。
+                </div>
+              )}
+              {batchChangeEmailError && (
+                <div className="dialog-error" role="alert"><CircleAlert size={15} />{batchChangeEmailError}</div>
+              )}
+              <div className="dialog-actions">
+                <button type="button" className="cancel-button" disabled={batchAction === "change-email"} onClick={() => setBatchChangeEmailOpen(false)}>取消</button>
+                <button
+                  type="submit"
+                  className="primary-button"
+                  disabled={batchAction === "change-email" || !changeEmailTargetSelected.length || tierAvailable <= 0}
+                >
+                  {batchAction === "change-email" ? <LoaderCircle className="spin" size={16} /> : <Mail size={16} />}
+                  开始批量换绑（{changeEmailTargetSelected.length} 个）
+                </button>
+              </div>
+            </div>
+          </Dialog>
+        );
+      })()}
       {emailPoolOpen && (
         <Dialog
           title="导入邮箱"
