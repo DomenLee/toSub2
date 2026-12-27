@@ -70,7 +70,13 @@ mkdir -m 700 "$backup"
 cp -p "$compose" "$backup/compose.yaml"
 if [[ -f "$root/.env" ]]; then cp -p "$root/.env" "$backup/environment"; fi
 docker inspect --format '{{.Config.Image}} {{.Image}} {{.State.StartedAt}}' "$current" > "$backup/previous-image.txt"
-docker exec sub2api-postgres sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD"; exec pg_dump -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-sub2api}" -Fc' > "$backup/database.dump"
+if docker inspect seoul-postgres >/dev/null 2>&1; then
+  pg_user=$(docker inspect seoul-sub2api --format '{{range .Config.Env}}{{println .}}{{end}}' | sed -n 's/^DATABASE_USER=//p' | head -n 1)
+  pg_db=$(docker inspect seoul-sub2api --format '{{range .Config.Env}}{{println .}}{{end}}' | sed -n 's/^DATABASE_DBNAME=//p' | head -n 1)
+  docker exec seoul-postgres pg_dump -U "${pg_user:-sub2api}" -d "${pg_db:-sub2api}" -Fc > "$backup/database.dump"
+else
+  docker exec sub2api-postgres sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD"; exec pg_dump -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-sub2api}" -Fc' > "$backup/database.dump"
+fi
 test -s "$backup/database.dump"
 latest=$(curl --fail --silent --show-error --retry 2 --max-time 30 https://api.github.com/repos/DomenLee/toSub2/commits/main | jq -er .sha)
 [[ "$sha" == "$latest" && $(sha256sum "$compose" | cut -d' ' -f1) == "$compose_hash" ]]
