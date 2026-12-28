@@ -5070,7 +5070,7 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
               {job.sessionOnly ? "重新获取 Session" : "重新登录并授权"}
             </button>
           )}
-          {job.canRetry && (
+          {job.canRetry && !(job.sessionOnly && forceReloginAvailable && job.canForceRelogin) && (
             <button type="button" className="retry-button" onClick={() => runTrackedAction("正在重新执行任务…", retry)} disabled={submitting}>
               {submitting ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}
               {job.sessionOnly ? "重新获取 Session" : job.securityCheckRequired ? "手动重试" : job.canResume ? "继续流程" : "重新授权"}
