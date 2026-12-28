@@ -172,6 +172,12 @@ await replace("src/console-server.mjs", `async function publishEmailChange(job, 
 }`, `async function publishEmailChange(job, oldEmail) {
   return accountSync.renameEmail(job, oldEmail);
 }`);
+await replace("src/console-server.mjs", `function assertAccountUpdateAllowed(job) {
+  return job;
+}`, `function assertAccountUpdateAllowed(job) {
+  if (accountSync.isDeleting(job.id)) throw httpError(409, \`\${job.email} 正在删除中，无法更新账号资料\`);
+  return job;
+}`);
 await replace("src/console-server.mjs", `function assertPoolEnableAllowed(job) {
   return job;
 }

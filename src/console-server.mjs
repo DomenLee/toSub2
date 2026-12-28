@@ -952,6 +952,18 @@ async function handleApi(req, res, requestUrl) {
     return;
   }
 
+  const updateAccountMatch = requestUrl.pathname.match(/^\/api\/jobs\/([^/]+)\/update-account$/);
+  if (req.method === "POST" && updateAccountMatch) {
+    const job = jobs.get(updateAccountMatch[1]);
+    if (!job || job.deleted) throw httpError(404, "未找到该任务");
+    const body = await readJson(req);
+    const nextEmail = typeof body.email === "string" ? body.email.trim() : "";
+    if (!isEmail(nextEmail)) throw httpError(400, "请输入有效的账号邮箱");
+    const result = await withEmailPairLock(job.email, nextEmail, () => updateAccountDetails(job, { ...body, email: nextEmail }));
+    sendJson(res, 200, result, { "cache-control": "no-store" });
+    return;
+  }
+
   const halfPriceUsedMatch = requestUrl.pathname.match(/^\/api\/jobs\/([^/]+)\/halfprice-used$/);
   if (req.method === "POST" && halfPriceUsedMatch) {
     const job = jobs.get(halfPriceUsedMatch[1]);
@@ -1666,6 +1678,109 @@ function syncNextLocalBatchColorFromJobs() {
   }
   if (latestColor !== null) nextLocalBatchColor = (latestColor + 1) % LOCAL_BATCH_COLOR_COUNT;
   localBatchColorInitialized = true;
+}
+
+function assertAccountUpdateAllowed(job) {
+  return job;
+}
+
+async function updateAccountDetails(job, body = {}) {
+  if (!job || job.deleted || jobs.get(job.id) !== job) throw httpError(404, "未找到该任务");
+  assertAccountUpdateAllowed(job);
+  if (isActive(job.status)) throw httpError(409, "任务正在进行中，请等待当前流程结束或取消后再更新账号资料");
+
+  const nextEmail = typeof body.email === "string" ? body.email.trim() : "";
+  if (!isEmail(nextEmail)) throw httpError(400, "请输入有效的账号邮箱");
+  if (body.password !== undefined && typeof body.password !== "string") throw httpError(400, "密码格式错误");
+  if (body.totpSecret !== undefined && typeof body.totpSecret !== "string") throw httpError(400, "2FA 密钥格式错误");
+  if (body.mailApiUrl !== undefined && typeof body.mailApiUrl !== "string") throw httpError(400, "接码地址格式错误");
+  if (body.mailRequestBody !== undefined && typeof body.mailRequestBody !== "string") throw httpError(400, "取码请求内容格式错误");
+
+  const rawPassword = typeof body.password === "string" ? body.password : "";
+  const rawTotp = typeof body.totpSecret === "string" ? body.totpSecret.trim() : "";
+  const rawMailApiUrl = typeof body.mailApiUrl === "string" ? body.mailApiUrl.trim() : "";
+  if (rawMailApiUrl && !validateMailApiUrl(rawMailApiUrl)) {
+    throw httpError(400, "接码地址必须是有效的 http:// 或 https:// 地址");
+  }
+  const rawMailRequestBody = body.mailRequestBody !== undefined
+    ? body.mailRequestBody
+    : (rawMailApiUrl === (job.mailApiUrl || "") ? (job.mailRequestBody || "") : "");
+
+  const oldEmail = job.email;
+  const emailChanged = oldEmail.toLowerCase() !== nextEmail.toLowerCase();
+  if (emailChanged) {
+    const duplicate = findJobByEmail(nextEmail);
+    if (duplicate && duplicate.id !== job.id) {
+      throw httpError(409, `本地已存在邮箱为 ${nextEmail} 的账号，请先处理重复账号`);
+    }
+  }
+
+  const normalized = normalizeLoginCredentials({
+    password: rawPassword,
+    totpSecret: rawTotp,
+    mailApiUrl: rawMailApiUrl,
+    mailRequestBody: rawMailRequestBody,
+  });
+  const stored = await loadStoredLoginCredentials(oldEmail).catch(() => ({}));
+  const nextProxyUrl = job.proxyUrl || stored.proxyUrl || "";
+  const persisted = await saveStoredLoginCredentials(nextEmail, {
+    password: normalized.password,
+    totpSecret: normalized.totpSecret,
+    proxyUrl: nextProxyUrl,
+  });
+  if (emailChanged && persisted) {
+    await deleteStoredLoginCredentials(oldEmail);
+  }
+
+  stopMailPolling(job);
+  if (emailChanged) {
+    job.email = nextEmail;
+    job.emailRenamedFrom = oldEmail;
+    job.pendingNewEmail = null;
+    job.pendingNewMailApiUrl = null;
+    job.pendingNewMailRequestBody = "";
+    job.loginCheckpointAvailable = false;
+    await removePrivateFile(job.checkpointPath);
+  }
+  job.loginMode = normalized.loginMode;
+  job.password = normalized.password;
+  job.totpSecret = normalized.totpSecret;
+  job.hasPasswordCredential = Boolean(normalized.password);
+  job.hasTotpCredential = Boolean(normalized.totpSecret);
+  job.totpKnownEnabled = Boolean(normalized.totpSecret);
+  job.mailApiUrl = normalized.mailApiUrl;
+  job.mailRequestBody = normalized.mailRequestBody;
+  job.mailSeenCandidateKeys.clear();
+  job.mailCandidateCounts.clear();
+  job.mailStatus = job.mailApiUrl ? "baseline" : "manual";
+  job.mailApiError = null;
+  job.passwordAddError = null;
+  job.totpSetupError = null;
+  if (!job.emailChangeRemotePending) job.emailChangeError = null;
+  recordJobOperation(job, "account_update");
+  appendJobLog(
+    job,
+    emailChanged
+      ? "[account] 已手动更新账号邮箱及登录资料，敏感字段未写入日志。\n"
+      : "[account] 已手动更新账号登录资料，敏感字段未写入日志。\n",
+  );
+
+  let published = null;
+  if (emailChanged) {
+    published = await publishRenamedEmail(job, oldEmail);
+    if (!persisted && (normalized.password || normalized.totpSecret || nextProxyUrl) && !job.emailChangeError) {
+      job.emailChangeError = "本地邮箱已更新，但新邮箱的登录凭据未能写入系统凭据存储，请在重启前导出账号原始信息。";
+    }
+  }
+
+  touch(job);
+  await saveJobMetadata(job);
+  return {
+    job: publicJob(job),
+    emailChanged,
+    remoteUpdated: Boolean(published?.updated),
+    remotePending: Boolean(job.emailChangeRemotePending),
+  };
 }
 
 function assertPoolEnableAllowed(job) {
@@ -5575,6 +5690,8 @@ function publicSelectionJob(job) {
     canSetupTotp: canSetupTotp(job),
     canRotateTotp: canRotateTotp(job),
     canAddPassword: canAddPassword(job),
+    canChangeEmail: canChangeEmail(job),
+    emailRenamedFrom: job.emailRenamedFrom || null,
   };
 }
 

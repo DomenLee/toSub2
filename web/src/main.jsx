@@ -24,6 +24,7 @@ import {
   Mail,
   MailCheck,
   Menu,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -65,6 +66,81 @@ const AUTO_PROXY_REGIONS = [
   { value: "US", label: "美国（US）", shortLabel: "美国" },
 ];
 const NURTURE_PRESET_TAGS = ["pix", "upi", "gp", "已接码", "未接码", "Plus", "Free", "高活跃"];
+
+function parseAccountUpdatePaste(rawText) {
+  const text = String(rawText || "").trim();
+  if (!text) return null;
+  const parsed = {};
+  const isMail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+  const isUrl = (value) => /^https?:\/\/\S+$/i.test(value);
+  const isTotp = (value) => {
+    const compact = value.toUpperCase().replace(/[\s=]/g, "");
+    return /^[A-Z2-7]{16,128}$/.test(compact);
+  };
+
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  for (const line of lines) {
+    if (line.includes("----")) {
+      const parts = line.split("----").map((part) => part.trim());
+      if (parts[0] && isMail(parts[0]) && !parsed.email) parsed.email = parts[0];
+      const rest = parts.slice(1);
+      for (const part of rest) {
+        if (!part) continue;
+        if (isUrl(part) && parsed.mailApiUrl === undefined) {
+          parsed.mailApiUrl = part;
+        } else if (isTotp(part) && parsed.totpSecret === undefined && parsed.password !== undefined) {
+          parsed.totpSecret = part.toUpperCase().replace(/[\s=]/g, "");
+        } else if (parsed.password === undefined) {
+          parsed.password = part;
+        } else if (isTotp(part) && parsed.totpSecret === undefined) {
+          parsed.totpSecret = part.toUpperCase().replace(/[\s=]/g, "");
+        }
+      }
+      continue;
+    }
+    const labelMatch = /^(?:账号邮箱|账号|邮箱|email|account)\s*[:：]\s*(.+)$/i.exec(line);
+    if (labelMatch) {
+      const candidate = labelMatch[1].trim();
+      if (isMail(candidate)) parsed.email = candidate;
+      continue;
+    }
+    const pwdMatch = /^(?:登录密码|密码|password|pwd)\s*[:：]\s*(.+)$/i.exec(line);
+    if (pwdMatch) {
+      parsed.password = pwdMatch[1].trim();
+      continue;
+    }
+    const totpMatch = /^(?:2fa\s*密钥|2fa密钥|2fa|totp\s*密钥|totp|密钥)\s*[:：]\s*(.+)$/i.exec(line);
+    if (totpMatch) {
+      const candidate = totpMatch[1].trim();
+      if (candidate) parsed.totpSecret = candidate.toUpperCase().replace(/[\s=]/g, "");
+      continue;
+    }
+    const urlMatch = /^(?:接码地址|取码地址|收码地址|接码|取码|mail\s*url|mailApiUrl)\s*[:：]\s*(.+)$/i.exec(line);
+    if (urlMatch) {
+      const candidate = urlMatch[1].trim();
+      if (isUrl(candidate)) parsed.mailApiUrl = candidate;
+      continue;
+    }
+  }
+  return Object.keys(parsed).length ? parsed : null;
+}
+
+function syncMailApiUrlEmail(mailApiUrl, previousEmail, nextEmail) {
+  const rawUrl = String(mailApiUrl || "").trim();
+  const prev = String(previousEmail || "").trim();
+  const next = String(nextEmail || "").trim();
+  if (!rawUrl || !prev || !next || prev.toLowerCase() === next.toLowerCase()) return mailApiUrl;
+  if (!/^https?:\/\/\S+$/i.test(rawUrl) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prev) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(next)) {
+    return mailApiUrl;
+  }
+  const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rawPattern = new RegExp(escapeRegex(prev), "gi");
+  if (rawPattern.test(rawUrl)) return rawUrl.replace(rawPattern, next);
+  const encodedPrev = encodeURIComponent(prev);
+  const encodedPattern = new RegExp(escapeRegex(encodedPrev), "gi");
+  if (encodedPattern.test(rawUrl)) return rawUrl.replace(encodedPattern, encodeURIComponent(next));
+  return mailApiUrl;
+}
 
 function normalizeAutoProxyRegionOption(value) {
   const code = String(value || "").trim().toUpperCase();
@@ -800,7 +876,9 @@ function ConsoleApp() {
   const keepaliveEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady);
   const subscriptionEligibleSelected = selectedJobs.filter((job) => job.sessionReady);
   const authorizePhoneEligibleSelected = selectedJobs.filter((job) => ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status));
-  const changeEmailEligibleSelected = selectedJobs.filter((job) => job.canChangeEmail);
+  const changeEmailEligibleSelected = selectedJobs.filter((job) => (
+    job.canChangeEmail ?? ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status)
+  ));
   const changeEmailRenamedSelectedCount = changeEmailEligibleSelected.filter((job) => Boolean(job.emailRenamedFrom)).length;
   const changeEmailTargetSelected = batchChangeEmailSkipRenamed
     ? changeEmailEligibleSelected.filter((job) => !job.emailRenamedFrom)
@@ -1566,7 +1644,7 @@ function ConsoleApp() {
       const summary = parts.length ? parts.join("，") : "已提交授权/绑手机任务";
       if (confirmBatch) {
         setSelectedJobIds(new Set());
-        flashToolbarFeedback(summary);
+        showToolbarFeedback(summary);
       }
       setUploadNotice(parts.length ? `授权/绑手机任务已提交：${parts.join("，")}` : "已提交授权/绑手机任务");
     } catch (requestError) {
@@ -1608,7 +1686,7 @@ function ConsoleApp() {
       if (data.skipped) parts.push(`跳过 ${data.skipped} 个`);
       if (data.failed?.length) parts.push(`未启动 ${data.failed.length} 个（${data.failed[0]?.error || "请检查邮箱池"}）`);
       const summary = parts.join("，") || "已提交批量换绑任务";
-      flashToolbarFeedback(`已开始换绑 ${data.started || 0} 个`);
+      showToolbarFeedback(`已开始换绑 ${data.started || 0} 个`);
       setUploadNotice(`批量换绑邮箱已提交：${summary}`);
     } catch (requestError) {
       setBatchChangeEmailError(requestError.message);
@@ -1775,6 +1853,23 @@ function ConsoleApp() {
           emailChangeAvailable={Boolean(features.emailChange)}
           emailPoolAvailable={emailPool.available || 0}
           onEmailPoolChanged={() => { refreshEmailPool(); }}
+          onJobUpdated={(updatedJob) => {
+            if (!updatedJob?.id) return;
+            setJobs((current) => current.map((item) => (item.id === updatedJob.id ? updatedJob : item)));
+            setJobSelectionIndex((current) => current.map((item) => (
+              item.id === updatedJob.id
+                ? {
+                    ...item,
+                    email: updatedJob.email,
+                    status: updatedJob.status,
+                    lastOperationAt: updatedJob.lastOperationAt,
+                    canChangeEmail: updatedJob.canChangeEmail,
+                    emailRenamedFrom: updatedJob.emailRenamedFrom || null,
+                  }
+                : item
+            )));
+            refreshLinkedAccounts();
+          }}
           forceReloginAvailable={Boolean(features.forceRelogin)}
           accountProxyUrl={accountProxyUrl}
           linkedAccountEnabled={Boolean(features.linkedAccounts)}
@@ -3856,7 +3951,7 @@ function NurtureHealth({ job }) {
   );
 }
 
-function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, onRefreshSubscription, onQueryQuota, onOpenBillingPortal, onToggleHalfPriceUsed, onShareHalfPrice, onEnablePool, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
+function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, onRefreshSubscription, onQueryQuota, onOpenBillingPortal, onToggleHalfPriceUsed, onShareHalfPrice, onEnablePool, onJobUpdated, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
   const terminal = ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
   const [value, setValue] = useState("");
   const [smsCdk, setSmsCdk] = useState("");
@@ -3892,6 +3987,13 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
   const [changeEmailOpen, setChangeEmailOpen] = useState(false);
   const [changeEmail, setChangeEmail] = useState({ newEmail: "", mailApiUrl: "", mailRequestBody: "" });
   const [changeEmailError, setChangeEmailError] = useState("");
+  const [updateAccountOpen, setUpdateAccountOpen] = useState(false);
+  const [updateAccountLoading, setUpdateAccountLoading] = useState(false);
+  const [updateAccountForm, setUpdateAccountForm] = useState({ email: "", password: "", totpSecret: "", mailApiUrl: "" });
+  const [updateAccountPaste, setUpdateAccountPaste] = useState("");
+  const [updateAccountError, setUpdateAccountError] = useState("");
+  const updateAccountLoadId = useRef(0);
+  const updateAccountMailSyncedEmail = useRef("");
   const [emailChangeMode, setEmailChangeMode] = useState(null);
   const [poolAvailable, setPoolAvailable] = useState(emailPoolAvailable || 0);
   const [poolTierCounts, setPoolTierCounts] = useState(null);
@@ -4126,6 +4228,110 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
       onError("");
     } catch (requestError) {
       onError(requestError.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function openUpdateAccount() {
+    const loadId = ++updateAccountLoadId.current;
+    setUpdateAccountError("");
+    setUpdateAccountPaste("");
+    setUpdateAccountForm({ email: job.email || "", password: "", totpSecret: "", mailApiUrl: "" });
+    updateAccountMailSyncedEmail.current = job.email || "";
+    setUpdateAccountLoading(true);
+    setUpdateAccountOpen(true);
+    try {
+      const creds = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/credentials`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (updateAccountLoadId.current !== loadId) return;
+      const loadedEmail = creds.email || job.email || "";
+      updateAccountMailSyncedEmail.current = loadedEmail;
+      setUpdateAccountForm({
+        email: loadedEmail,
+        password: creds.password || "",
+        totpSecret: creds.totpSecret || "",
+        mailApiUrl: creds.mailApiUrl || "",
+      });
+    } catch (requestError) {
+      if (updateAccountLoadId.current !== loadId) return;
+      setUpdateAccountError(requestError.message || "读取当前账号资料失败，可手动填写后保存");
+    } finally {
+      if (updateAccountLoadId.current === loadId) setUpdateAccountLoading(false);
+    }
+  }
+
+  function handleUpdateAccountEmailChange(nextEmail) {
+    setUpdateAccountForm((current) => {
+      const syncedUrl = syncMailApiUrlEmail(current.mailApiUrl, updateAccountMailSyncedEmail.current, nextEmail);
+      if (syncedUrl !== current.mailApiUrl) {
+        updateAccountMailSyncedEmail.current = nextEmail.trim();
+      }
+      return {
+        ...current,
+        email: nextEmail,
+        mailApiUrl: syncedUrl,
+      };
+    });
+  }
+
+  function applyUpdateAccountPaste() {
+    const parsed = parseAccountUpdatePaste(updateAccountPaste);
+    if (!parsed) {
+      setUpdateAccountError("未识别到账号、密码、2FA 密钥或接码地址，请检查粘贴格式");
+      return;
+    }
+    setUpdateAccountForm((current) => {
+      const nextEmail = parsed.email !== undefined ? parsed.email : current.email;
+      let nextMailApiUrl = parsed.mailApiUrl !== undefined ? parsed.mailApiUrl : current.mailApiUrl;
+      if (parsed.mailApiUrl === undefined && parsed.email !== undefined) {
+        const syncedUrl = syncMailApiUrlEmail(current.mailApiUrl, updateAccountMailSyncedEmail.current, nextEmail);
+        if (syncedUrl !== current.mailApiUrl) {
+          nextMailApiUrl = syncedUrl;
+          updateAccountMailSyncedEmail.current = nextEmail.trim();
+        }
+      } else if (parsed.mailApiUrl !== undefined && nextEmail) {
+        updateAccountMailSyncedEmail.current = nextEmail.trim();
+      }
+      return {
+        email: nextEmail,
+        password: parsed.password !== undefined ? parsed.password : current.password,
+        totpSecret: parsed.totpSecret !== undefined ? parsed.totpSecret : current.totpSecret,
+        mailApiUrl: nextMailApiUrl,
+      };
+    });
+    setUpdateAccountPaste("");
+    setUpdateAccountError("");
+  }
+
+  async function submitUpdateAccount(event) {
+    event.preventDefault();
+    setSubmitting(true);
+    setUpdateAccountError("");
+    try {
+      const result = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/update-account`, {
+        method: "POST",
+        body: JSON.stringify({
+          email: updateAccountForm.email.trim(),
+          password: updateAccountForm.password,
+          totpSecret: updateAccountForm.totpSecret.trim(),
+          mailApiUrl: updateAccountForm.mailApiUrl.trim(),
+        }),
+      });
+      setUpdateAccountOpen(false);
+      onJobUpdated?.(result.job);
+      onError("");
+      flashRowFeedback(
+        result.remotePending
+          ? "本地账号已更新，远程邮箱待重试"
+          : result.remoteUpdated
+            ? "账号与远程邮箱已更新"
+            : "账号资料已更新",
+      );
+    } catch (requestError) {
+      setUpdateAccountError(requestError.message || "更新账号资料失败");
     } finally {
       setSubmitting(false);
     }
@@ -4757,6 +4963,11 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
           <button type="button" onClick={copyAccountInfo} disabled={submitting} title="按 邮箱----密码----2FA密钥----取码地址 格式复制账号信息">
             <Copy size={15} />复制账号信息
           </button>
+          {terminal && (
+            <button type="button" className="icon-button update-account-button" onClick={openUpdateAccount} disabled={submitting} title="编辑本地保存的账号邮箱、密码、2FA 密钥和接码地址" aria-label={`更新账号 ${job.email}`}>
+              <Pencil size={15} />更新账号
+            </button>
+          )}
           {onQueryQuota && (
             <button type="button" className="keepalive-button" onClick={() => runTrackedAction("正在查询账号额度…", onQueryQuota)} disabled={submitting} title="实时查询当前账号 5 小时 / 7 天可用额度">
               <RefreshCw size={15} />查询账号额度
@@ -4926,6 +5137,96 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
               <button type="button" className="cancel-button" disabled={submitting} onClick={() => setChangeEmailOpen(false)}>取消</button>
               <button type="submit" className="primary-button" disabled={submitting || (useEmailPool ? selectedPoolTierAvailable < 1 : !changeEmail.newEmail.trim() || (useMailboxApi && !changeEmail.mailApiUrl.trim()))}>
                 {submitting ? <LoaderCircle className="spin" size={16} /> : <MailCheck size={16} />}开始换绑
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+      {updateAccountOpen && (
+        <Dialog
+          title="更新账号"
+          subtitle={job.email}
+          busy={submitting}
+          initialFocus="#update-account-email"
+          onClose={() => { if (!submitting) setUpdateAccountOpen(false); }}
+          onSubmit={submitUpdateAccount}
+        >
+          <div className="dialog-body">
+            <div className="update-account-paste-box">
+              <label className="batch-label" htmlFor="update-account-paste">快捷粘贴识别（可选）</label>
+              <textarea
+                id="update-account-paste"
+                className="change-mail-body"
+                rows="3"
+                value={updateAccountPaste}
+                spellCheck="false"
+                disabled={submitting || updateAccountLoading}
+                onChange={(event) => setUpdateAccountPaste(event.target.value)}
+                placeholder={"支持粘贴 账号----密码----2FA----接码地址，或：\n账号：new@example.com\n密码：xxx\n2FA 密钥：XXXX..."}
+              />
+              <div className="update-account-paste-actions">
+                <button
+                  type="button"
+                  className="secondary-button"
+                  disabled={submitting || updateAccountLoading || !updateAccountPaste.trim()}
+                  onClick={applyUpdateAccountPaste}
+                >
+                  识别并填入下方
+                </button>
+              </div>
+            </div>
+            <label className="batch-label" htmlFor="update-account-email">账号邮箱</label>
+            <input
+              id="update-account-email"
+              className="change-email-input"
+              value={updateAccountForm.email}
+              autoComplete="off"
+              spellCheck="false"
+              disabled={submitting || updateAccountLoading}
+              onChange={(event) => handleUpdateAccountEmailChange(event.target.value)}
+              placeholder="name@example.com"
+            />
+            <label className="batch-label" htmlFor="update-account-password">登录密码（留空则清除）</label>
+            <input
+              id="update-account-password"
+              className="change-email-input"
+              value={updateAccountForm.password}
+              autoComplete="off"
+              spellCheck="false"
+              disabled={submitting || updateAccountLoading}
+              onChange={(event) => setUpdateAccountForm((current) => ({ ...current, password: event.target.value }))}
+              placeholder="登录密码"
+            />
+            <label className="batch-label" htmlFor="update-account-totp">2FA 密钥（Base32，留空则清除）</label>
+            <input
+              id="update-account-totp"
+              className="change-email-input"
+              value={updateAccountForm.totpSecret}
+              autoComplete="off"
+              spellCheck="false"
+              disabled={submitting || updateAccountLoading}
+              onChange={(event) => setUpdateAccountForm((current) => ({ ...current, totpSecret: event.target.value }))}
+              placeholder="例如 XJKKECUQAUC3MPCE..."
+            />
+            <label className="batch-label" htmlFor="update-account-mail-url">接码地址（HTTP/HTTPS，留空则清除）</label>
+            <input
+              id="update-account-mail-url"
+              className="change-email-input"
+              value={updateAccountForm.mailApiUrl}
+              autoComplete="off"
+              spellCheck="false"
+              disabled={submitting || updateAccountLoading}
+              onChange={(event) => setUpdateAccountForm((current) => ({ ...current, mailApiUrl: event.target.value }))}
+              placeholder="https://api.example.com/getcode?id=..."
+            />
+            <p className="dialog-hint">
+              仅更新本地保存的账号、密码、2FA 密钥与接码地址，不会发起在线换绑；若已绑定号池母账号且修改了邮箱，会同步更新远程母账号邮箱。
+            </p>
+            {updateAccountError && <div className="dialog-error" role="alert"><CircleAlert size={15} />{updateAccountError}</div>}
+            <div className="dialog-actions">
+              <button type="button" className="cancel-button" disabled={submitting} onClick={() => setUpdateAccountOpen(false)}>取消</button>
+              <button type="submit" className="primary-button" disabled={submitting || updateAccountLoading || !updateAccountForm.email.trim()}>
+                {submitting ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}保存更新
               </button>
             </div>
           </div>

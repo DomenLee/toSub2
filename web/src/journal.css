@@ -280,11 +280,107 @@
 .journal-filter .highlight,.journal-filter [role=option]:hover { background:#f3f5f8; }
 .journal-filter [aria-selected=true] { color:#285abb; }
 .journal-switch button { display:grid; place-items:center; padding:6px 9px; }
-.app-shell .selection-toolbar { min-height:0; margin:0; padding:0; background:none; border:0; box-shadow:none; align-items:flex-start; }
-.selection-summary { padding:5px 0; white-space:nowrap; }
-.selection-toolbar.no-selection .selection-summary { font-size:11px; }
-.bulk-actions { padding:4px 0; }
-.bulk-advanced-actions.open { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); flex-basis:100%; gap:6px; order:2; }
+.app-shell .selection-toolbar {
+  width: 100%;
+  min-height: 0;
+  margin: 6px 0 8px;
+  padding: 0;
+  background: #f8fafc;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: none;
+  align-items: stretch;
+}
+.app-shell .selection-toolbar.has-selection {
+  position: sticky;
+  top: 62px;
+  z-index: 28;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border-color: #bfdbfe;
+  box-shadow: 0 8px 22px -8px rgba(37, 99, 235, 0.16), 0 2px 6px rgba(15, 23, 42, 0.04);
+}
+.app-shell .selection-toolbar-main {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+.app-shell .selection-summary {
+  padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.selection-toolbar.no-selection .selection-summary { font-size:12px; }
+.app-shell .bulk-actions {
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+}
+.app-shell .bulk-actions :is(.bulk-button, .bulk-more-toggle, .delete-button, .stop-all-button, .download-button) {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+.app-shell .bulk-actions .bulk-button.bulk-accent-blue {
+  color: #1d4ed8;
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+.app-shell .bulk-actions .bulk-button.bulk-accent-blue:hover:not(:disabled) {
+  background: #dbeafe;
+  border-color: #93c5fd;
+}
+.app-shell .bulk-actions .bulk-button.bulk-accent-emerald {
+  color: #047857;
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+}
+.app-shell .bulk-actions .bulk-button.bulk-accent-emerald:hover:not(:disabled) {
+  background: #d1fae5;
+  border-color: #6ee7b7;
+}
+.app-shell .bulk-advanced-actions.open {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  width: 100%;
+  padding: 10px 12px;
+  gap: 10px 18px;
+  border-top: 1px solid var(--line);
+  background: #f8fafc;
+  border-radius: 0 0 9px 9px;
+  order: 0;
+}
+.app-shell .bulk-advanced-actions .bulk-button {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+}
 .app-shell .bulk-primary-action { border-color:#bed1f2; background:#f4f8ff; color:#244e99; }
 .app-shell .bulk-primary-action:hover:not(:disabled) { border-color:#96b7ed; background:#eaf2ff; }
 .bulk-advanced-actions button:disabled { opacity:.48; }
@@ -546,7 +642,13 @@
  .pool-page td { width:auto; padding:0; border:0; }
  .pool-page td:nth-child(n+4) { grid-column:1/-1; }
  .pool-page td:nth-child(n+4)::before { content:attr(data-label); margin-right:8px; font-size:11px; color:var(--muted); }
- .bulk-advanced-actions.open { grid-column:1/-1; grid-template-columns:repeat(2,minmax(0,1fr)); }
+ .app-shell .selection-toolbar.has-selection { top:54px; }
+ .app-shell .selection-toolbar-main { flex-direction:column; align-items:stretch; padding:8px 10px; gap:8px; }
+ .app-shell .selection-toolbar.no-selection .selection-toolbar-main { flex-direction:row; align-items:center; }
+ .app-shell .bulk-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); width:100%; gap:6px; }
+ .app-shell .selection-toolbar.no-selection .bulk-actions { display:flex; width:auto; flex:0 0 auto; }
+ .app-shell .bulk-actions :is(.bulk-button, .bulk-more-toggle, .delete-button, .stop-all-button, .download-button) { width:100%; height:auto; min-height:38px; padding:6px 8px; line-height:1.25; white-space:normal; }
+ .app-shell .bulk-advanced-actions.open { display:flex; flex-direction:column; align-items:stretch; gap:10px; padding:10px; }
 }
 
 /* Overview follows the same ledger spacing as the task and pool pages. */
