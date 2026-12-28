@@ -9,7 +9,7 @@ services:
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]
-    pids_limit: 160
+    pids_limit: 512
     mem_limit: 768m
     cpus: 1.0
     environment:

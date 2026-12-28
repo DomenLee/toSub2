@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 
 import react from "@vitejs/plugin-react";
 import { createServer as createViteServer } from "vite";
@@ -7682,13 +7683,38 @@ async function readJson(req) {
 function sendJson(res, status, data) {
   if (res.headersSent) return;
   const body = JSON.stringify(data);
-  res.writeHead(status, {
+  const req = res.req;
+  const headers = {
     "content-type": "application/json; charset=utf-8",
-    "content-length": Buffer.byteLength(body),
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
-  });
-  res.end(body);
+  };
+  if (status === 200 && req?.method === "GET") {
+    const etag = `W/"${crypto.createHash("sha1").update(body).digest("base64url")}"`;
+    headers.etag = etag;
+    if (req.headers?.["if-none-match"] === etag) {
+      res.writeHead(304, {
+        etag,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+      res.end();
+      return;
+    }
+  }
+  const rawBuf = Buffer.from(body, "utf8");
+  if (rawBuf.length >= 1024 && /\bgzip\b/i.test(String(req?.headers?.["accept-encoding"] || ""))) {
+    const compressed = zlib.gzipSync(rawBuf, { level: 1 });
+    headers["content-encoding"] = "gzip";
+    headers.vary = "accept-encoding";
+    headers["content-length"] = compressed.length;
+    res.writeHead(status, headers);
+    res.end(compressed);
+    return;
+  }
+  headers["content-length"] = rawBuf.length;
+  res.writeHead(status, headers);
+  res.end(rawBuf);
 }
 
 function httpError(status, message) {

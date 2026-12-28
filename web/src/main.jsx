@@ -41,7 +41,8 @@ import GiftCardPage from "./GiftCard.jsx";
 import "./styles.css";
 import "./journal.css";
 
-const POLL_INTERVAL_MS = 900;
+const POLL_INTERVAL_MS = 1000;
+const POLL_INTERVAL_IDLE_MS = 2400;
 const LUBAN_API_KEY_STORAGE_KEY = "chatgpt-onboarding.luban-api-key";
 const LUBAN_SERVICE_ID_STORAGE_KEY = "chatgpt-onboarding.luban-service-id";
 const SMS_PROVIDER_SETTINGS_KEY = "chatgpt-onboarding.sms-provider-settings-v1";
@@ -335,6 +336,13 @@ function ConsoleApp() {
   const [bulkActionsOpen, setBulkActionsOpen] = useState(false);
   const [jobSelectionIndex, setJobSelectionIndex] = useState([]);
   const [hasJobSnapshot, setHasJobSnapshot] = useState(false);
+  const [jobsLoading, setJobsLoading] = useState(false);
+  const [screenLoading, setScreenLoading] = useState(false);
+  const screenSnapshotCache = useRef(new Map());
+  const screenStateRef = useRef({});
+  const prefetchTimerRef = useRef(null);
+  const lastRenderedScreenRef = useRef("");
+  const [debouncedQuery, setDebouncedQuery] = useState(filters.query);
   const [jobReadError, setJobReadError] = useState("");
   const [batchAction, setBatchAction] = useState("");
   const [batchChangeEmailOpen, setBatchChangeEmailOpen] = useState(false);
@@ -536,9 +544,10 @@ function ConsoleApp() {
 
   useEffect(() => {
     if (!token || !features.emailChange) return;
+    if (screen !== "pool" && !batchOpen && !batchChangeEmailOpen) return;
     refreshEmailPool();
     return () => poolRead.current?.abort();
-  }, [token, features.emailChange, refreshEmailPool]);
+  }, [token, features.emailChange, screen, batchOpen, batchChangeEmailOpen, refreshEmailPool]);
 
   const refreshAutoProxy = useCallback(async () => {
     if (!token || !features.autoProxy) return;
@@ -688,11 +697,74 @@ function ConsoleApp() {
   }, [token]);
 
   useEffect(() => {
+    if (!filters.query.trim()) {
+      setDebouncedQuery("");
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(filters.query), 200);
+    return () => window.clearTimeout(timer);
+  }, [filters.query]);
+
+  const prefetchScreen = useCallback((targetScreen) => {
+    if (!token || !targetScreen || targetScreen === screen || targetScreen === "pool" || targetScreen === "smsPool") return;
+    if (prefetchTimerRef.current) window.clearTimeout(prefetchTimerRef.current);
+    prefetchTimerRef.current = window.setTimeout(() => {
+      const saved = screenStateRef.current[targetScreen] || {};
+      const targetPage = saved.page || 1;
+      const targetCategory = targetScreen === "halfprice" ? "halfprice" : targetScreen === "nurture" ? "nurture" : (saved.category || "all");
+      const params = new URLSearchParams();
+      params.set("page", String(targetPage));
+      if (saved.query && saved.query.trim()) params.set("query", saved.query.trim());
+      if (saved.exportStateFilter) params.set("exportState", saved.exportStateFilter);
+      if (saved.healthFilter) params.set("health", saved.healthFilter);
+      if (targetCategory && targetCategory !== "all") params.set("category", targetCategory);
+      if (saved.batchKey) params.set("batchKey", saved.batchKey);
+      if (filters.sort && filters.sort !== "operation_desc") params.set("sort", filters.sort);
+      const cacheKey = `${targetScreen}::${params.toString()}::`;
+      const existing = screenSnapshotCache.current.get(cacheKey);
+      if (existing && Date.now() - existing.savedAt < 15_000) return;
+      void apiFetchWithEtag(token, `/api/jobs?${params.toString()}`, {}).then((result) => {
+        if (!result || result.notModified || !result.data) return;
+        const data = result.data;
+        if (screenSnapshotCache.current.size >= 24) {
+          const oldestKey = screenSnapshotCache.current.keys().next().value;
+          if (oldestKey !== undefined) screenSnapshotCache.current.delete(oldestKey);
+        }
+        screenSnapshotCache.current.set(cacheKey, {
+          savedAt: Date.now(),
+          etag: result.etag || "",
+          isServerFiltered: data.serverFiltered === true,
+          jobs: Array.isArray(data.jobs) ? data.jobs : [],
+          index: data.selection || data.jobs || [],
+          size: data.pagination?.pageSize || 20,
+          totalPages: Math.max(1, Number(data.pagination?.totalPages || 1)),
+          categories: data.categories || null,
+          quickCounts: data.quickCounts || null,
+          nurtureStats: data.nurtureStats || null,
+          nurtureTags: Array.isArray(data.nurtureTags) ? data.nurtureTags : null,
+          batchGroups: Array.isArray(data.batchGroups) ? data.batchGroups : null,
+          blocked: data.blocked || null,
+          stats: data.stats || { active: 0, queued: 0, completed: 0 },
+        });
+      }).catch(() => {});
+    }, 80);
+  }, [token, screen, filters.sort]);
+
+  const cancelPrefetchScreen = useCallback(() => {
+    if (prefetchTimerRef.current) {
+      window.clearTimeout(prefetchTimerRef.current);
+      prefetchTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
     if (!token) return undefined;
     let stopped = false;
     let timer;
+    let currentEtag = "";
+    let hasActiveTasks = false;
     const controller = new AbortController();
-    const queryText = filters.query.trim();
+    const queryText = debouncedQuery.trim();
     const requestCategory = screen === "halfprice" ? "halfprice" : screen === "nurture" ? "nurture" : filters.category;
     const requestNurtureStatus = isNurtureScreen ? nurtureStatusFilter : "";
     const requestTag = isNurtureScreen ? nurtureTagFilter : "";
@@ -714,7 +786,33 @@ function ConsoleApp() {
     if (requestCategory && requestCategory !== "all") params.set("category", requestCategory);
     if (filters.batchKey) params.set("batchKey", filters.batchKey);
     if (filters.sort && filters.sort !== "operation_desc") params.set("sort", filters.sort);
-    const readCurrentPage = () => emailFilter.length
+    const queryCacheKey = `${screen}::${params.toString()}::${emailFilter.join(",")}`;
+    const rawCached = screenSnapshotCache.current.get(queryCacheKey);
+    const cachedSnapshot = rawCached && (Date.now() - rawCached.savedAt < 30_000) ? rawCached : null;
+    const switchingScreens = Boolean(lastRenderedScreenRef.current && lastRenderedScreenRef.current !== screen);
+    if (cachedSnapshot) {
+      currentEtag = cachedSnapshot.etag || "";
+      hasActiveTasks = Boolean(cachedSnapshot.stats?.active || cachedSnapshot.stats?.queued || cachedSnapshot.stats?.waiting);
+      setServerFiltered(cachedSnapshot.isServerFiltered);
+      setJobs(cachedSnapshot.jobs);
+      setJobSelectionIndex(cachedSnapshot.index);
+      setPageSize(cachedSnapshot.size);
+      setServerTotalPages(cachedSnapshot.totalPages);
+      setServerCategories(cachedSnapshot.categories);
+      if (cachedSnapshot.quickCounts) setServerQuickCounts(cachedSnapshot.quickCounts);
+      if (cachedSnapshot.nurtureStats) setServerNurtureStats(cachedSnapshot.nurtureStats);
+      if (Array.isArray(cachedSnapshot.nurtureTags)) setServerNurtureTags(cachedSnapshot.nurtureTags);
+      setServerBatchGroups(cachedSnapshot.batchGroups);
+      setServerBlocked(cachedSnapshot.blocked);
+      setStats(cachedSnapshot.stats);
+      setHasJobSnapshot(true);
+      setScreenLoading(false);
+      setJobsLoading(true);
+    } else {
+      setJobsLoading(true);
+      setScreenLoading(switchingScreens);
+    }
+    const readCurrentPage = (useEtag = false) => emailFilter.length
       ? apiFetch(token, "/api/jobs/query", {
           method: "POST",
           body: JSON.stringify({
@@ -735,48 +833,111 @@ function ConsoleApp() {
             sort: filters.sort || "operation_desc",
           }),
           signal: controller.signal,
-        })
-      : apiFetch(token, `/api/jobs?${params.toString()}`, { signal: controller.signal });
-    const poll = async () => {
+        }).then((data) => ({ notModified: false, data, etag: "" }))
+      : apiFetchWithEtag(token, `/api/jobs?${params.toString()}`, {
+          etag: useEtag ? currentEtag : "",
+          signal: controller.signal,
+        });
+    const scheduleNext = () => {
+      if (stopped) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      const delay = hasActiveTasks ? POLL_INTERVAL_MS : POLL_INTERVAL_IDLE_MS;
+      timer = window.setTimeout(() => poll(false), delay);
+    };
+    const poll = async (isInitialFetch = false) => {
       try {
-        const data = await readCurrentPage();
-        if (!stopped) {
-          const isServerFiltered = data.serverFiltered === true;
-          const index = data.selection || data.jobs || [];
-          const size = data.pagination?.pageSize || 20;
-          setServerFiltered(isServerFiltered);
-          setJobs(Array.isArray(data.jobs) ? data.jobs : []);
-          setJobSelectionIndex(index);
-          setPageSize(size);
-          setServerTotalPages(Math.max(1, Number(data.pagination?.totalPages || 1)));
-          setServerCategories(data.categories || null);
-          if (data.quickCounts) setServerQuickCounts(data.quickCounts);
-          if (data.nurtureStats) setServerNurtureStats(data.nurtureStats);
-          if (Array.isArray(data.nurtureTags)) setServerNurtureTags(data.nurtureTags);
-          setServerBatchGroups(Array.isArray(data.batchGroups) ? data.batchGroups : null);
-          setServerBlocked(data.blocked || null);
-          setStats(data.stats || { active: 0, queued: 0, completed: 0 });
-          setHasJobSnapshot(true);
-          setJobReadError("");
+        const result = await readCurrentPage(!isInitialFetch);
+        if (!stopped && result) {
+          if (result.notModified) {
+            setJobReadError("");
+            lastRenderedScreenRef.current = screen;
+          } else {
+            const data = result.data;
+            if (result.etag) currentEtag = result.etag;
+            const isServerFiltered = data.serverFiltered === true;
+            const nextJobs = Array.isArray(data.jobs) ? data.jobs : [];
+            const index = data.selection || data.jobs || [];
+            const size = data.pagination?.pageSize || 20;
+            const totalPages = Math.max(1, Number(data.pagination?.totalPages || 1));
+            const categories = data.categories || null;
+            const batchGroups = Array.isArray(data.batchGroups) ? data.batchGroups : null;
+            const blocked = data.blocked || null;
+            const nextStats = data.stats || { active: 0, queued: 0, completed: 0 };
+            hasActiveTasks = Boolean(nextStats.active || nextStats.queued || nextStats.waiting);
+            setServerFiltered(isServerFiltered);
+            setJobs(nextJobs);
+            setJobSelectionIndex(index);
+            setPageSize(size);
+            setServerTotalPages(totalPages);
+            setServerCategories(categories);
+            if (data.quickCounts) setServerQuickCounts(data.quickCounts);
+            if (data.nurtureStats) setServerNurtureStats(data.nurtureStats);
+            if (Array.isArray(data.nurtureTags)) setServerNurtureTags(data.nurtureTags);
+            setServerBatchGroups(batchGroups);
+            setServerBlocked(blocked);
+            setStats(nextStats);
+            setHasJobSnapshot(true);
+            setJobReadError("");
+            lastRenderedScreenRef.current = screen;
+            if (screenSnapshotCache.current.size >= 24) {
+              const oldestKey = screenSnapshotCache.current.keys().next().value;
+              if (oldestKey !== undefined) screenSnapshotCache.current.delete(oldestKey);
+            }
+            screenSnapshotCache.current.set(queryCacheKey, {
+              savedAt: Date.now(),
+              etag: currentEtag,
+              isServerFiltered,
+              jobs: nextJobs,
+              index,
+              size,
+              totalPages,
+              categories,
+              quickCounts: data.quickCounts || null,
+              nurtureStats: data.nurtureStats || null,
+              nurtureTags: Array.isArray(data.nurtureTags) ? data.nurtureTags : null,
+              batchGroups,
+              blocked,
+              stats: nextStats,
+            });
+          }
         }
       } catch (requestError) {
-        if (!stopped) setJobReadError(requestError.message);
+        if (!stopped && requestError?.name !== "AbortError") setJobReadError(requestError.message);
       } finally {
-        if (!stopped) timer = window.setTimeout(poll, POLL_INTERVAL_MS);
+        if (!stopped) {
+          if (isInitialFetch) {
+            setJobsLoading(false);
+            setScreenLoading(false);
+          }
+          scheduleNext();
+        }
       }
     };
-    poll();
+    const onVisibilityChange = () => {
+      if (stopped || document.hidden) return;
+      window.clearTimeout(timer);
+      void poll(false);
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    poll(true);
     return () => {
       stopped = true;
       controller.abort();
       window.clearTimeout(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
     };
-  }, [token, emailFilter, page, screen, filters.query, filters.range, filters.status, filters.category, filters.batchKey, filters.sort, nurtureStatusFilter, nurtureTagFilter, exportStateFilter, healthFilter, promoFilter, usedFilter, renamedFilter]);
+  }, [token, emailFilter, page, screen, debouncedQuery, filters.range, filters.status, filters.category, filters.batchKey, filters.sort, nurtureStatusFilter, nurtureTagFilter, exportStateFilter, healthFilter, promoFilter, usedFilter, renamedFilter]);
 
   useEffect(() => {
     if (!token || !features.sub2apiMonitor) return undefined;
+    if (screen !== "tasks" && screen !== "overview") return undefined;
     let stopped = false;
     const load = async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       try {
         const data = await apiFetch(token, "/api/sub2api/monitor");
         if (!stopped) {
@@ -791,7 +952,7 @@ function ConsoleApp() {
       stopped = true;
       window.clearInterval(timer);
     };
-  }, [token, features.sub2apiMonitor]);
+  }, [token, features.sub2apiMonitor, screen]);
 
   const pageJobIds = useMemo(() => jobs.map((job) => job.id), [jobs]);
   const linkedAccountIdKey = useMemo(() => jobSelectionIndex.map((job) => job.id).join(","), [jobSelectionIndex]);
@@ -1051,15 +1212,16 @@ function ConsoleApp() {
     });
   }
 
-  async function uploadSelected(ids) {
+  async function uploadSelected(ids, { inline = false } = {}) {
     if (!sub2apiSettings.baseUrl || !sub2apiSettings.adminApiKey) {
       openSub2ApiSettings();
-      setUploadNotice("请先配置 Sub2API 后端地址、管理员 API Key 和目标号池");
-      return;
+      const message = "请先配置 Sub2API 后端地址、管理员 API Key 和目标号池";
+      if (!inline) setUploadNotice(message);
+      return { ok: false, tone: "error", message };
     }
-    if (batchAction) return;
+    if (batchAction) return { ok: false, tone: "info", message: "当前有批量操作进行中，请稍候" };
     setBatchAction("upload");
-    setUploadNotice("");
+    if (!inline) setUploadNotice("");
     try {
       const data = await apiFetch(token, "/api/sub2api/upload", {
         method: "POST",
@@ -1068,11 +1230,17 @@ function ConsoleApp() {
       const result = data.result || {};
       const created = result.account_created ?? result.success ?? data.uploaded;
       const failed = result.account_failed ?? result.failed ?? 0;
-      setUploadNotice(`已上传 ${created} 条${failed ? `，失败 ${failed} 条` : ""}${data.skipped ? `，跳过未完成任务 ${data.skipped} 条` : ""}`);
-      setSelectedJobIds(new Set());
-      setError("");
+      const message = `已上传 ${created} 条${failed ? `，失败 ${failed} 条` : ""}${data.skipped ? `，跳过未完成任务 ${data.skipped} 条` : ""}`;
+      if (!inline) {
+        setUploadNotice(message);
+        setSelectedJobIds(new Set());
+        setError("");
+      }
+      return { ok: failed === 0, tone: failed > 0 ? "error" : "success", message };
     } catch (requestError) {
-      setError(requestError.message);
+      const message = requestError.message || "上传号池失败";
+      if (!inline) setError(message);
+      return { ok: false, tone: "error", message: `上传失败：${message}` };
     } finally {
       setBatchAction("");
     }
@@ -1599,10 +1767,10 @@ function ConsoleApp() {
     }
   }
 
-  async function triggerKeepalive(ids) {
-    if (!ids.length || batchAction) return;
+  async function triggerKeepalive(ids, { inline = false } = {}) {
+    if (!ids.length || batchAction) return null;
     setBatchAction("keepalive");
-    setError("");
+    if (!inline) setError("");
     try {
       const data = await apiFetch(token, "/api/jobs/keepalive", {
         method: "POST",
@@ -1610,27 +1778,39 @@ function ConsoleApp() {
       });
       const updatedMap = new Map((data.jobs || []).map((job) => [job.id, job]));
       setJobs((current) => current.map((job) => updatedMap.get(job.id) || job));
+      if (inline) {
+        if (data.relogins) return { ok: true, tone: "info", message: "会话已失效，已自动触发重登" };
+        if (data.failed?.length) {
+          const reason = data.failed[0]?.error || "保活同步未成功";
+          return { ok: false, tone: "error", message: `保活失败：${reason}` };
+        }
+        if (data.succeeded) return { ok: true, tone: "success", message: "保活成功，会话有效" };
+        return { ok: true, tone: "info", message: "已触发保活同步" };
+      }
       const parts = [];
       if (data.succeeded) parts.push(`保活成功 ${data.succeeded} 个`);
       if (data.relogins) parts.push(`已触发自动重登 ${data.relogins} 个`);
       if (data.failed?.length) parts.push(`未成功 ${data.failed.length} 个`);
       setUploadNotice(parts.length ? `保活同步完成：${parts.join("，")}` : "已触发保活同步");
+      return { ok: true };
     } catch (requestError) {
+      if (inline) return { ok: false, tone: "error", message: `保活失败：${requestError.message}` };
       setError(requestError.message);
+      return { ok: false };
     } finally {
       setBatchAction("");
     }
   }
 
-  async function triggerNurtureAuthorize(ids, { confirmBatch = false } = {}) {
-    if (!ids.length || batchAction) return;
+  async function triggerNurtureAuthorize(ids, { confirmBatch = false, inline = false } = {}) {
+    if (!ids.length || batchAction) return null;
     if (confirmBatch) {
       const skipped = selectedJobIds.size - ids.length;
       const msg = `确定对选中的 ${ids.length} 个账号批量执行授权并自动绑定手机号吗？${skipped > 0 ? `另有 ${skipped} 个进行中账号将自动跳过。` : ""}`;
-      if (!window.confirm(msg)) return;
+      if (!window.confirm(msg)) return null;
     }
     setBatchAction("nurture-authorize");
-    setError("");
+    if (!inline) setError("");
     try {
       const data = await apiFetch(token, "/api/jobs/nurture-authorize", {
         method: "POST",
@@ -1638,6 +1818,11 @@ function ConsoleApp() {
       });
       const updatedMap = new Map((data.jobs || []).map((job) => [job.id, job]));
       setJobs((current) => current.map((job) => updatedMap.get(job.id) || job));
+      if (inline) {
+        if (data.started) return { ok: true, tone: "success", message: "已提交授权并自动绑手机" };
+        const reason = data.failed?.[0]?.error || "当前不可启动授权";
+        return { ok: false, tone: "error", message: `未启动：${reason}` };
+      }
       const parts = [];
       if (data.started) parts.push(`已开始授权/绑手机 ${data.started} 个`);
       if (data.failed?.length) parts.push(`跳过 ${data.failed.length} 个`);
@@ -1647,8 +1832,11 @@ function ConsoleApp() {
         showToolbarFeedback(summary);
       }
       setUploadNotice(parts.length ? `授权/绑手机任务已提交：${parts.join("，")}` : "已提交授权/绑手机任务");
+      return { ok: true };
     } catch (requestError) {
+      if (inline) return { ok: false, tone: "error", message: `提交授权失败：${requestError.message}` };
       setError(requestError.message);
+      return { ok: false };
     } finally {
       setBatchAction("");
     }
@@ -1695,10 +1883,10 @@ function ConsoleApp() {
     }
   }
 
-  async function triggerSubscriptionRefresh(ids) {
-    if (!ids.length || batchAction) return;
+  async function triggerSubscriptionRefresh(ids, { inline = false } = {}) {
+    if (!ids.length || batchAction) return null;
     setBatchAction("subscription");
-    setError("");
+    if (!inline) setError("");
     try {
       const data = await apiFetch(token, "/api/jobs/nurture-subscription", {
         method: "POST",
@@ -1706,21 +1894,37 @@ function ConsoleApp() {
       });
       const updatedMap = new Map((data.jobs || []).map((job) => [job.id, job]));
       setJobs((current) => current.map((job) => updatedMap.get(job.id) || job));
+      if (inline) {
+        if (data.failed?.length) {
+          const rawReason = String(data.failed[0]?.error || "请求失败");
+          const hint = /token_expired|会话.*失效/i.test(rawReason) && !/重新获取/.test(rawReason)
+            ? "，请重新获取 Session"
+            : "";
+          return { ok: false, tone: "error", message: `刷新订阅失败：${rawReason}${hint}` };
+        }
+        const updatedJob = updatedMap.get(ids[0]);
+        const plan = String(updatedJob?.nurtureSubscription?.planType || "").trim();
+        const planLabel = plan ? plan.replace(/^[a-z]/, (c) => c.toUpperCase()) : "";
+        return { ok: true, tone: "success", message: planLabel ? `订阅已刷新：${planLabel}` : "订阅信息已刷新" };
+      }
       const parts = [];
       if (data.succeeded) parts.push(`已更新 ${data.succeeded} 个`);
-      if (data.failed?.length) parts.push(`未成功 ${data.failed.length} 个`);
+      if (data.failed?.length) parts.push(`未成功 ${data.failed.length} 个（${data.failed[0]?.error || "请检查会话"}）`);
       setUploadNotice(parts.length ? `订阅信息刷新完成：${parts.join("，")}` : "已刷新订阅信息");
+      return { ok: true };
     } catch (requestError) {
+      if (inline) return { ok: false, tone: "error", message: `刷新订阅失败：${requestError.message}` };
       setError(requestError.message);
+      return { ok: false };
     } finally {
       setBatchAction("");
     }
   }
 
-  async function openBillingPortal(job) {
-    if (!job?.id || batchAction) return;
+  async function openBillingPortal(job, { inline = false } = {}) {
+    if (!job?.id || batchAction) return null;
     setBatchAction(`billing:${job.id}`);
-    setError("");
+    if (!inline) setError("");
     const popup = window.open("about:blank", "_blank");
     if (popup) popup.opener = null;
     try {
@@ -1737,10 +1941,14 @@ function ConsoleApp() {
       } else {
         window.open(data.url, "_blank", "noopener,noreferrer");
       }
+      if (inline) return { ok: true, tone: "success", message: "已在新窗口打开账单门户" };
       setUploadNotice(`已在新窗口打开 ${job.email} 的 Stripe 账单门户`);
+      return { ok: true };
     } catch (requestError) {
       popup?.close?.();
+      if (inline) return { ok: false, tone: "error", message: `账单门户失败：${requestError.message}` };
       setError(requestError.message);
+      return { ok: false };
     } finally {
       setBatchAction("");
     }
@@ -1764,10 +1972,10 @@ function ConsoleApp() {
     }
   }
 
-  async function toggleHalfPriceUsed(job) {
+  async function toggleHalfPriceUsed(job, { inline = false } = {}) {
     if (!token || !job?.id) return null;
     const nextUsed = !job.halfPriceUsed;
-    setError("");
+    if (!inline) setError("");
     try {
       const data = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/halfprice-used`, {
         method: "POST",
@@ -1785,14 +1993,15 @@ function ConsoleApp() {
       )));
       return { ok: true, used: nextUsed };
     } catch (requestError) {
-      setError(requestError.message);
-      return { ok: false };
+      const message = requestError.message || "更新已使用状态失败";
+      if (!inline) setError(message);
+      return { ok: false, message };
     }
   }
 
-  async function shareHalfPriceJob(job) {
+  async function shareHalfPriceJob(job, { inline = false } = {}) {
     if (!token || !job?.id) return null;
-    setError("");
+    if (!inline) setError("");
     try {
       const data = await apiFetch(token, `/api/jobs/${encodeURIComponent(job.id)}/share`, {
         method: "POST",
@@ -1809,12 +2018,14 @@ function ConsoleApp() {
       setShareBanner({ email: job.email, url, copied });
       return { ok: true, url, copied };
     } catch (requestError) {
-      setError(requestError.message);
-      return { ok: false };
+      const message = requestError.message || "生成礼品卡链接失败";
+      if (!inline) setError(message);
+      return { ok: false, message };
     }
   }
 
   function locateTask(id) {
+    setDebouncedQuery(id);
     setFilters({ query: id, range: "all", status: "", category: "all", batchKey: "" });
     setSelectedJobIds(new Set());
     setPage(1);
@@ -1838,14 +2049,14 @@ function ConsoleApp() {
           sms688Automatic={Boolean(features.sms688Automatic)}
           gptpluschSmsAutomatic={Boolean(features.gptpluschSmsAutomatic)}
           smsProvider={activeSmsProvider}
-          onUpload={() => uploadSelected([job.id])}
-          onKeepalive={job.nurture && job.sessionReady ? () => triggerKeepalive([job.id]) : undefined}
-          onNurtureAuthorize={job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status) ? () => triggerNurtureAuthorize([job.id]) : undefined}
-          onRefreshSubscription={job.sessionReady ? () => triggerSubscriptionRefresh([job.id]) : undefined}
+          onUpload={() => uploadSelected([job.id], { inline: true })}
+          onKeepalive={job.nurture && job.sessionReady ? () => triggerKeepalive([job.id], { inline: true }) : undefined}
+          onNurtureAuthorize={job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status) ? () => triggerNurtureAuthorize([job.id], { inline: true }) : undefined}
+          onRefreshSubscription={job.sessionReady ? () => triggerSubscriptionRefresh([job.id], { inline: true }) : undefined}
           onQueryQuota={(job.sessionReady || job.canDownload) ? () => openQuotaDialog(job) : undefined}
-          onOpenBillingPortal={job.nurture && job.sessionReady && (!job.nurtureSubscription || job.nurtureSubscription.isStripe) ? () => openBillingPortal(job) : undefined}
-          onToggleHalfPriceUsed={job.halfPriceMode ? () => toggleHalfPriceUsed(job) : undefined}
-          onShareHalfPrice={() => shareHalfPriceJob(job)}
+          onOpenBillingPortal={job.nurture && job.sessionReady && (!job.nurtureSubscription || job.nurtureSubscription.isStripe) ? () => openBillingPortal(job, { inline: true }) : undefined}
+          onToggleHalfPriceUsed={job.halfPriceMode ? () => toggleHalfPriceUsed(job, { inline: true }) : undefined}
+          onShareHalfPrice={() => shareHalfPriceJob(job, { inline: true })}
           onEnablePool={(job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status)) || (job.skipPool && !job.sessionOnly) ? () => openEnablePool([job]) : undefined}
           sub2apiUploadAvailable={Boolean(features.sub2apiUpload && sub2apiSettings.baseUrl && sub2apiSettings.adminApiKey)}
           totpSetupAvailable={Boolean(features.totpSetup)}
@@ -1911,6 +2122,27 @@ function ConsoleApp() {
     }
     return [...ids];
   }, [serverFiltered, serverBlocked, jobSelectionIndex, allRows, linkedAccountDetails]);
+  const prevBlockedCountRef = useRef(0);
+  useEffect(() => {
+    const prev = prevBlockedCountRef.current;
+    prevBlockedCountRef.current = blockedJobIds.length;
+    if (screen === "tasks" && filters.status === "blocked" && prev > 0 && blockedJobIds.length === 0) {
+      setFilters((current) => (current.status === "blocked" ? { ...current, status: "" } : current));
+      setPage(1);
+    }
+  }, [screen, filters.status, blockedJobIds.length]);
+  function resetListFilters() {
+    setFilters((current) => ({ ...current, query: "", range: "all", status: "", category: "all", batchKey: "" }));
+    setEmailFilter([]);
+    setNurtureStatusFilter("");
+    setNurtureTagFilter("");
+    setExportStateFilter("");
+    setHealthFilter("");
+    setPromoFilter("");
+    setUsedFilter("");
+    setRenamedFilter("");
+    setPage(1);
+  }
   function selectAllBlockedJobs() {
     if (!blockedJobIds.length) return;
     setSelectedJobIds(new Set(blockedJobIds));
@@ -1972,19 +2204,53 @@ function ConsoleApp() {
           if (key === "nurture" || key === "halfprice") return Boolean(features.nurture);
           return key === "tasks" || (key === "pool" ? features.emailChange : features.linkedAccounts);
         }).map(([key,title]) =>
-          <button key={key} data-screen={key} type="button" aria-current={screen === key ? "page" : undefined} onClick={() => {
-            if (key !== screen) {
-              setSelectedJobIds(new Set());
-              setPage(1);
-              setExportStateFilter("");
-              setHealthFilter("");
-              setFilters((current) => ({ ...current, query: "", batchKey: "" }));
-            }
-            setScreen(key);
-            setMobileNavOpen(false);
-            if (key === "pool") refreshEmailPool();
-          }}>{title}</button>)}</nav>
+          <button
+            key={key}
+            data-screen={key}
+            type="button"
+            aria-current={screen === key ? "page" : undefined}
+            onMouseEnter={() => prefetchScreen(key)}
+            onMouseLeave={cancelPrefetchScreen}
+            onFocus={() => prefetchScreen(key)}
+            onClick={() => {
+              cancelPrefetchScreen();
+              if (key !== screen) {
+                screenStateRef.current[screen] = {
+                  page,
+                  exportStateFilter,
+                  healthFilter,
+                  query: filters.query,
+                  batchKey: filters.batchKey,
+                  category: filters.category,
+                };
+                const restored = screenStateRef.current[key] || {};
+                const nextQuery = restored.query || "";
+                setSelectedJobIds(new Set());
+                setPage(restored.page || 1);
+                setExportStateFilter(restored.exportStateFilter || "");
+                setHealthFilter(restored.healthFilter || "");
+                setDebouncedQuery(nextQuery);
+                setFilters((current) => ({
+                  ...current,
+                  query: nextQuery,
+                  batchKey: restored.batchKey || "",
+                  ...(key === "tasks" ? { category: restored.category || "all" } : {}),
+                }));
+              }
+              setScreen(key);
+              setMobileNavOpen(false);
+              if (key === "pool") refreshEmailPool();
+            }}
+          >
+            <span>{title}</span>
+            {screen === key && ((key === "pool" && emailPoolBusy) || (key !== "pool" && key !== "smsPool" && jobsLoading)) && (
+              <LoaderCircle size={12} className="spin nav-loading-icon" aria-hidden="true" />
+            )}
+          </button>)}</nav>
         <Profile />
+        {(jobsLoading || (screen === "pool" && emailPoolBusy)) && (
+          <div className="workspace-loading-bar" role="progressbar" aria-label="正在加载数据" />
+        )}
       </header>
 
       <section className="workspace">
@@ -2614,7 +2880,8 @@ function ConsoleApp() {
           </div>
         )}
 
-        <div className={`table-frame journal-table view-${view}${screen === "halfprice" ? " halfprice-table" : ""}`}>
+        <div className={`table-frame journal-table view-${view}${screen === "halfprice" ? " halfprice-table" : ""}${jobsLoading ? " is-loading" : ""}`} aria-busy={jobsLoading || undefined}>
+          {jobsLoading && <div className="table-loading-bar" aria-hidden="true" />}
           <table>
             <thead>
               <tr>
@@ -2633,18 +2900,29 @@ function ConsoleApp() {
             </thead>
             <TaskBody cards={view === "cards"}>
               {!hasJobSnapshot && <tr><td colSpan="8" role="status">{snapshotStatus}</td></tr>}
-              {hasJobSnapshot && !jobs.length && <EmptyState nurture={screen === "nurture"} halfprice={screen === "halfprice"} filtered={Boolean(emailFilter.length || filters.query || (isNurtureScreen ? (nurtureStatusFilter || nurtureTagFilter || promoFilter || usedFilter || renamedFilter) : filters.status) || filters.range !== "all" || (screen === "tasks" && filters.category !== "all") || filters.batchKey)} />}
-              {jobs.map(renderJob)}
+              {screenLoading && <SkeletonRows count={5} />}
+              {!screenLoading && hasJobSnapshot && !jobs.length && (
+                <EmptyState
+                  nurture={screen === "nurture"}
+                  halfprice={screen === "halfprice"}
+                  filtered={Boolean(emailFilter.length || filters.query || (isNurtureScreen ? (nurtureStatusFilter || nurtureTagFilter || promoFilter || usedFilter || renamedFilter) : filters.status) || filters.range !== "all" || (screen === "tasks" && filters.category !== "all") || filters.batchKey || exportStateFilter || healthFilter)}
+                  onResetFilters={resetListFilters}
+                />
+              )}
+              {!screenLoading && jobs.map(renderJob)}
             </TaskBody>
           </table>
         </div>
         {features.pagination && totalPages > 1 && (
           <nav className="pagination" aria-label="任务分页">
-            <button type="button" className="icon-button" onClick={() => setPage(currentPage - 1)} disabled={currentPage <= 1} title="上一页">
+            <button type="button" className="icon-button" onClick={() => setPage(currentPage - 1)} disabled={currentPage <= 1 || jobsLoading} title="上一页">
               <ChevronLeft size={17} />
             </button>
-            <span>第 <strong>{currentPage}</strong> / {totalPages} 页</span>
-            <button type="button" className="icon-button" onClick={() => setPage((current) => Math.min(totalPages, current + 1))} disabled={currentPage >= totalPages} title="下一页">
+            <span className="pagination-status">
+              {jobsLoading && <LoaderCircle size={13} className="spin" aria-hidden="true" />}
+              第 <strong>{currentPage}</strong> / {totalPages} 页
+            </span>
+            <button type="button" className="icon-button" onClick={() => setPage((current) => Math.min(totalPages, current + 1))} disabled={currentPage >= totalPages || jobsLoading} title="下一页">
               <ChevronRight size={17} />
             </button>
           </nav>
@@ -3754,7 +4032,7 @@ function ConsoleApp() {
   );
 }
 
-function EmptyState({ filtered = false, nurture = false, halfprice = false }) {
+function EmptyState({ filtered = false, nurture = false, halfprice = false, onResetFilters }) {
   return (
     <tr>
       <td colSpan="8">
@@ -3762,10 +4040,33 @@ function EmptyState({ filtered = false, nurture = false, halfprice = false }) {
           <div><Mail size={24} /></div>
           <h3>{filtered ? "没有匹配账号" : halfprice ? "暂无半价账号" : nurture ? "暂无养号账号" : "暂无授权任务"}</h3>
           <p>{filtered ? "试试其他邮箱、任务编号或筛选条件。" : halfprice ? "点击“批量导入半价号”添加账号，自动登录后查验半价资格、换绑邮箱、清空会话并进入 1 小时保活。" : nurture ? "点击“批量导入养号”添加账号，登录后每 1 小时自动同步保活。" : "点击“批量添加任务”添加账号。"}</p>
+          {filtered && onResetFilters && (
+            <button type="button" className="secondary-button empty-reset-button" onClick={onResetFilters}>
+              重置筛选，查看全部账号
+            </button>
+          )}
         </div>
       </td>
     </tr>
   );
+}
+
+function SkeletonRows({ count = 5 }) {
+  return Array.from({ length: count }, (_, idx) => (
+    <tr key={`skeleton-${idx}`} className="skeleton-row" aria-hidden="true">
+      <td><span className="skeleton-bar skeleton-box" /></td>
+      <td>
+        <span className="skeleton-bar skeleton-lg" />
+        <span className="skeleton-bar skeleton-sm" />
+      </td>
+      <td><span className="skeleton-bar skeleton-md" /></td>
+      <td><span className="skeleton-bar skeleton-pill" /></td>
+      <td><span className="skeleton-bar skeleton-md" /></td>
+      <td><span className="skeleton-bar skeleton-lg" /></td>
+      <td><span className="skeleton-bar skeleton-sm" /></td>
+      <td><span className="skeleton-bar skeleton-pill" /></td>
+    </tr>
+  ));
 }
 
 function quotaAmount(value) {
@@ -3951,7 +4252,7 @@ function NurtureHealth({ job }) {
   );
 }
 
-function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, onRefreshSubscription, onQueryQuota, onOpenBillingPortal, onToggleHalfPriceUsed, onShareHalfPrice, onEnablePool, onJobUpdated, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
+const TaskRow = React.memo(function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, onRefreshSubscription, onQueryQuota, onOpenBillingPortal, onToggleHalfPriceUsed, onShareHalfPrice, onEnablePool, onJobUpdated, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
   const terminal = ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
   const [value, setValue] = useState("");
   const [smsCdk, setSmsCdk] = useState("");
@@ -3962,9 +4263,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
   const [actionBusyLabel, setActionBusyLabel] = useState("");
   const [mobileCollapsed, setMobileCollapsed] = useState(terminal);
   const [actionsOpen, setActionsOpen] = useState(false);
-  const [copyNotice, setCopyNotice] = useState("");
+  const [copyNotice, setCopyNotice] = useState(null);
   const [emailCopied, setEmailCopied] = useState(false);
-  const [rowFlash, setRowFlash] = useState(false);
+  const [rowFlash, setRowFlash] = useState("");
   const [usedFeedback, setUsedFeedback] = useState("");
   const [shareFeedback, setShareFeedback] = useState("");
   const [proxyIpCopied, setProxyIpCopied] = useState(false);
@@ -3973,16 +4274,18 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
   const usedFeedbackTimer = useRef(null);
   const shareFeedbackTimer = useRef(null);
 
-  function flashRowFeedback(message) {
+  function flashRowFeedback(message, tone = "success", durationMs) {
     if (message) {
-      setCopyNotice(message);
+      setCopyNotice({ message, tone });
       if (copyNoticeTimer.current) window.clearTimeout(copyNoticeTimer.current);
-      copyNoticeTimer.current = window.setTimeout(() => setCopyNotice(""), 2200);
+      const ttl = durationMs ?? (tone === "error" ? 6000 : tone === "info" ? 3200 : 2400);
+      copyNoticeTimer.current = window.setTimeout(() => setCopyNotice(null), ttl);
     }
-    setRowFlash(false);
-    requestAnimationFrame(() => setRowFlash(true));
+    const flashClass = tone === "error" ? "error" : "success";
+    setRowFlash("");
+    requestAnimationFrame(() => setRowFlash(flashClass));
     if (rowFlashTimer.current) window.clearTimeout(rowFlashTimer.current);
-    rowFlashTimer.current = window.setTimeout(() => setRowFlash(false), 950);
+    rowFlashTimer.current = window.setTimeout(() => setRowFlash(""), 950);
   }
   const [changeEmailOpen, setChangeEmailOpen] = useState(false);
   const [changeEmail, setChangeEmail] = useState({ newEmail: "", mailApiUrl: "", mailRequestBody: "" });
@@ -4025,7 +4328,14 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
     setActionBusyLabel(label);
     setSubmitting(true);
     try {
-      return await fn();
+      const result = await fn();
+      if (result && typeof result === "object" && result.message) {
+        flashRowFeedback(result.message, result.tone || (result.ok === false ? "error" : "success"));
+      }
+      return result;
+    } catch (actionError) {
+      flashRowFeedback(actionError?.message || "操作失败", "error");
+      return { ok: false, error: actionError?.message || "操作失败" };
     } finally {
       setSubmitting(false);
       setActionBusyLabel("");
@@ -4037,9 +4347,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
       await copyTextToClipboard(job.email);
       setEmailCopied(true);
       window.setTimeout(() => setEmailCopied(false), 1800);
-      flashRowFeedback("账号已复制");
+      flashRowFeedback("账号已复制", "success");
     } catch {
-      flashRowFeedback(`复制失败，请手动选择账号：${job.email}`);
+      flashRowFeedback(`复制失败，请手动选择账号：${job.email}`, "error");
     }
   }
 
@@ -4054,9 +4364,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
         const parts = [creds.email || job.email, creds.password || "", creds.totpSecret || ""];
         if (mailTarget) parts.push(mailTarget);
         await copyTextToClipboard(parts.join("----"));
-        flashRowFeedback("账号信息已复制");
+        flashRowFeedback("账号信息已复制", "success");
       } catch (requestError) {
-        onError(requestError.message || "复制账号信息失败");
+        flashRowFeedback(requestError.message || "复制账号信息失败", "error");
       }
     });
   }
@@ -4069,7 +4379,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
       setUsedFeedback(label);
       if (usedFeedbackTimer.current) window.clearTimeout(usedFeedbackTimer.current);
       usedFeedbackTimer.current = window.setTimeout(() => setUsedFeedback(""), 1800);
-      flashRowFeedback(label);
+      flashRowFeedback(label, "success");
+    } else if (outcome?.message) {
+      flashRowFeedback(outcome.message, "error");
     }
   }
 
@@ -4081,7 +4393,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
       setShareFeedback(label);
       if (shareFeedbackTimer.current) window.clearTimeout(shareFeedbackTimer.current);
       shareFeedbackTimer.current = window.setTimeout(() => setShareFeedback(""), 2200);
-      flashRowFeedback(outcome.copied ? "礼品卡链接已复制" : "礼品卡链接已生成");
+      flashRowFeedback(outcome.copied ? "礼品卡链接已复制" : "礼品卡链接已生成", "success");
+    } else if (outcome?.message) {
+      flashRowFeedback(outcome.message, "error");
     }
   }
 
@@ -4091,8 +4405,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
       await copyTextToClipboard(job.proxyIp);
       setProxyIpCopied(true);
       window.setTimeout(() => setProxyIpCopied(false), 1600);
+      flashRowFeedback("代理 IP 已复制", "success");
     } catch {
-      onError?.(`复制代理 IP 失败，请手动复制：${job.proxyIp}`);
+      flashRowFeedback(`复制代理 IP 失败，请手动复制：${job.proxyIp}`, "error");
     }
   }
 
@@ -4118,8 +4433,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
     setSubmitting(true);
     try {
       await apiFetch(token, `/api/jobs/${job.id}/cancel`, { method: "POST" });
+      flashRowFeedback("任务已取消", "info");
     } catch (requestError) {
-      onError(requestError.message);
+      flashRowFeedback(`取消失败：${requestError.message}`, "error");
     } finally {
       setSubmitting(false);
     }
@@ -4132,9 +4448,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
         method: "POST",
         body: JSON.stringify({ proxyUrl: accountProxyUrl.trim() }),
       });
-      onError("");
+      flashRowFeedback("已重新加入任务队列", "info");
     } catch (requestError) {
-      onError(requestError.message);
+      flashRowFeedback(`重试失败：${requestError.message}`, "error");
     } finally {
       setSubmitting(false);
     }
@@ -4147,9 +4463,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
         method: "POST",
         body: JSON.stringify({ proxyUrl: accountProxyUrl.trim() }),
       });
-      onError("");
+      flashRowFeedback("已发起重新授权", "info");
     } catch (requestError) {
-      onError(requestError.message);
+      flashRowFeedback(`重新授权失败：${requestError.message}`, "error");
     } finally {
       setSubmitting(false);
     }
@@ -4162,9 +4478,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
         method: "POST",
         body: JSON.stringify({ proxyUrl: accountProxyUrl.trim() }),
       });
-      onError("");
+      flashRowFeedback(job.sessionOnly ? "已开始重新获取 Session" : "已开始重新登录并授权", "info");
     } catch (requestError) {
-      onError(requestError.message);
+      flashRowFeedback(`重新登录失败：${requestError.message}`, "error");
     } finally {
       setSubmitting(false);
     }
@@ -4177,9 +4493,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
         method: "POST",
         body: JSON.stringify({ proxyUrl: accountProxyUrl.trim() }),
       });
-      onError("");
+      flashRowFeedback("已启动设置 2FA", "info");
     } catch (requestError) {
-      onError(requestError.message);
+      flashRowFeedback(`设置 2FA 失败：${requestError.message}`, "error");
     } finally {
       setSubmitting(false);
     }
@@ -4193,9 +4509,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
         method: "POST",
         body: JSON.stringify({ proxyUrl: accountProxyUrl.trim() }),
       });
-      onError("");
+      flashRowFeedback("已启动更换 2FA", "info");
     } catch (requestError) {
-      onError(requestError.message);
+      flashRowFeedback(`更换 2FA 失败：${requestError.message}`, "error");
     } finally {
       setSubmitting(false);
     }
@@ -4209,9 +4525,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
         method: "POST",
         body: JSON.stringify({ proxyUrl: accountProxyUrl.trim() }),
       });
-      onError("");
+      flashRowFeedback("已启动清空其他会话", "info");
     } catch (requestError) {
-      onError(requestError.message);
+      flashRowFeedback(`清空会话失败：${requestError.message}`, "error");
     } finally {
       setSubmitting(false);
     }
@@ -4225,9 +4541,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
         method: "POST",
         body: JSON.stringify({ proxyUrl: accountProxyUrl.trim() }),
       });
-      onError("");
+      flashRowFeedback("已启动添加密码", "info");
     } catch (requestError) {
-      onError(requestError.message);
+      flashRowFeedback(`添加密码失败：${requestError.message}`, "error");
     } finally {
       setSubmitting(false);
     }
@@ -4389,9 +4705,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
         method: "POST",
         body: JSON.stringify({ retryRemote: true, retryApply: true }),
       });
-      onError("");
+      flashRowFeedback("已发起远程邮箱同步重试", "info");
     } catch (requestError) {
-      onError(requestError.message);
+      flashRowFeedback(`远程同步失败：${requestError.message}`, "error");
     } finally {
       setSubmitting(false);
     }
@@ -4399,10 +4715,10 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
 
   async function copyTotpSecret() {
     try {
-      await navigator.clipboard.writeText(job.totpSetupSecret || "");
-      onError("");
+      await copyTextToClipboard(job.totpSetupSecret || "");
+      flashRowFeedback("2FA 密钥已复制", "success");
     } catch {
-      onError("无法自动复制，请手动选择 2FA 密钥");
+      flashRowFeedback("无法自动复制，请手动选择 2FA 密钥", "error");
     }
   }
 
@@ -4466,8 +4782,9 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
       });
       if (!response.ok) throw new Error((await response.json()).error || "下载失败");
       await saveDownloadResponse(response, `${job.email}-sub2api-import-oauth-${localTimestamp()}.json`);
+      flashRowFeedback("已开始下载凭据", "success");
     } catch (requestError) {
-      onError(requestError.message);
+      flashRowFeedback(`下载失败：${requestError.message}`, "error");
     }
   }
 
@@ -4505,7 +4822,7 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
             : null;
 
   return (
-    <tr className={`job-row status-${job.status}${isActiveTask ? " is-active-task" : ""}${rowProgress?.active ? " is-busy-action" : ""}${rowFlash ? " row-feedback-flash" : ""}${job.skipPool || (linkedAccountEnabled && linkedAccount && !linkedAccount.accountID) ? " pool-unlinked" : ""}${(job.skipPool || job.sessionOnly) && Number.isInteger(job.localBatchColor) && job.localBatchColor >= 0 && job.localBatchColor < 7 ? ` local-batch-color-${job.localBatchColor}` : ""}${mobileCollapsed ? " mobile-collapsed" : ""}`}>
+    <tr className={`job-row status-${job.status}${isActiveTask ? " is-active-task" : ""}${rowProgress?.active ? " is-busy-action" : ""}${rowFlash === "error" ? " row-feedback-flash-error" : rowFlash ? " row-feedback-flash" : ""}${job.skipPool || (linkedAccountEnabled && linkedAccount && !linkedAccount.accountID) ? " pool-unlinked" : ""}${(job.skipPool || job.sessionOnly) && Number.isInteger(job.localBatchColor) && job.localBatchColor >= 0 && job.localBatchColor < 7 ? ` local-batch-color-${job.localBatchColor}` : ""}${mobileCollapsed ? " mobile-collapsed" : ""}`}>
       <td className="select-cell" data-label="选择">
         <label><input
           type="checkbox"
@@ -4539,7 +4856,25 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
                 </span>
               </div>
             )}
-            {copyNotice && <p className="account-copy-notice" role="status">{copyNotice}</p>}
+            {copyNotice?.message && (
+              <div
+                className={`account-copy-notice tone-${copyNotice.tone || "success"}`}
+                role={copyNotice.tone === "error" ? "alert" : "status"}
+              >
+                {copyNotice.tone === "error"
+                  ? <CircleAlert size={12} aria-hidden="true" />
+                  : <Check size={12} aria-hidden="true" />}
+                <span>{copyNotice.message}</span>
+                <button
+                  type="button"
+                  className="account-copy-dismiss"
+                  onClick={() => setCopyNotice(null)}
+                  aria-label="关闭提示"
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            )}
             {accountActions?.notice}
           </div>
         </div>
@@ -5234,7 +5569,31 @@ function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, on
       )}
     </tr>
   );
-}
+}, (prev, next) => (
+  prev.token === next.token
+  && prev.expanded === next.expanded
+  && prev.selected === next.selected
+  && prev.selectionSupported === next.selectionSupported
+  && prev.smsProviderAvailable === next.smsProviderAvailable
+  && prev.smsProvider === next.smsProvider
+  && prev.sms688Automatic === next.sms688Automatic
+  && prev.gptpluschSmsAutomatic === next.gptpluschSmsAutomatic
+  && prev.sub2apiUploadAvailable === next.sub2apiUploadAvailable
+  && prev.totpSetupAvailable === next.totpSetupAvailable
+  && prev.passwordAddAvailable === next.passwordAddAvailable
+  && prev.emailChangeAvailable === next.emailChangeAvailable
+  && prev.emailPoolAvailable === next.emailPoolAvailable
+  && prev.forceReloginAvailable === next.forceReloginAvailable
+  && prev.accountProxyUrl === next.accountProxyUrl
+  && prev.linkedAccountEnabled === next.linkedAccountEnabled
+  && prev.linkedAccountLoading === next.linkedAccountLoading
+  && Boolean(prev.onLocate) === Boolean(next.onLocate)
+  && Boolean(prev.accountActions) === Boolean(next.accountActions)
+  && prev.accountActions?.busy === next.accountActions?.busy
+  && prev.accountActions?.notice === next.accountActions?.notice
+  && (prev.linkedAccount === next.linkedAccount || JSON.stringify(prev.linkedAccount) === JSON.stringify(next.linkedAccount))
+  && (prev.job === next.job || JSON.stringify(prev.job) === JSON.stringify(next.job))
+));
 
 function JobLogs({ token, jobId }) {
   const [logs, setLogs] = useState("正在读取日志...");
@@ -5444,6 +5803,20 @@ async function apiFetch(token, url, options = {}) {
     },
   });
   return readResponse(response);
+}
+
+async function apiFetchWithEtag(token, url, { etag = "", signal } = {}) {
+  const headers = {
+    "x-console-token": token,
+  };
+  if (etag) headers["if-none-match"] = etag;
+  const response = await fetch(url, { headers, signal });
+  const nextEtag = response.headers?.get?.("etag") || etag || "";
+  if (response.status === 304) {
+    return { notModified: true, data: null, etag: nextEtag };
+  }
+  const data = await readResponse(response);
+  return { notModified: false, data, etag: nextEtag };
 }
 
 async function readResponse(response) {
