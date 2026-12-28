@@ -4214,9 +4214,16 @@ function isPermanentBanMessage(value) {
 }
 
 function compactRowErrorMessage(value) {
-  const full = extractResponseMessage(value);
+  const raw = String(value || "");
+  if (/(?:invalid|incorrect|wrong)[_\s-]*(?:username|email)[_\s-]*or[_\s-]*password/i.test(raw)) {
+    return "账号或密码错误：请检查邮箱是否已换绑、密码是否修改，或账号已被封禁";
+  }
+  const full = extractResponseMessage(raw);
   if (!full) return "";
   if (isPermanentBanMessage(full)) return "账号已封禁或已停用";
+  if (/^Login failed\. Please try again or seek help at https:\/\/help\.openai\.com\/?$/i.test(full.trim())) {
+    return "登录被 OpenAI 拒绝（可能是密码错误、邮箱已换绑或账号受限，请查看日志核对）";
+  }
   return full;
 }
 

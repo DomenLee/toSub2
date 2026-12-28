@@ -1598,6 +1598,7 @@ async function selectChatgptLoginWorkspaceIfNeeded(client, { authBase, payload }
 async function verifyPassword(client, { authBase, rl, deviceId, password, referer }) {
   let nextPassword = password;
   for (;;) {
+    const usedProvidedPassword = Boolean(nextPassword);
     const value = nextPassword || (await ask(rl, "Password (q=quit): "));
     nextPassword = "";
     if (!value || value.toLowerCase() === "q") throw new Error("Stopped before password validation");
@@ -1613,7 +1614,14 @@ async function verifyPassword(client, { authBase, rl, deviceId, password, refere
       console.log("[ok] Password accepted");
       return data;
     } catch (error) {
+      const message = String(error?.message || "");
+      if (/(?:invalid|incorrect|wrong)[_\s-]*(?:username|email)[_\s-]*or[_\s-]*password/i.test(message)) {
+        throw new Error("账号或密码错误（invalid_username_or_password）：请检查邮箱是否已换绑、密码是否被修改，或账号已被封禁");
+      }
       if (!isRejectedPasswordError(error)) throw error;
+      if (usedProvidedPassword && !process.stdin.isTTY) {
+        throw new Error("账号密码错误：请通过「更新账号」核对密码后重试");
+      }
       console.log("[warn] Password was rejected. Enter it again, or q to quit.");
     }
   }
