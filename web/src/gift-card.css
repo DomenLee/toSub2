@@ -289,6 +289,31 @@
   color: #e9d5ff;
 }
 
+.gift-preview-region {
+  margin-top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(245, 243, 255, 0.1);
+  border: 1px solid rgba(221, 214, 254, 0.22);
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(245, 243, 255, 0.9);
+}
+
+.gift-preview-region-code {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(167, 139, 250, 0.24);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: 0.04em;
+}
+
 .gift-sealed-footer {
   display: flex;
   flex-direction: column;
@@ -379,8 +404,99 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
   padding-bottom: 16px;
   border-bottom: 1px solid #f0edf4;
+}
+
+.gift-opened-badges {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gift-region-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: #f5f3ff;
+  border: 1px solid var(--gp-brand-border);
+  color: var(--gp-heading);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.gift-region-badge svg {
+  color: var(--gp-brand);
+  flex-shrink: 0;
+}
+
+.gift-region-badge-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--gp-brand-deep);
+  letter-spacing: 0.04em;
+}
+
+.gift-region-section {
+  background: linear-gradient(135deg, #f8f5ff 0%, #f3eeff 100%);
+  border-color: #dfd4ff;
+}
+
+.gift-region-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.gift-region-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.gift-region-tip {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--gp-secondary);
+  line-height: 1.5;
+}
+
+.gift-region-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid #dfd4ff;
+  flex-shrink: 0;
+}
+
+.gift-region-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--gp-heading);
+}
+
+.gift-region-code {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--gp-brand-soft);
+  border: 1px solid var(--gp-brand-border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--gp-brand-deep);
+  letter-spacing: 0.05em;
 }
 
 .gift-opened-title-wrap {

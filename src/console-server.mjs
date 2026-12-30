@@ -517,6 +517,7 @@ async function handleApi(req, res, requestUrl) {
       promoLabel = "ChatGPT 专属账号";
     }
     const externalStreamMail = Boolean(matchedJob.mailApiUrl && isStreamingMailApiUrl(matchedJob.mailApiUrl));
+    const proxyCountry = normalizeProxyCountry(matchedJob.shareProxyCountry) || resolveJobProxyCountry(matchedJob) || null;
     sendJson(res, 200, {
       email: matchedJob.email,
       password,
@@ -528,6 +529,7 @@ async function handleApi(req, res, requestUrl) {
       isHalfPrice: Boolean(sub?.isHalfPrice),
       planType: sub?.planType || "free",
       used: Boolean(matchedJob.halfPriceUsed),
+      proxyCountry,
       createdAt: matchedJob.shareCreatedAt || matchedJob.createdAt,
     }, { "cache-control": "no-store" });
     return;
@@ -995,10 +997,15 @@ async function handleApi(req, res, requestUrl) {
     const job = jobs.get(shareMatch[1]);
     if (!job || job.deleted) throw httpError(404, "未找到该任务");
     const body = await readJson(req).catch(() => ({}));
+    const currentRegion = resolveJobProxyCountry(job);
     if (!job.shareToken || body?.regenerate === true) {
       job.shareToken = crypto.randomBytes(32).toString("base64url");
       job.shareCreatedAt = new Date().toISOString();
+      job.shareProxyCountry = currentRegion;
       job.updatedAt = job.shareCreatedAt;
+      await saveJobMetadata(job);
+    } else if (!job.shareProxyCountry && currentRegion) {
+      job.shareProxyCountry = currentRegion;
       await saveJobMetadata(job);
     }
     sendJson(res, 200, {
@@ -1006,6 +1013,7 @@ async function handleApi(req, res, requestUrl) {
       id: job.id,
       token: job.shareToken,
       path: `/gift/${job.shareToken}`,
+      proxyCountry: normalizeProxyCountry(job.shareProxyCountry) || currentRegion || null,
       createdAt: job.shareCreatedAt,
     }, { "cache-control": "no-store" });
     return;
@@ -1837,6 +1845,7 @@ async function startJob(email, credentials = {}, proxyUrl = null, options = {}) 
     halfPriceUsedAt: null,
     shareToken: null,
     shareCreatedAt: null,
+    shareProxyCountry: null,
     nurtureTags: options.nurture === true ? normalizeNurtureTags(options.nurtureTags) : [],
     nurtureStatus: options.nurture === true ? "pending" : null,
     nurtureLastKeepaliveAt: null,
@@ -6031,6 +6040,7 @@ async function syncCompletedOutputs(force = false) {
             halfPriceUsedAt: metadata.half_price_used_at || null,
             shareToken: typeof metadata.share_token === "string" && /^[A-Za-z0-9_-]{32,64}$/.test(metadata.share_token) ? metadata.share_token : null,
             shareCreatedAt: metadata.share_created_at || null,
+            shareProxyCountry: normalizeProxyCountry(metadata.share_proxy_country),
             nurtureTags: metadata.nurture === true ? normalizeNurtureTags(metadata.nurture_tags) : [],
             nurtureStatus: metadata.nurture === true
               ? ((metadata.half_price_mode === true || metadata.half_price_used === true || metadata.exported_at || (Array.isArray(metadata.nurture_tags) && metadata.nurture_tags.includes("已导出")))
@@ -6130,6 +6140,7 @@ async function syncCompletedOutputs(force = false) {
                 halfPriceUsedAt: metadata.half_price_used_at || null,
                 shareToken: typeof metadata.share_token === "string" && /^[A-Za-z0-9_-]{32,64}$/.test(metadata.share_token) ? metadata.share_token : null,
                 shareCreatedAt: metadata.share_created_at || null,
+                shareProxyCountry: normalizeProxyCountry(metadata.share_proxy_country),
                 nurtureTags: metadata.nurture === true ? normalizeNurtureTags(metadata.nurture_tags) : [],
                 nurtureStatus: metadata.nurture === true ? restoredNurtureStatus : null,
                 nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || null,
@@ -6731,6 +6742,12 @@ function extractProxyRegionFromUrl(proxyUrl) {
   } catch {
     return null;
   }
+}
+
+function resolveJobProxyCountry(job) {
+  return normalizeProxyCountry(job?.proxyCountry)
+    || extractProxyRegionFromUrl(job?.activeProxyUrl || job?.proxyUrl)
+    || null;
 }
 
 function normalizeProxyUrl(value) {
@@ -7363,6 +7380,7 @@ async function saveJobMetadata(job) {
         half_price_used_at: job.halfPriceUsedAt || null,
         share_token: job.shareToken || null,
         share_created_at: job.shareCreatedAt || null,
+        share_proxy_country: normalizeProxyCountry(job.shareProxyCountry) || null,
         nurture_tags: Array.isArray(job.nurtureTags) ? job.nurtureTags : [],
         nurture_status: job.nurture ? (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) : null,
         nurture_last_keepalive_at: job.nurtureLastKeepaliveAt || null,

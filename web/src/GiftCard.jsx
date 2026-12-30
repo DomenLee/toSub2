@@ -6,6 +6,7 @@ import {
   Eye,
   EyeOff,
   Gift,
+  Globe2,
   KeyRound,
   LoaderCircle,
   Mail,
@@ -16,6 +17,45 @@ import {
 import "./gift-card.css";
 
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const REGION_NAMES = typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function"
+  ? new Intl.DisplayNames(["zh-CN"], { type: "region" })
+  : null;
+const COMMON_REGION_LABELS = {
+  US: "美国",
+  JP: "日本",
+  SG: "新加坡",
+  HK: "中国香港",
+  TW: "中国台湾",
+  KR: "韩国",
+  GB: "英国",
+  UK: "英国",
+  DE: "德国",
+  FR: "法国",
+  CA: "加拿大",
+  AU: "澳大利亚",
+  NL: "荷兰",
+  IN: "印度",
+};
+
+function resolveProxyRegion(code) {
+  const normalized = String(code || "").trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(normalized) || normalized === "XX" || normalized === "T1") return null;
+  let label = "";
+  if (REGION_NAMES) {
+    try {
+      const resolved = REGION_NAMES.of(normalized);
+      if (resolved && resolved.toUpperCase() !== normalized) label = resolved;
+    } catch {
+      // Fall back to static labels or ISO code.
+    }
+  }
+  if (!label) label = COMMON_REGION_LABELS[normalized] || "";
+  return {
+    code: normalized,
+    label,
+    advice: label ? `建议使用${label}节点稳定使用` : `建议使用 ${normalized} 节点稳定使用`,
+  };
+}
 
 function decodeBase32(secret) {
   const cleaned = String(secret || "").toUpperCase().replace(/[^A-Z2-7]/g, "");
@@ -311,6 +351,7 @@ export default function GiftCardPage({ token }) {
   }, [totp.code]);
 
   const promoBadge = card?.promoLabel || "Plus 正价账号";
+  const proxyRegion = useMemo(() => resolveProxyRegion(card?.proxyCountry), [card?.proxyCountry]);
 
   return (
     <main className="gift-page">
@@ -354,6 +395,13 @@ export default function GiftCardPage({ token }) {
                 内含独立登录账号、密码{card.totpSecret ? "、实时 2FA 动态验证码" : ""}{(card.hasMailbox || card.mailApiUrl) ? "与实时邮件查收" : ""}
               </p>
               <div className="gift-preview-email">{maskEmailPreview(card.email)}</div>
+              {proxyRegion && (
+                <div className="gift-preview-region">
+                  <Globe2 size={13} aria-hidden="true" />
+                  <span>地区节点：{proxyRegion.label || proxyRegion.code}</span>
+                  {proxyRegion.label && <code className="gift-preview-region-code">{proxyRegion.code}</code>}
+                </div>
+              )}
             </div>
 
             <div className="gift-sealed-footer">
@@ -380,9 +428,34 @@ export default function GiftCardPage({ token }) {
                 </div>
               </div>
               <div className="gift-opened-badges">
+                {proxyRegion && (
+                  <span className="gift-region-badge">
+                    <Globe2 size={12} aria-hidden="true" />
+                    <span>{proxyRegion.label || proxyRegion.code}</span>
+                    {proxyRegion.label && <code className="gift-region-badge-code">{proxyRegion.code}</code>}
+                  </span>
+                )}
                 <span className="gift-promo-tag solid">{promoBadge}</span>
               </div>
             </header>
+
+            {proxyRegion && (
+              <div className="gift-section gift-region-section" aria-label="地区节点建议">
+                <div className="gift-region-row">
+                  <div className="gift-region-main">
+                    <span className="gift-section-title">
+                      <Globe2 size={15} aria-hidden="true" />
+                      账号地区节点
+                    </span>
+                    <p className="gift-region-tip">{proxyRegion.advice}</p>
+                  </div>
+                  <div className="gift-region-pill">
+                    {proxyRegion.label && <span className="gift-region-name">{proxyRegion.label}</span>}
+                    <code className="gift-region-code">{proxyRegion.code}</code>
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="gift-section">
               <div className="gift-section-head">

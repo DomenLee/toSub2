@@ -16,6 +16,7 @@ import { testManualChangeUI } from "./change-email-otp.ui.test.mjs";
 
 import { testMailboxUI } from "./mailbox.ui.test.mjs";
 import { testUpdateAccountUI } from "./update-account.ui.test.mjs";
+import { testGiftCardUI } from "./gift-card.ui.test.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "tosub2-build-")));
@@ -41,6 +42,7 @@ try {
   await testLocalOnlyUI(temporary);
   await testMailboxUI(temporary);
   await testUpdateAccountUI(temporary);
+  await testGiftCardUI(temporary);
   console.log("PASS: exact production patches, runtime syntax and frontend build");
 } finally {
   await fs.rm(temporary, { recursive: true, force: true });
