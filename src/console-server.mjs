@@ -1098,6 +1098,58 @@ async function handleApi(req, res, requestUrl) {
     return;
   }
 
+  if (req.method === "POST" && requestUrl.pathname === "/api/jobs/move-to-nurture") {
+    const body = await readJson(req);
+    const selected = resolveSelectedJobs(body.ids);
+    const validate = (job) => {
+      if (job.deleted || jobs.get(job.id) !== job) throw httpError(409, `${job.email} 任务状态已变化，请刷新后重试`);
+      if (isActive(job.status)) throw httpError(409, `${job.email} 当前正在执行任务，请等待完成后再转入养号列表`);
+      if (job.nurture && !job.halfPriceMode) throw httpError(409, `${job.email} 已在养号列表中`);
+      assertPoolEnableAllowed(job);
+    };
+    selected.forEach(validate);
+    const settled = await Promise.allSettled(selected.map((job) => withEmailJobLock(job.email, async () => {
+      validate(job);
+      const previous = {
+        nurture: job.nurture,
+        halfPriceMode: job.halfPriceMode,
+        skipPool: job.skipPool,
+        nurtureStatus: job.nurtureStatus,
+        nurtureNextKeepaliveAt: job.nurtureNextKeepaliveAt,
+        nurtureLastError: job.nurtureLastError,
+        updatedAt: job.updatedAt,
+      };
+      const keepaliveStopped = !job.sessionReady || isJobExported(job) || Boolean(job.autoRepairBlocked);
+      job.nurture = true;
+      job.halfPriceMode = false;
+      job.skipPool = true;
+      job.nurtureStatus = keepaliveStopped ? "stopped" : "alive";
+      job.nurtureNextKeepaliveAt = keepaliveStopped ? null : sessionKeepalive.nextKeepaliveAt();
+      job.nurtureLastError = null;
+      touch(job);
+      try {
+        await saveJobMetadata(job);
+      } catch (error) {
+        Object.assign(job, previous);
+        throw error;
+      }
+      appendJobLog(job, "[nurture] 已从授权任务列表转入养号列表（保留原登录状态与资料，不修改 Sub2API）。\n");
+      return job;
+    })));
+    const updated = [];
+    const failed = [];
+    settled.forEach((outcome, index) => {
+      if (outcome.status === "fulfilled") updated.push(outcome.value);
+      else failed.push({ id: selected[index].id, email: selected[index].email, error: outcome.reason?.message || "转入养号列表失败" });
+    });
+    if (!updated.length) {
+      const firstError = settled.find((item) => item.status === "rejected")?.reason;
+      throw firstError || httpError(409, "选中的账号均无法转入养号列表");
+    }
+    sendJson(res, 200, { jobs: updated.map(publicJob), updated: updated.length, failed });
+    return;
+  }
+
   if (req.method === "POST" && requestUrl.pathname === "/api/jobs/reauthorize-batch") {
     const body = await readJson(req);
     const selected = resolveSelectedJobs(body.ids);
@@ -1638,6 +1690,8 @@ async function sendJobsPage(res, requestedPage, options = {}) {
       unexported: scopeJobs.filter((job) => !isJobExported(job)).length,
       alive: scopeJobs.filter((job) => isJobAlive(job, blockedSet)).length,
       dead: scopeJobs.filter((job) => isJobDead(job, blockedSet)).length,
+      renamed: scopeJobs.filter((job) => Boolean(job.emailRenamedFrom)).length,
+      unrenamed: scopeJobs.filter((job) => !job.emailRenamedFrom).length,
     },
     nurtureTags: computeNurtureTagSummary(activeNurtureScope),
     batchGroups: computeRecentBatchGroups(category === "halfprice" ? halfPriceJobs : category === "nurture" ? nurtureJobs : taskJobs),
@@ -2219,6 +2273,8 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
       await saveJobMetadata(job);
       if (job.nurture) {
         void runPostSessionLoginChecks(job).catch(() => {});
+      } else if (job.sessionReady) {
+        void sessionKeepalive.refreshSubscription(job).catch(() => {});
       }
       scheduleQueuedJobs();
       return;
@@ -2242,10 +2298,10 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
     job.status = "completed";
     const completedAt = new Date().toISOString();
     job.completedAt = completedAt;
+    const hasSession = await fileExists(job.sessionPath);
+    if (hasSession) job.sessionReady = true;
     if (job.nurture) {
-      const hasSession = await fileExists(job.sessionPath);
       if (hasSession) {
-        job.sessionReady = true;
         job.nurtureStatus = "alive";
         job.nurtureLastKeepaliveAt = completedAt;
         job.nurtureNextKeepaliveAt = sessionKeepalive.nextKeepaliveAt();
@@ -2265,7 +2321,7 @@ async function handleChildClose(job, { code, signal, mode, runId }) {
     }
     touch(job);
     await saveJobMetadata(job);
-    if (job.nurture && job.sessionReady) {
+    if (job.sessionReady) {
       void sessionKeepalive.refreshSubscription(job).catch(() => {});
     }
     await finishSub2ApiAutoRepairSuccess(job);
@@ -6221,7 +6277,13 @@ async function syncCompletedOutputs(force = false) {
         });
         storedCredentials = totpRecovery.credentials;
         const restoredOperation = restoredOutputOperationState(metadata, completedAt, totpRecovery, passwordRecovery);
+        const hasSession = await fileExists(sessionPath);
         if (jobs.has(entry.name) || deletedJobIds.has(entry.name)) return;
+        const isNurture = metadata.nurture === true;
+        const keepaliveDisabled = metadata.half_price_mode === true
+          || metadata.half_price_used === true
+          || Boolean(metadata.exported_at)
+          || (Array.isArray(metadata.nurture_tags) && metadata.nurture_tags.includes("已导出"));
         jobs.set(entry.name, {
           id: entry.name,
           email,
@@ -6233,6 +6295,7 @@ async function syncCompletedOutputs(force = false) {
           lastOperationType: metadata.last_operation_type || "initial_authorization",
           completedAt: metadata.completed_at || completedAt,
           outputPath,
+          sessionPath,
           checkpointPath,
           totpResultPath,
           passwordAddResultPath,
@@ -6242,6 +6305,33 @@ async function syncCompletedOutputs(force = false) {
           child: null,
           parserTail: "",
           resultSaved: true,
+          sessionOnly: false,
+          sessionReady: hasSession,
+          nurture: isNurture,
+          halfPriceMode: metadata.half_price_mode === true,
+          halfPriceCheckOnly: metadata.half_price_check_only === true,
+          autoChangeEmail: metadata.auto_change_email === true,
+          autoChangeEmailTier: metadata.auto_change_email_tier === "long" ? "long" : "temp",
+          halfPriceUsed: metadata.half_price_used === true,
+          halfPriceUsedAt: metadata.half_price_used_at || null,
+          shareToken: typeof metadata.share_token === "string" && /^[A-Za-z0-9_-]{32,64}$/.test(metadata.share_token) ? metadata.share_token : null,
+          shareCreatedAt: metadata.share_created_at || null,
+          shareProxyCountry: normalizeProxyCountry(metadata.share_proxy_country),
+          nurtureStatus: isNurture
+            ? (keepaliveDisabled ? "stopped" : (metadata.nurture_status || (hasSession ? "alive" : "stopped")))
+            : null,
+          nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || null,
+          nurtureNextKeepaliveAt: isNurture
+            ? ((metadata.nurture_status === "stopped" || keepaliveDisabled || !hasSession)
+              ? null
+              : sessionKeepalive.clampKeepaliveAt(metadata.nurture_next_keepalive_at, metadata.nurture_last_keepalive_at || metadata.completed_at))
+            : (metadata.nurture_next_keepalive_at || null),
+          nurtureKeepaliveCount: Number(metadata.nurture_keepalive_count || 0),
+          nurtureLastError: metadata.nurture_status === "stopped" ? null : (metadata.nurture_last_error || null),
+          nurtureLastAutoReloginAt: metadata.nurture_last_auto_relogin_at || null,
+          nurtureSubscription: metadata.nurture_subscription && typeof metadata.nurture_subscription === "object" ? metadata.nurture_subscription : null,
+          clearOtherSessions: metadata.clear_other_sessions === true,
+          otherSessionsCleared: metadata.other_sessions_cleared === true,
           loginMode: metadata.login_mode === "password" || storedCredentials.password ? "password" : (mailApiUrl ? "email_otp" : metadata.login_mode || "manual"),
           password: storedCredentials.password,
           totpSecret: storedCredentials.totpSecret,
@@ -6358,6 +6448,15 @@ async function syncCompletedOutputs(force = false) {
           parserTail: "",
           resultSaved: false,
           nurture: metadata.nurture === true,
+          halfPriceMode: metadata.half_price_mode === true,
+          halfPriceCheckOnly: metadata.half_price_check_only === true,
+          autoChangeEmail: metadata.auto_change_email === true,
+          autoChangeEmailTier: metadata.auto_change_email_tier === "long" ? "long" : "temp",
+          halfPriceUsed: metadata.half_price_used === true,
+          halfPriceUsedAt: metadata.half_price_used_at || null,
+          shareToken: typeof metadata.share_token === "string" && /^[A-Za-z0-9_-]{32,64}$/.test(metadata.share_token) ? metadata.share_token : null,
+          shareCreatedAt: metadata.share_created_at || null,
+          shareProxyCountry: normalizeProxyCountry(metadata.share_proxy_country),
           nurtureTags: metadata.nurture === true ? normalizeNurtureTags(metadata.nurture_tags) : [],
           nurtureStatus: metadata.nurture === true ? (metadata.nurture_status || "pending") : null,
           nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || null,
@@ -6365,6 +6464,7 @@ async function syncCompletedOutputs(force = false) {
           nurtureKeepaliveCount: Number(metadata.nurture_keepalive_count || 0),
           nurtureLastError: metadata.nurture_last_error || null,
           nurtureLastAutoReloginAt: metadata.nurture_last_auto_relogin_at || null,
+          nurtureSubscription: metadata.nurture_subscription && typeof metadata.nurture_subscription === "object" ? metadata.nurture_subscription : null,
           exportedAt: metadata.exported_at || null,
           sessionOnly: metadata.session_only === true || metadata.nurture === true,
           sessionReady: false,
@@ -6475,6 +6575,15 @@ async function syncCompletedOutputs(force = false) {
           parserTail: "",
           resultSaved: false,
           nurture: metadata.nurture === true,
+          halfPriceMode: metadata.half_price_mode === true,
+          halfPriceCheckOnly: metadata.half_price_check_only === true,
+          autoChangeEmail: metadata.auto_change_email === true,
+          autoChangeEmailTier: metadata.auto_change_email_tier === "long" ? "long" : "temp",
+          halfPriceUsed: metadata.half_price_used === true,
+          halfPriceUsedAt: metadata.half_price_used_at || null,
+          shareToken: typeof metadata.share_token === "string" && /^[A-Za-z0-9_-]{32,64}$/.test(metadata.share_token) ? metadata.share_token : null,
+          shareCreatedAt: metadata.share_created_at || null,
+          shareProxyCountry: normalizeProxyCountry(metadata.share_proxy_country),
           nurtureTags: metadata.nurture === true ? normalizeNurtureTags(metadata.nurture_tags) : [],
           nurtureStatus: metadata.nurture === true ? (metadata.nurture_status || "pending") : null,
           nurtureLastKeepaliveAt: metadata.nurture_last_keepalive_at || null,
@@ -6482,6 +6591,7 @@ async function syncCompletedOutputs(force = false) {
           nurtureKeepaliveCount: Number(metadata.nurture_keepalive_count || 0),
           nurtureLastError: metadata.nurture_last_error || null,
           nurtureLastAutoReloginAt: metadata.nurture_last_auto_relogin_at || null,
+          nurtureSubscription: metadata.nurture_subscription && typeof metadata.nurture_subscription === "object" ? metadata.nurture_subscription : null,
           exportedAt: metadata.exported_at || null,
           sessionOnly: metadata.session_only === true || metadata.nurture === true,
           sessionReady: false,

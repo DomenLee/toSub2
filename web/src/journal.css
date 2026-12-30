@@ -390,14 +390,15 @@
 .journal-table th,.journal-table td { padding:7px 6px; border-color:var(--journal-line); }
 .journal-table th { height:32px; font-size:11px; }
 .journal-table .job-row td { height:54px; }
-.journal-table th:nth-child(1) { width:4%; }
-.journal-table th:nth-child(2) { width:23%; }
+.journal-table th:nth-child(1) { width:3%; }
+.journal-table th:nth-child(2) { width:22%; }
 .journal-table th:nth-child(3) { width:13%; }
-.journal-table th:nth-child(4) { width:9%; }
-.journal-table th:nth-child(5) { width:14%; }
-.journal-table th:nth-child(6) { width:20%; }
-.journal-table th:nth-child(7) { width:12%; }
-.journal-table th:nth-child(8) { width:5%; }
+.journal-table th:nth-child(4) { width:8%; }
+.journal-table th:nth-child(5) { width:15%; }
+.journal-table th:nth-child(6) { width:18%; }
+.journal-table th:nth-child(7) { width:10%; }
+.journal-table th:nth-child(8) { width:11%; }
+.journal-table .actions-cell { padding-right:10px; }
 .journal-table.halfprice-table th:nth-child(1) { width:3%; }
 .journal-table.halfprice-table th:nth-child(2) { width:20%; }
 .journal-table.halfprice-table th:nth-child(3) { width:10%; }
@@ -804,6 +805,13 @@
 
 /* Prevent horizontal clipping on medium/laptop viewports without ugly horizontal scroll */
 @media (min-width: 761px) and (max-width: 1260px) {
+  .app-shell .journal-table.view-list th:nth-child(6) { width: 16%; }
+  .app-shell .journal-table.view-list th:nth-child(8) { width: 13%; }
+  .app-shell .journal-table.view-list .halfprice-row-btn {
+    padding: 3px 7px;
+    font-size: 11.5px;
+    gap: 3px;
+  }
   .app-shell .journal-table.halfprice-table.view-list .time-year {
     display: none;
   }

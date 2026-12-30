@@ -373,8 +373,8 @@ function ConsoleApp() {
   const filteredRows = useMemo(
     () => (serverFiltered
       ? allRows
-      : journalRows(allRows, { ...filters, category: activeQueryCategory, nurtureStatus: isNurtureScreen ? nurtureStatusFilter : "", tag: isNurtureScreen ? nurtureTagFilter : "", exportState: exportStateFilter, health: healthFilter }, linkedAccountDetails)),
-    [serverFiltered, allRows, filters, activeQueryCategory, isNurtureScreen, nurtureStatusFilter, nurtureTagFilter, exportStateFilter, healthFilter, linkedAccountDetails],
+      : journalRows(allRows, { ...filters, category: activeQueryCategory, nurtureStatus: isNurtureScreen ? nurtureStatusFilter : "", tag: isNurtureScreen ? nurtureTagFilter : "", exportState: exportStateFilter, health: healthFilter, renamedFilter }, linkedAccountDetails)),
+    [serverFiltered, allRows, filters, activeQueryCategory, isNurtureScreen, nurtureStatusFilter, nurtureTagFilter, exportStateFilter, healthFilter, renamedFilter, linkedAccountDetails],
   );
   const totalPages = serverFiltered
     ? Math.max(1, serverTotalPages)
@@ -770,7 +770,7 @@ function ConsoleApp() {
     const requestTag = isNurtureScreen ? nurtureTagFilter : "";
     const requestPromo = screen === "halfprice" ? promoFilter : "";
     const requestUsed = screen === "halfprice" ? usedFilter : "";
-    const requestRenamed = screen === "halfprice" ? renamedFilter : "";
+    const requestRenamed = renamedFilter;
     const params = new URLSearchParams();
     params.set("page", String(page));
     if (queryText) params.set("query", queryText);
@@ -1033,6 +1033,10 @@ function ConsoleApp() {
   const enablePoolEligibleSelected = selectedJobs.filter((job) => (
     (job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status))
     || (job.skipPool && !job.sessionOnly)
+  ));
+  const moveToNurtureEligibleSelected = selectedJobs.filter((job) => (
+    (!job.nurture || job.halfPriceMode)
+    && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status)
   ));
   const keepaliveEligibleSelected = selectedJobs.filter((job) => job.nurture && job.sessionReady);
   const subscriptionEligibleSelected = selectedJobs.filter((job) => job.sessionReady);
@@ -1767,6 +1771,41 @@ function ConsoleApp() {
     }
   }
 
+  async function moveToNurture(ids, { inline = false } = {}) {
+    if (!ids.length || batchAction) return null;
+    setBatchAction("move-to-nurture");
+    if (!inline) setError("");
+    try {
+      const result = await apiFetch(token, "/api/jobs/move-to-nurture", {
+        method: "POST",
+        body: JSON.stringify({ ids }),
+      });
+      const movedIds = new Set((result.jobs || []).map((job) => job.id));
+      if (movedIds.size) {
+        if (screen === "tasks" || screen === "halfprice") {
+          setJobs((current) => current.filter((job) => !movedIds.has(job.id)));
+          setJobSelectionIndex((current) => current.filter((job) => !movedIds.has(job.id)));
+        }
+        setSelectedJobIds((current) => new Set([...current].filter((id) => !movedIds.has(id))));
+        refreshLinkedAccounts();
+      }
+      const failedList = Array.isArray(result.failed) ? result.failed : [];
+      if (failedList.length) {
+        const msg = `已转入养号列表 ${movedIds.size} 个账号，以下账号失败：${failedList.map((item) => `${item.email}（${item.error}）`).join("；")}`;
+        if (!inline) setError(msg);
+        return { ok: false, message: msg };
+      }
+      const msg = `已将 ${result.updated ?? movedIds.size} 个账号转入养号列表（原登录状态与资料已保留）。`;
+      if (!inline) setUploadNotice(msg);
+      return { ok: true, message: msg };
+    } catch (requestError) {
+      if (!inline) setError(requestError.message);
+      return { ok: false, message: requestError.message };
+    } finally {
+      setBatchAction("");
+    }
+  }
+
   async function triggerKeepalive(ids, { inline = false } = {}) {
     if (!ids.length || batchAction) return null;
     setBatchAction("keepalive");
@@ -2058,6 +2097,7 @@ function ConsoleApp() {
           onToggleHalfPriceUsed={job.halfPriceMode ? () => toggleHalfPriceUsed(job, { inline: true }) : undefined}
           onShareHalfPrice={() => shareHalfPriceJob(job, { inline: true })}
           onEnablePool={(job.nurture && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status)) || (job.skipPool && !job.sessionOnly) ? () => openEnablePool([job]) : undefined}
+          onMoveToNurture={(!job.nurture || job.halfPriceMode) && ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status) ? () => moveToNurture([job.id], { inline: true }) : undefined}
           sub2apiUploadAvailable={Boolean(features.sub2apiUpload && sub2apiSettings.baseUrl && sub2apiSettings.adminApiKey)}
           totpSetupAvailable={Boolean(features.totpSetup)}
           passwordAddAvailable={Boolean(features.passwordAdd)}
@@ -2494,27 +2534,27 @@ function ConsoleApp() {
                   <span>已使用</span>
                   <span className="tab-count">{serverNurtureStats?.used ?? 0}</span>
                 </button>
-                <span className="quick-filter-divider" aria-hidden="true" />
-                <button
-                  type="button"
-                  className={`quick-state-chip renamed${renamedFilter === "renamed" ? " active" : ""}`}
-                  aria-pressed={renamedFilter === "renamed"}
-                  onClick={() => { setRenamedFilter((current) => current === "renamed" ? "" : "renamed"); setPage(1); }}
-                >
-                  <span>已换绑邮箱</span>
-                  <span className="tab-count">{serverNurtureStats?.renamed ?? 0}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`quick-state-chip unrenamed${renamedFilter === "unrenamed" ? " active" : ""}`}
-                  aria-pressed={renamedFilter === "unrenamed"}
-                  onClick={() => { setRenamedFilter((current) => current === "unrenamed" ? "" : "unrenamed"); setPage(1); }}
-                >
-                  <span>未换绑邮箱</span>
-                  <span className="tab-count">{serverNurtureStats?.unrenamed ?? 0}</span>
-                </button>
               </>
             )}
+            <span className="quick-filter-divider" aria-hidden="true" />
+            <button
+              type="button"
+              className={`quick-state-chip renamed${renamedFilter === "renamed" ? " active" : ""}`}
+              aria-pressed={renamedFilter === "renamed"}
+              onClick={() => { setRenamedFilter((current) => current === "renamed" ? "" : "renamed"); setPage(1); }}
+            >
+              <span>已换绑邮箱</span>
+              <span className="tab-count">{serverQuickCounts?.renamed ?? serverNurtureStats?.renamed ?? 0}</span>
+            </button>
+            <button
+              type="button"
+              className={`quick-state-chip unrenamed${renamedFilter === "unrenamed" ? " active" : ""}`}
+              aria-pressed={renamedFilter === "unrenamed"}
+              onClick={() => { setRenamedFilter((current) => current === "unrenamed" ? "" : "unrenamed"); setPage(1); }}
+            >
+              <span>未换绑邮箱</span>
+              <span className="tab-count">{serverQuickCounts?.unrenamed ?? serverNurtureStats?.unrenamed ?? 0}</span>
+            </button>
           </div>
           {screen === "halfprice" && (
             <div className="batch-color-filter halfprice-promo-filter" role="group" aria-label="半价活动筛选">
@@ -2810,6 +2850,17 @@ function ConsoleApp() {
                           批量转入号池（{enablePoolEligibleSelected.length}）
                         </button>
                       )}
+                      {moveToNurtureEligibleSelected.length > 0 && (
+                        <button
+                          type="button"
+                          className="secondary-button bulk-button"
+                          onClick={() => moveToNurture(moveToNurtureEligibleSelected.map((job) => job.id))}
+                          disabled={Boolean(batchAction)}
+                        >
+                          {batchAction === "move-to-nurture" ? <LoaderCircle className="spin" size={14} /> : <Send size={14} />}
+                          批量转入养号（{moveToNurtureEligibleSelected.length}）
+                        </button>
+                      )}
                       {features.sub2apiUpload && (
                         <button type="button" className="secondary-button bulk-button" onClick={() => uploadSelected([...selectedJobIds])} disabled={!canUploadSelected || Boolean(batchAction)}>
                           {batchAction === "upload" ? <LoaderCircle className="spin" size={14} /> : <Send size={14} />}
@@ -2905,7 +2956,7 @@ function ConsoleApp() {
                 <EmptyState
                   nurture={screen === "nurture"}
                   halfprice={screen === "halfprice"}
-                  filtered={Boolean(emailFilter.length || filters.query || (isNurtureScreen ? (nurtureStatusFilter || nurtureTagFilter || promoFilter || usedFilter || renamedFilter) : filters.status) || filters.range !== "all" || (screen === "tasks" && filters.category !== "all") || filters.batchKey || exportStateFilter || healthFilter)}
+                  filtered={Boolean(emailFilter.length || filters.query || (isNurtureScreen ? (nurtureStatusFilter || nurtureTagFilter || promoFilter || usedFilter) : filters.status) || renamedFilter || filters.range !== "all" || (screen === "tasks" && filters.category !== "all") || filters.batchKey || exportStateFilter || healthFilter)}
                   onResetFilters={resetListFilters}
                 />
               )}
@@ -4259,7 +4310,7 @@ function NurtureHealth({ job }) {
   );
 }
 
-const TaskRow = React.memo(function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, onRefreshSubscription, onQueryQuota, onOpenBillingPortal, onToggleHalfPriceUsed, onShareHalfPrice, onEnablePool, onJobUpdated, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
+const TaskRow = React.memo(function TaskRow({ accountActions, onLocate, onKeepalive, onNurtureAuthorize, onRefreshSubscription, onQueryQuota, onOpenBillingPortal, onToggleHalfPriceUsed, onShareHalfPrice, onEnablePool, onMoveToNurture, onJobUpdated, job, token, expanded, onToggleLogs, onError, selected, onToggleSelected, selectionSupported, smsProviderAvailable, smsProvider, sms688Automatic, gptpluschSmsAutomatic, onUpload, sub2apiUploadAvailable, totpSetupAvailable, passwordAddAvailable, emailChangeAvailable, emailPoolAvailable, onEmailPoolChanged, forceReloginAvailable, accountProxyUrl, linkedAccountEnabled, linkedAccount, linkedAccountLoading }) {
   const terminal = ["completed", "failed", "canceled", "reauth_required", "resume_available"].includes(job.status);
   const [value, setValue] = useState("");
   const [smsCdk, setSmsCdk] = useState("");
@@ -4895,44 +4946,40 @@ const TaskRow = React.memo(function TaskRow({ accountActions, onLocate, onKeepal
           <span className="card-operation">· {operationLabel(job.lastOperationType)}</span>
           {/* journal-weekly-tag */}
         </div>
-        {job.nurture && ((Array.isArray(job.nurtureTags) && job.nurtureTags.length > 0) || job.halfPriceMode) && (
-          <div className="nurture-row-tags" aria-label="账号标签">
-            {job.halfPriceMode && (
-              <span
-                className={`nurture-row-tag ${job.emailRenamedFrom ? "email-renamed" : "email-unrenamed"}`}
-                title={job.emailRenamedFrom ? `原邮箱：${job.emailRenamedFrom}` : "尚未换绑邮箱"}
-              >
-                {job.emailRenamedFrom ? "已换绑邮箱" : "未换绑邮箱"}
-              </span>
-            )}
-            {(Array.isArray(job.nurtureTags) ? job.nurtureTags : []).map((tag) => (
-              <span
-                key={tag}
-                className={`nurture-row-tag${tag === "已接码" ? " verified" : tag === "未接码" ? " unverified" : tag === "已导出" ? " exported" : tag === "半价资格" ? " halfprice" : ""}`}
-                title={tag === "已导出" && job.exportedAt ? `导出时间：${journalTime(job.exportedAt)}` : undefined}
-              >
-                {tag === "已导出" && job.exportedAt ? `已导出 ${journalTime(job.exportedAt).slice(5)}` : tag}
-              </span>
-            ))}
-          </div>
-        )}
-        {!job.nurture && job.exported && (
-          <div className="nurture-row-tags" aria-label="导出状态">
+        <div className="nurture-row-tags" aria-label="账号标签">
+          <span
+            className={`nurture-row-tag ${job.emailRenamedFrom ? "email-renamed" : "email-unrenamed"}`}
+            title={job.emailRenamedFrom ? `原邮箱：${job.emailRenamedFrom}` : "尚未换绑邮箱"}
+          >
+            {job.emailRenamedFrom ? "已换绑邮箱" : "未换绑邮箱"}
+          </span>
+          {job.nurture && (Array.isArray(job.nurtureTags) ? job.nurtureTags : []).map((tag) => (
+            <span
+              key={tag}
+              className={`nurture-row-tag${tag === "已接码" ? " verified" : tag === "未接码" ? " unverified" : tag === "已导出" ? " exported" : tag === "半价资格" ? " halfprice" : ""}`}
+              title={tag === "已导出" && job.exportedAt ? `导出时间：${journalTime(job.exportedAt)}` : undefined}
+            >
+              {tag === "已导出" && job.exportedAt ? `已导出 ${journalTime(job.exportedAt).slice(5)}` : tag}
+            </span>
+          ))}
+          {!job.nurture && job.exported && (
             <span
               className="nurture-row-tag exported"
               title={job.exportedAt ? `导出时间：${journalTime(job.exportedAt)}` : undefined}
             >
               {job.exportedAt ? `已导出 ${journalTime(job.exportedAt).slice(5)}` : "已导出"}
             </span>
-          </div>
-        )}
+          )}
+        </div>
       </td>
       <td data-label="状态"><StatusBadge status={job.status} /></td>
       <td data-label={job.nurture ? "保活状态" : "号池状态"}>{job.nurture ? <NurtureHealth job={job} /> : (
-        <>
-          {linkedAccountEnabled ? <AccountHealth job={job} item={linkedAccount} loading={linkedAccountLoading} /> : (!job.nurtureSubscription ? "—" : null)}
+        <div className="account-health-cell">
+          {linkedAccountEnabled && !(job.skipPool && job.nurtureSubscription)
+            ? <AccountHealth job={job} item={linkedAccount} loading={linkedAccountLoading} />
+            : (!job.nurtureSubscription ? "—" : null)}
           {job.nurtureSubscription && <NurtureSubscriptionBadge sub={job.nurtureSubscription} />}
-        </>
+        </div>
       )}</td>
       <td className="step-cell" data-label="当前操作">
         <div className="step-header">
@@ -5280,7 +5327,7 @@ const TaskRow = React.memo(function TaskRow({ accountActions, onLocate, onKeepal
               {usedFeedback || (job.halfPriceUsed ? "已使用" : "标记已用")}
             </button>
           )}
-          {onShareHalfPrice && job.halfPriceMode && (
+          {onShareHalfPrice && (
             <button
               type="button"
               className={`halfprice-row-btn share-btn${shareFeedback ? " feedback-done" : ""}`}
@@ -5325,18 +5372,13 @@ const TaskRow = React.memo(function TaskRow({ accountActions, onLocate, onKeepal
               <ExternalLink size={15} />查看账单
             </button>
           )}
-          {onShareHalfPrice && !job.halfPriceMode && (
-            <button type="button" className="keepalive-button" onClick={() => runTrackedAction("正在生成分享链接…", handleShareHalfPrice)} disabled={submitting} title="生成并复制专属礼品卡分享链接">
-              <Gift size={15} />分享礼品卡
-            </button>
-          )}
           {!job.sessionOnly && accountActions && <button type="button" disabled={accountActions.busy} onClick={accountActions.copy}><Copy size={15} />{accountActions.busy ? "正在获取 Session…" : "复制 Session"}</button>}
           {job.canDownload && (
             <button type="button" className="download-button" onClick={download}>
               <Download size={15} />下载授权文件
             </button>
           )}
-          {(onKeepalive || onNurtureAuthorize || onEnablePool || (emailChangeAvailable && job.canChangeEmail) || (emailChangeAvailable && (job.emailChangeRemotePending || job.pendingNewEmail) && terminal) || (totpSetupAvailable && (job.canSetupTotp || job.canRotateTotp)) || (passwordAddAvailable && job.canAddPassword) || (job.canDownload && sub2apiUploadAvailable)) && (
+          {(onKeepalive || onNurtureAuthorize || onEnablePool || onMoveToNurture || (emailChangeAvailable && job.canChangeEmail) || (emailChangeAvailable && (job.emailChangeRemotePending || job.pendingNewEmail) && terminal) || (totpSetupAvailable && (job.canSetupTotp || job.canRotateTotp)) || (passwordAddAvailable && job.canAddPassword) || (job.canDownload && sub2apiUploadAvailable)) && (
             <>
               <div className="row-actions-divider" role="separator" />
               <div className="row-actions-group-label">安全与维护</div>
@@ -5389,6 +5431,11 @@ const TaskRow = React.memo(function TaskRow({ accountActions, onLocate, onKeepal
               {onEnablePool && (
                 <button type="button" className="enable-pool-button" onClick={onEnablePool} disabled={submitting} title="转为号池账号并触发同步">
                   <Send size={15} />转入号池
+                </button>
+              )}
+              {onMoveToNurture && (
+                <button type="button" className="keepalive-button" onClick={() => runTrackedAction("正在转入养号列表…", onMoveToNurture)} disabled={submitting} title="转入养号列表，保留原登录状态与资料，不修改 Sub2API">
+                  <Send size={15} />转入养号
                 </button>
               )}
               {job.canDownload && sub2apiUploadAvailable && (

@@ -74,7 +74,7 @@ export function isBlockedJob(job, detail = null) {
   return /account_(?:deactivated|deleted|suspended|disabled)|已确认封禁|永久停用/i.test(err);
 }
 
-export function journalRows(rows, { query, range, status, nurtureStatus = "", tag = "", exportState = "", health = "", category = "all", batchKey = "", sort = "operation_desc" }, details = null) {
+export function journalRows(rows, { query, range, status, nurtureStatus = "", tag = "", exportState = "", health = "", renamedFilter = "", category = "all", batchKey = "", sort = "operation_desc" }, details = null) {
   const search = query.trim().toLowerCase();
   const tagFilter = String(tag || "").trim().toLowerCase();
   const day = 86_400_000;
@@ -94,11 +94,13 @@ export function journalRows(rows, { query, range, status, nurtureStatus = "", ta
     if (category === "pool" && accountCategory(job) !== "pool") return false;
     if (category === "local" && accountCategory(job) !== "local") return false;
     if (batchKey && jobBatchKey(job) !== batchKey) return false;
-    if (search && ![job.email, job.id, ...(Array.isArray(job.nurtureTags) ? job.nurtureTags : [])].some(value => String(value || "").toLowerCase().includes(search))) return false;
+    if (search && ![job.email, job.emailRenamedFrom, job.id, ...(Array.isArray(job.nurtureTags) ? job.nurtureTags : [])].some(value => String(value || "").toLowerCase().includes(search))) return false;
     if (tagFilter && !(Array.isArray(job.nurtureTags) && job.nurtureTags.some(t => String(t).toLowerCase() === tagFilter))) return false;
     const exported = Boolean(job.exported || job.exportedAt || (Array.isArray(job.nurtureTags) && job.nurtureTags.includes("已导出")));
     if (exportState === "unexported" && exported) return false;
     if (exportState === "exported" && !exported) return false;
+    if (renamedFilter === "renamed" && !job.emailRenamedFrom) return false;
+    if (renamedFilter === "unrenamed" && job.emailRenamedFrom) return false;
     if (health === "alive") {
       const alive = job.nurture
         ? (job.nurtureStatus || (job.sessionReady ? "alive" : "pending")) === "alive" && !isBlockedJob(job, details?.[job.id])
