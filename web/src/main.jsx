@@ -1597,7 +1597,7 @@ function ConsoleApp() {
       const response = await fetch("/api/jobs/export-source", {
         method: "POST",
         headers: { "content-type": "application/json", "x-console-token": token },
-        body: JSON.stringify({ ids, format: "credentials" }),
+        body: JSON.stringify({ ids, format: "account" }),
       });
       if (!response.ok) throw new Error((await response.json()).error || "批量复制账密失败");
       const text = (await response.text()).replace(/^\uFEFF/, "").trimEnd();
@@ -2781,7 +2781,7 @@ function ConsoleApp() {
                           className="secondary-button bulk-button bulk-copy-button"
                           onClick={copySelectedCredentials}
                           disabled={!selectedJobIds.size || Boolean(batchAction)}
-                          title="一行一个 账号----密码----2FA密钥 复制到剪贴板，并自动打上“已导出”标签"
+                          title="一行一个 邮箱----密码----2FA密钥----取码地址 复制到剪贴板，并自动打上“已导出”标签"
                         >
                           {batchAction === "copy-credentials" ? <LoaderCircle className="spin" size={15} /> : <Copy size={15} />}
                           <span>复制账密</span>
